@@ -1,0 +1,2 @@
+# Keep the pinned codec source byte-for-byte as published.
+src/re/third_party/zlib-1.0.4/* -text whitespace=-trailing-space

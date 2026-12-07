@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(portmaster_redwin_fixture LANGUAGES CXX)
+
+if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "Configure this legacy REDWIN fixture with MSVC -A Win32.")
+endif()
+
+set(engine "${CMAKE_CURRENT_LIST_DIR}/../../../../src/re")
+add_executable(redwin-controller-test redwin_controller_test.cpp "${engine}/shell_redwin.cpp")
+target_include_directories(redwin-controller-test PRIVATE "${engine}")
+target_compile_features(redwin-controller-test PRIVATE cxx_std_20)
+target_compile_definitions(redwin-controller-test PRIVATE DARKREIGN_STANDALONE WIN32_LEAN_AND_MEAN NOMINMAX)
+enable_testing()
+add_test(NAME redwin-controller-test COMMAND redwin-controller-test)
+set_tests_properties(redwin-controller-test PROPERTIES TIMEOUT 10)

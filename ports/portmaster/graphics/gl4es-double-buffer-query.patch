@@ -1,0 +1,25 @@
+diff --git a/src/gl/wrap/gles.c b/src/gl/wrap/gles.c
+--- a/src/gl/wrap/gles.c
++++ b/src/gl/wrap/gles.c
+@@ -1,5 +1,6 @@
+ #include "gles.h"
+ #include "../gl4es.h"
++#include "../const.h"
+ #include "../loader.h"
+ #include "skips.h"
+ #ifndef skip_glActiveTexture
+@@ -844,6 +845,14 @@ AliasExport(GLint,glGetAttribLocation,,(GLuint program, const GLchar * name));
+ #endif
+ #ifndef skip_glGetBooleanv
+ void APIENTRY_GL4ES gl4es_glGetBooleanv(GLenum pname, GLboolean * params) {
++    /* GL_DOUBLEBUFFER is a desktop query. Use the existing GL4ES value
++     * rather than forwarding its unsupported pname directly to GLES. */
++    if (pname == GL_DOUBLEBUFFER) {
++        GLint value = GL_FALSE;
++        gl4es_glGetIntegerv(pname, &value);
++        *params = value != GL_FALSE;
++        return;
++    }
+     LOAD_GLES(glGetBooleanv);
+ #ifndef direct_glGetBooleanv
+     PUSH_IF_COMPILING(glGetBooleanv)

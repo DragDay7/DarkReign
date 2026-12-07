@@ -1,0 +1,34 @@
+Instructions to install the Testing Zip:
+Copy darkreign.zip into your PortMaster autoinstall folder and open PortMaster.
+Or run via SSH: harbourmaster install "/path/to/darkreign.zip"
+
+Game Information
+Title: Dark Reign
+URL: https://www.gog.com/en/game/dark_reign_expansion
+
+Instructions:
+Copy dkreign.exe, dark/, music/, TACTICS.CFG, LAYOUT.CFG, default.ldl, language.ldl,
+string.ldl, and string_e.ldl from an unmodified English GOG Dark Reign + Expansion
+installation to ports/darkreign/gamedata/. Launch Dark Reign from Ports.
+
+Test launching a campaign mission, saving and reloading, entering text with L2,
+and returning to the frontend with Select + Start. For multiplayer, test Local
+Network Discovery and Manual IP on the same network with another tester.
+
+@CONTROLS@
+
+CFW Tests:
+[ ] AmberELEC
+[ ] dArkOS
+[ ] muOS
+ROCKNIX
+-> [ ] Libmali
+-> [ ] Panfrost
+-> [ ] Adreno (Optional)
+[ ] Knulli
+
+Resolutions:
+[ ] 480x320 (Optional)
+[ ] 640x480
+[ ] 720x720 (Optional)
+[ ] Higher resolutions

@@ -1,0 +1,17 @@
+#include "aipdef.h"
+
+UNIT_CONSTRUCTION_PROGRAM unit_construction_program[MAX_UCP_LENGTH];
+#DATA
+    "Plan", UNLIMITED, UNLIMITED;
+#END_DATA
+
+ACCOUNT Plan[MAX_ACCOUNT_LENGTH];
+#DATA
+    19, "SHGroundTransporter", NUMBER_TO_BUILD, 3;
+    17, "FGConstructionCrew", RATIO_TO_BUILD, 2;
+#END_DATA
+
+UNIT_MATCH_UP My_Match_ups[MAX_BUILDINGS];
+#DATA
+    "IMPSPA", "FGConstructionCrew", 2.25;
+#END_DATA
