@@ -1,0 +1,25 @@
+diff --git a/src/egl/lookup.c b/src/egl/lookup.c
+--- a/src/egl/lookup.c
++++ b/src/egl/lookup.c
+@@ -2,6 +2,7 @@
+ 
+ #include "../gl/attributes.h"
+ #include "../gl/init.h"
++#include "../gl/loader.h"
+ #include "../gl/logs.h"
+ 
+ #define STUB_FCT eglStub
+@@ -64,6 +65,13 @@ void* gl4es_eglGetProcAddress(const char *name) {
+     _ARB(glXGetProcAddress);
+     _EX(eglGetProcAddress);
+     
++    /* EGL extensions belong to the selected vendor, not GL4ES's GL
++     * dispatch table. Keep explicitly wrapped entrypoints above. */
++    if (strncmp(name, "egl", 3) == 0) {
++        LOAD_EGL(eglGetProcAddress);
++        return egl_eglGetProcAddress ? (void *)egl_eglGetProcAddress(name) : NULL;
++    }
++
+     return gl4es_GetProcAddress(name);
+ }
+ 

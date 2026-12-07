@@ -1,0 +1,13 @@
+/artifacts/
+/runtime/
+__pycache__/
+/.codegraph/
+/.idea/
+# Optional local rev.ng output is not part of the native build.
+/rev-output/
+# Generated locally from the user's owned dkreign.exe via tools/research/extract_dk_data.py.
+/src/re/dk_data.cpp
+# User-supplied commercial binary/symbol inputs stay local research references.
+/dkreign.exe
+/dkreign.map
+/portmaster-ai-complete-reference.md

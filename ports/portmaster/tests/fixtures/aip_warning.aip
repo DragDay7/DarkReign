@@ -1,0 +1,6 @@
+#include "aipdef.h"
+
+UNIT_MATCH_UP My_Match_ups[MAX_BUILDINGS];
+#DATA
+    "MissingProbeUnit", "MissingProbeTarget", 1.0;
+#END_DATA

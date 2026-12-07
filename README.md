@@ -1,0 +1,62 @@
+# Dark Reign Reconstruction
+
+Dark Reign Reconstruction is a C++ reconstruction of the *Dark Reign: The Future of War* (and *Rise of the Shadowhand* expansion) v1.4 engine using SDL2 and OpenGL. It targets the official English **GOG v1.4** release for game assets and supports both desktop Windows and ARM64 Linux handhelds (PortMaster).
+
+| Main Menu | Gameplay |
+| :---: | :---: |
+| ![Dark Reign main menu](images/mainmenu.png) | ![Dark Reign gameplay](images/gameplay.png) |
+
+## Build and play (Windows)
+
+**Prerequisites:** Python 3.11+, CMake 3.24+, Visual Studio 2022 with C++ tools and Windows SDK (or Ninja), and an owned official GOG installation of *Dark Reign + Expansion* (v1.4).
+
+```powershell
+py -3 -B tools/project.py setup --install 'C:\Games\Dark Reign' --target darkreign --parallel 1
+py -3 -B tools/project.py run --mode native
+```
+
+Use `--install` to point to your GOG installation directory. Setup stages only the required game assets into `runtime/future-of-war` without modifying the original installation.
+
+### Display & runtime options
+
+Requires a desktop OpenGL 2.1+ driver.
+
+- **Window & resolution:** Starts in a resizable 640×480 window by default (press `Alt+Enter` to toggle borderless fullscreen). Gameplay resolution follows the drawable size at the selected pixel scale. Menus and movies render at 640×480 and scale to fit (nearest-neighbor by default).
+- **CLI flags:** `--scale=1..4` sets both the initial window size multiplier and the gameplay pixel scale. For example, `--scale=2` starts at 1280×960 and renders gameplay at half the drawable width and height, scaling it back up 2× when the 640×480 minimum does not constrain the framebuffer. Window modes: `--fullscreen` (desktop fullscreen), `--windowed` (bordered and resizable, the default), or `--borderless` (frameless, non-resizable, sized by `--scale`). The last window mode flag wins. Other flags: `--linear`, `--nearest`, `--no-mouse-capture`.
+- **Mouse capture:** In windowed mode, middle-click releases the pointer and clicking inside the window recaptures it.
+
+### Package
+
+```powershell
+py -3 -B tools/project.py package
+```
+
+Creates a standalone release package in `artifacts/dist/darkreign/` (`dkreign-re.exe`, `README-RUN.txt`, `SHA256SUMS.txt`).
+
+## PortMaster (ARM64 Linux)
+
+For cross-compiling and packaging the ARM64 PortMaster build, see [ports/portmaster/package/BUILD.md](ports/portmaster/package/BUILD.md) and [ports/portmaster/README.md](ports/portmaster/README.md).
+
+## Test
+
+```powershell
+ctest --test-dir artifacts/build -C Release --output-on-failure
+py -3 -B -m unittest discover -s tests
+```
+
+## Contributing
+
+This repository focuses on preserving the original *Dark Reign* v1.4 experience—bug fixes, portability improvements, and subtle QoL additions are welcome, while major overhauls are out of scope (though forks are always welcome). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
+## Credits
+
+- **DragDay7** — project creator, direction, testing, and maintenance.
+- Original *Dark Reign: The Future of War* created by Auran and published by Activision.
+
+> Developed with AI assistance, with human direction, review, and testing.
+
+## License and legal notice
+
+The original reconstruction code, build system, tests, and tooling in this repository are licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`); see [LICENSE](LICENSE). Third-party notices (including vendored `zlib 1.0.4`) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+*Dark Reign: The Future of War* is a trademark of its respective owners (Activision / Auran). This is an independent preservation and reimplementation project and is not affiliated with or endorsed by Activision or Auran. No commercial game assets, maps, audio, middleware DLLs, original binaries, or extracted binary data tables are distributed in this repository; a legitimately owned copy of the official GOG Dark Reign v1.4 release is required.
