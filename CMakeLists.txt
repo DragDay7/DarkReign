@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DarkReign LANGUAGES C CXX)
+project(DarkReign VERSION 0.1.1 LANGUAGES C CXX)
 
 option(DARKREIGN_PORTMASTER "Build Linux/PortMaster native target" OFF)
 
