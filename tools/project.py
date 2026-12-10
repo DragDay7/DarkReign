@@ -353,7 +353,7 @@ def ensure_anet():
     if not ANET_ARCHIVE.is_file():
         with tempfile.TemporaryDirectory(dir=ANET.parent) as temp:
             download = Path(temp) / ANET_ARCHIVE.name
-            run(["curl.exe", "--fail", "--silent", "--show-error", "--location",
+            run(["curl.exe" if os.name == "nt" else "curl", "--fail", "--silent", "--show-error", "--location",
                  "--output", download, ANET_URL], timeout=120)
             verify_hash(download, ANET_SHA256)
             download.replace(ANET_ARCHIVE)
@@ -488,7 +488,7 @@ def launch_native():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("setup", "build", "deploy", "run", "package"))
+    parser.add_argument("action", choices=("setup", "build", "deploy", "run", "package", "deps"))
     parser.add_argument("--install", type=Path, help=f"Owned target install (default: {DEFAULT_INSTALL}).")
     parser.add_argument("--mode", choices=("native",), default="native")
     parser.add_argument("--target", action="append", dest="targets",
@@ -507,6 +507,10 @@ def main():
         parser.error("setup requires VS2022 Release so native Sandbox play uses artifacts/build/Release")
     if args.action == "package" and (args.generator != "vs2022" or args.config != "Release" or args.targets):
         parser.error("package builds the VS2022 Release x64 native target only")
+    if args.action == "deps":
+        prepare_libsmacker()
+        ensure_anet()
+        return 0
     install = args.install or DEFAULT_INSTALL
     if args.action == "setup":
         validate_native_assets(install)

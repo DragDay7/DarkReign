@@ -1,6 +1,6 @@
 #include "audio_backend.h"
 #include "dk_platform.h"
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 #include "dk_data.h"
 #endif
 #include "me.h"
@@ -113,10 +113,16 @@ int main(int argc, char** argv) {
         legacy_command += argv[i];
     }
     dk::sdl_video::Config video_config{};
+#ifdef DARKREIGN_PORTMASTER
     video_config.fullscreen = true;
+#endif
     if (dk::sdl_video::ConsumeOptions(legacy_command, video_config) ==
         dk::sdl_video::OptionsResult::RetiredSoftwareRenderer) {
+#ifdef DARKREIGN_PORTMASTER
         std::fputs("Remove --software-renderer; PortMaster requires OpenGL ES 2.0.\n", stderr);
+#else
+        std::fputs("Remove --software-renderer; OpenGL ES 2.0 is required.\n", stderr);
+#endif
         SDL_Quit();
         return 1;
     }

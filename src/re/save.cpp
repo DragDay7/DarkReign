@@ -83,7 +83,7 @@ struct Header {
 };
 using SaveType = original_data::SaveType;
 
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 auto& save_types() noexcept {
     static auto counts = original_data::save_types;
     return counts;
@@ -2693,7 +2693,7 @@ int write_header(CFILE* file, const Header& header) {
 
 } // namespace
 
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 const std::array<original_data::SaveType, 154>&
 original_data::RuntimeSaveTypeCounts() noexcept { return ::dk::save_types(); }
 #endif
@@ -2851,7 +2851,7 @@ bool Save_WriteBlockList(CFILE* file) {
         return {};
     };
     _iobuf* dump{};
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
     if (save_mode() & debug_dump) dump = posix::OpenAsset(debug_name(), original_data::str_005EECA8);
 #else
     if (save_mode() & debug_dump) dump = std::fopen(debug_name(), original_data::str_005EECA8);

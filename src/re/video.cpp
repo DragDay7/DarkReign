@@ -1073,7 +1073,7 @@ void Video_ToggleFullscreen() {
     // SDL can send WM_SIZE synchronously while the video mutex is held.
     const LiveResizeGuard guard;
     g_sdl.borderless_fullscreen = !g_sdl.borderless_fullscreen;
-    const Uint32 flag = g_sdl.borderless_fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0U;
+    const Uint32 flag = g_sdl.borderless_fullscreen ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0U;
     if (SDL_SetWindowFullscreen(g_sdl.window, flag) != 0) {
         g_sdl.borderless_fullscreen = !g_sdl.borderless_fullscreen;
         return;

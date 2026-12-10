@@ -81,7 +81,7 @@ inline auto& host_id() noexcept { return ::dk::net_host_id; }
 inline auto& session_launched() noexcept { return ::dk::g_session_launch_pending; }
 NetSessionSearchComplete search_complete_callback_storage{};
 inline auto& search_complete_callback() noexcept { return search_complete_callback_storage; }
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& discovery_result() noexcept {
     static int value = original_data::net_discovery_result_initial;
     return value;

@@ -10,6 +10,8 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
+#else
+#include "dk_platform_posix.h"
 #endif
 #include "error.h"
 #include "tlog.h"
@@ -43,8 +45,10 @@ struct NativeStreamPrefix {
 
 
 
+#if !defined(DARKREIGN_RUNTIME_DATA) || defined(DARKREIGN_PORTMASTER)
 char error_buffer_storage{};
 inline auto& error_buffer() noexcept { return error_buffer_storage; } // Only the base address is established.
+#endif
 inline const char*& utils_error_file() noexcept { return ::dk::g_error_file; }
 inline Word& utils_error_line() noexcept { return reinterpret_cast<Word&>(::dk::g_error_line); }
 inline const char*& utils_log_file() noexcept { return ::dk::g_trace_file; }
@@ -234,10 +238,18 @@ Word datestr(Word day, Word month, Word year, char* output, Word include_weekday
 }
 
 void error_log(const char* format, ...) {
+#if defined(DARKREIGN_RUNTIME_DATA) && !defined(DARKREIGN_PORTMASTER)
+    char message[2048]{};
+#else
     auto* message = &error_buffer();
+#endif
     va_list args;
     va_start(args, format);
+#if defined(DARKREIGN_RUNTIME_DATA) && !defined(DARKREIGN_PORTMASTER)
+    std::vsnprintf(message, sizeof(message) - 1, format, args); // Leave room for the newline.
+#else
     std::vsprintf(message, format, args);
+#endif
     va_end(args);
     const auto now = ::_time32(nullptr);
     const auto* tm = ::_localtime32(&now);
@@ -651,7 +663,11 @@ Word Utils_CopyFile(const char* source, const char* destination) {
         return 0;
     }
     Word success = 0;
+#ifdef _WIN32
     const auto open = &std::fopen;
+#else
+    const auto open = &posix::OpenAsset;
+#endif
     const auto close = &std::fclose;
     if (auto* input = open(source, original_data::str_005D487C)) {
         if (auto* output = open(destination, original_data::str_005D4880)) {
@@ -728,7 +744,14 @@ Word Utils_ChangeName(const char* path, const char* source, const char* destinat
     strmcat(new_name, destination, sizeof(new_name));
     strmcat(old_name, suffix, sizeof(old_name));
     strmcat(new_name, suffix, sizeof(new_name));
+#ifdef _WIN32
     return std::rename(old_name, new_name);
+#else
+    const auto old_path = posix::ResolveAssetPath(old_name, true);
+    const auto new_path = posix::ResolveAssetPath(new_name, true);
+    if (old_path.empty() || new_path.empty()) return -1;
+    return std::rename(old_path.c_str(), new_path.c_str());
+#endif
 }
 
 } // namespace dk

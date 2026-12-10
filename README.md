@@ -1,6 +1,6 @@
 # Dark Reign Reconstruction
 
-Dark Reign Reconstruction is a C++ reconstruction of the *Dark Reign: The Future of War* (and *Rise of the Shadowhand* expansion) v1.4 engine using SDL2 and OpenGL. It targets the official English **GOG v1.4** release for game assets and supports both desktop Windows and ARM64 Linux handhelds (PortMaster).
+Dark Reign Reconstruction is a C++ reconstruction of the *Dark Reign: The Future of War* (and *Rise of the Shadowhand* expansion) v1.4 engine using SDL2 and OpenGL. It targets the official English **GOG v1.4** release for game assets and supports desktop Windows, desktop Linux (x86_64 and aarch64), and ARM64 Linux handhelds (PortMaster).
 
 | Main Menu | Gameplay |
 | :---: | :---: |
@@ -32,6 +32,33 @@ py -3 -B tools/project.py package
 ```
 
 Creates a standalone release package in `artifacts/dist/darkreign/` (`dkreign-re.exe`, `README-RUN.txt`, `SHA256SUMS.txt`).
+
+## Build and play (Linux)
+
+**Prerequisites:** An OpenGL ES 2.0 driver, CMake 3.24+, Python 3.11+, and an owned official English GOG v1.4 installation. Install the build dependencies on Debian or Ubuntu:
+
+```sh
+sudo apt install build-essential cmake ninja-build pkg-config python3 git curl libsdl2-dev libsdl2-mixer-dev
+```
+
+From the repository root, fetch the pinned, patched dependencies, then build and test:
+
+```sh
+python3 -B tools/project.py deps
+cmake -S . -B artifacts/build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build artifacts/build-linux --parallel
+ctest --test-dir artifacts/build-linux --output-on-failure
+```
+
+Copy `dkreign.exe`, `TACTICS.CFG`, `LAYOUT.CFG`, `dark/`, `music/`, any `*.ldl` files, and optional `servers.dat` from the GOG installation into `artifacts/build-linux/gamedata/`. Alternatively, stage the files with:
+
+```sh
+python3 -B ports/portmaster/stage_gog.py /path/to/gog-dark-reign artifacts/build-linux/gamedata
+cd artifacts/build-linux
+./dkreign-re
+```
+
+Run `./dkreign-re` from its directory with either staging method. The first launch seeds writable `conf/` and creates `save/`. Construction Kit saves scenarios under `gamedata/dark/scenario/`. The default is a resizable 640×480 window; all [display flags listed above](#display--runtime-options) apply.
 
 ## PortMaster (ARM64 Linux)
 

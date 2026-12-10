@@ -48,15 +48,17 @@ namespace {
 char shell_text_first[0xFF]{};
 char shell_text_second[0xFF]{};
 char* shell_string{shell_text_first};
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 decltype(original_data::shell_layout_defaults) shell_layout{};
+#else
+auto shell_layout = original_data::shell_layout_defaults;
+#endif
 
+#ifdef DARKREIGN_PORTMASTER
 struct ShellTextFocus {
     const int& editing;
     ~ShellTextFocus() { Input_SetTextFocus(editing != 0); }
 };
-#else
-auto shell_layout = original_data::shell_layout_defaults;
 #endif
 int shell_credits_mode{};
 int shell_suppress_escape{};
@@ -85,7 +87,7 @@ inline int& error_line() noexcept { return ::dk::g_error_line; }
 char configured_fonts[18][32]{};
 void* dialog_image{};
 int dialog_animation_frames{}, dialog_timeout{}, delay_countdown{}, cd_error_reason{};
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 int training_mission_base{}, credits_height{};
 #else
 int training_mission_base = original_data::training_mission_base_initial;
@@ -218,7 +220,7 @@ void load_credits(const char* name, void** buffer) {
     char path[0x104]{};
     const auto format = &std::sprintf;
     format(path, original_data::str_0060E4F4, ::dk::tactics_save_state.data_directory, name);
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
     auto* file = posix::OpenAsset(path, original_data::str_0060E500);
 #else
     auto* file = std::fopen(path, original_data::str_0060E500);
@@ -256,7 +258,7 @@ void set_debrief(int mode) {
 
 } // namespace
 
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
 void original_data::RefreshShellRuntimeData() {
     shell_layout = shell_layout_defaults;
     training_mission_base = training_mission_base_initial;
@@ -278,7 +280,7 @@ int Shell_Configure() {
     }
     if (single_byte_text()) {
         for (unsigned i = 0; i < 18; ++i) {
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
             char key[24]{};
             std::snprintf(key, sizeof key, "FONT_%u_NAME", i);
 #else
@@ -305,7 +307,7 @@ int Shell_Configure() {
     for (unsigned i = 0; i < 96; ++i) {
         const auto target = i < 14 ? i : i < 55 ? 18 + (i - 14) : 90 + (i - 55);
         const int value = IParse_Get_Runtime_Int(domain, keys[i], &result);
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
         if (!result)
 #endif
             shell_layout[target] = value;
@@ -322,7 +324,7 @@ char* shellStringGet(const char* key) {
 void shellBriefingLoad(const char* name) {
     char filename[0x100]{};
     char* const root = ::dk::scenario_paths.directory;
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
     const auto open = &posix::OpenAsset;
 #else
     const auto open = &std::fopen;
@@ -1256,7 +1258,7 @@ std::intptr_t shellProcMissionOptions(REDWIN_WINDOW* window, unsigned message, R
         case 231:
             editing = 0;
             if (*filename) {
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
                 ::_unlink(filename);
 #else
                 ::DeleteFileA(filename);
@@ -1747,7 +1749,7 @@ void Shell_Fill_In_Scenario_Data(const char* name, const char* directory, REDWIN
     set_label(players, label);
     const auto read_side = [&](const char* source, const char* suffix, unsigned& side) {
         make_path(path, source, suffix);
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
         auto* file = posix::OpenAsset(path, original_data::str_0060D820);
 #else
         auto* file = std::fopen(path, original_data::str_0060D820);
@@ -1843,7 +1845,7 @@ std::intptr_t shellProcCustom(REDWIN_WINDOW* window, unsigned message, RedwinWor
             }
         } else if (a == 226) {
             if (*filename && selected == saves) {
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
                 ::_unlink(filename);
 #else
                 ::DeleteFileA(filename);
@@ -2056,7 +2058,7 @@ std::intptr_t shellProcLoad(REDWIN_WINDOW* window, unsigned message, RedwinWord 
         }
         if (a == 228) {
             if (*filename && selected == list) {
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
                 ::_unlink(filename);
 #else
                 ::DeleteFileA(filename);
@@ -2152,7 +2154,7 @@ SHELL_ARCHIVE_NODE* ParseArchive() {
     char path[0x104]{};
     std::sprintf(
         path, original_data::str_0060E4AC, ::dk::tactics_save_state.data_directory, original_data::str_0060E4A0);
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
     auto* file = posix::OpenAsset(path, original_data::str_0060E4B8);
 #else
     auto* file = std::fopen(path, original_data::str_0060E4B8);
@@ -2635,7 +2637,7 @@ void shellStartup() {
         const bool use_configured_fonts = shell_layout_loaded != 0;
         for (int i = 0; i < 18; ++i) {
             redwinFontInit(i, use_configured_fonts
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
                 && configured_fonts[i][0]
 #endif
                 ? configured_fonts[i] : default_fonts[i]);
@@ -2683,7 +2685,7 @@ void shellPlayIntro(const char* name) {
     char filename[0x104]{};
     const int length = std::snprintf(filename, sizeof(filename), "%s\\movies\\%s.smk", ::dk::tactics_save_state.data_directory, name);
     if (length < 0 || static_cast<std::size_t>(length) >= sizeof(filename)) return;
-#ifdef DARKREIGN_PORTMASTER
+#ifdef DARKREIGN_RUNTIME_DATA
     const auto path = posix::ResolveAssetPath(filename, false);
     std::error_code error;
     if (std::filesystem::is_regular_file(path, error)) redsmkPlayIntro(path.c_str());
