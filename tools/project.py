@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -41,7 +42,7 @@ ANET_URL = "http://kegel.com/anet/anet-0.10.tar.gz"
 ANET_ARCHIVE = ARTIFACTS / "dependencies" / "anet-0.10.tar.gz"
 ANET_SHA256 = "e21cb8e30e482214949fbd99a35009e6f87a2a62e9489d07e426ab1509787851"
 ANET_PATCH = ROOT / "tools/patches/anet-0.10-win64-static.patch"
-ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; host-loss v1"
+ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v1"
 
 NATIVE_ROOT_FILES = ("TACTICS.CFG", "LAYOUT.CFG", "servers.dat")
 SCENARIO_DIRS = frozenset(("campaign", "fixed", "mission", "multi", "single"))
@@ -239,6 +240,17 @@ def validate_native_stage():
         pass
 
 
+def rename_native_stage(source, destination):
+    for attempt in range(5):
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) != 5 or attempt == 4:
+                raise
+            time.sleep(0.05 * (2 ** attempt))
+
+
 def deploy_native(install):
     packed_input(install)
     validate_native_assets(install)
@@ -259,12 +271,12 @@ def deploy_native(install):
             shutil.copyfile(path, target)
         old = Path(temporary) / "old"
         if NATIVE_RUNTIME.exists():
-            NATIVE_RUNTIME.rename(old)
+            rename_native_stage(NATIVE_RUNTIME, old)
         try:
-            fresh.rename(NATIVE_RUNTIME)
+            rename_native_stage(fresh, NATIVE_RUNTIME)
         except OSError:
             if old.exists():
-                old.rename(NATIVE_RUNTIME)
+                rename_native_stage(old, NATIVE_RUNTIME)
             raise
     print(f"Staged Future of War assets in {NATIVE_RUNTIME}")
 

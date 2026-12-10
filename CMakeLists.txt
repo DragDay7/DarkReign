@@ -131,7 +131,7 @@ if(NOT EXISTS "${ANET_HEADER}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ANET_HEADER}")
 file(STRINGS "${ANET_HEADER}" ANET_PATCH_MARKER
-    REGEX "DarkReignRE: win64 static anet2 [+] Linux LP64 nonblocking UDP; host-loss v1" LIMIT_COUNT 1)
+    REGEX "DarkReignRE: win64 static anet2 [+] Linux LP64 nonblocking UDP; portmaster-mp v1" LIMIT_COUNT 1)
 if(NOT ANET_PATCH_MARKER)
     message(FATAL_ERROR "Run python tools/project.py build to patch pinned ANet sources.")
 endif()
