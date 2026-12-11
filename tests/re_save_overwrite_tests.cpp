@@ -1,6 +1,6 @@
-#include "dk_globals.h"
-#include "save.h"
-#include "tlog.h"
+#include "core/dk_globals.h"
+#include "save/save.h"
+#include "core/tlog.h"
 
 #include <windows.h>
 

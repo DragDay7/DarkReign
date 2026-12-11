@@ -1,7 +1,7 @@
 #include "gog_data.h"
 #include "legacy_address.h"
-#include "mm_instant_slider_layout.h"
-#include "save_pointer_format.h"
+#include "menus/mm_instant_slider_layout.h"
+#include "save/save_pointer_format.h"
 #include "save_relocation.h"
 #include "startup_image.h"
 

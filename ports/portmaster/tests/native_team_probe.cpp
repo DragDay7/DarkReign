@@ -1,8 +1,8 @@
-#include "ai.h"
-#include "pack.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "tfscen.h"
+#include "ai/ai.h"
+#include "io/pack.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "io/tfscen.h"
 
 #include <array>
 #include <cstdio>

@@ -1,6 +1,6 @@
-#include "line.h"
-#include "map.h"
-#include "stratmap.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/stratmap.h"
 
 #include <cstdio>
 #include <stdexcept>

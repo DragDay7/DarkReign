@@ -1,11 +1,11 @@
-#include "fog.h"
-#include "line.h"
-#include "map.h"
-#include "mapgrid.h"
-#include "seemap.h"
-#include "team.h"
-#include "unit_actor_record.h"
-#include "unitmisc.h"
+#include "world/fog.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/mapgrid.h"
+#include "world/seemap.h"
+#include "sim/team.h"
+#include "sim/unit_actor_record.h"
+#include "sim/unitmisc.h"
 
 #include <array>
 #include <cstdio>

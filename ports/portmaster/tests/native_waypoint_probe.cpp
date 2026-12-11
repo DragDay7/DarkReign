@@ -1,4 +1,4 @@
-#include "trail.h"
+#include "render/trail.h"
 
 #include <cstdio>
 #include <fstream>

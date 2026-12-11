@@ -1,11 +1,11 @@
 #include "engine_platform.h"
-#include "backbuf.h"
-#include "graph.h"
-#include "shell_chunks.h"
-#include "shell_redsmk.h"
-#include "shell_redwin.h"
+#include "render/backbuf.h"
+#include "render/graph.h"
+#include "ui/shell_chunks.h"
+#include "ui/shell_redsmk.h"
+#include "ui/shell_redwin.h"
 #include "shell_session.h"
-#include "video.h"
+#include "render/video.h"
 
 #include <SDL.h>
 #include <array>

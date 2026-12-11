@@ -1,13 +1,13 @@
-#include "ai.h"
-#include "aibuild.h"
-#include "build.h"
-#include "building_actor_record.h"
-#include "prereq.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "textfile.h"
-#include "tfparse.h"
-#include "unitinit.h"
+#include "ai/ai.h"
+#include "ai/aibuild.h"
+#include "sim/build.h"
+#include "sim/building_actor_record.h"
+#include "sim/prereq.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "io/textfile.h"
+#include "io/tfparse.h"
+#include "sim/unitinit.h"
 
 #include <array>
 #include <cstdio>

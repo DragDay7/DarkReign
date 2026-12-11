@@ -1,7 +1,7 @@
-#include "build.h"
-#include "building_actor_record.h"
-#include "buildid.h"
-#include "id.h"
+#include "sim/build.h"
+#include "sim/building_actor_record.h"
+#include "sim/buildid.h"
+#include "core/id.h"
 
 #include <cstdio>
 #include <stdexcept>

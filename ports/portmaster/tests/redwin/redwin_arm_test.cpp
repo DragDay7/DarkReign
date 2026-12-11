@@ -1,8 +1,8 @@
-#include "shell_redwin.h"
-#include "event.h"
-#include "key.h"
-#include "shell_chunks.h"
-#include "video.h"
+#include "ui/shell_redwin.h"
+#include "sim/event.h"
+#include "platform/key.h"
+#include "ui/shell_chunks.h"
+#include "render/video.h"
 
 #include <array>
 #include <cstdio>

@@ -1,7 +1,7 @@
-#include "audio_backend.h"
-#include "dk_data.h"
-#include "movie_backend.h"
-#include "video_gl.h"
+#include "platform/audio_backend.h"
+#include "core/dk_data.h"
+#include "platform/movie_backend.h"
+#include "platform/video_gl.h"
 
 #include <SDL.h>
 

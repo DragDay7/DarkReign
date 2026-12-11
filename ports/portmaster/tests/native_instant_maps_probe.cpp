@@ -1,4 +1,4 @@
-#include "mm_instant_maps.h"
+#include "menus/mm_instant_maps.h"
 
 #include <algorithm>
 #include <cstdio>

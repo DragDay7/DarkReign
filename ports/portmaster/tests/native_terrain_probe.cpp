@@ -1,11 +1,11 @@
-#include "blend.h"
-#include "line.h"
-#include "map.h"
-#include "map_animation_record.h"
-#include "packman.h"
-#include "palstuff.h"
-#include "terrain.h"
-#include "tile.h"
+#include "render/blend.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/map_animation_record.h"
+#include "io/packman.h"
+#include "render/palstuff.h"
+#include "world/terrain.h"
+#include "world/tile.h"
 
 #include <algorithm>
 #include <array>

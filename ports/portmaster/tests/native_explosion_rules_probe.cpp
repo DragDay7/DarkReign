@@ -1,9 +1,9 @@
-#include "anim.h"
-#include "expl.h"
-#include "hlthexpl.h"
-#include "packman.h"
-#include "sprite.h"
-#include "tfweapon.h"
+#include "render/anim.h"
+#include "render/expl.h"
+#include "render/hlthexpl.h"
+#include "io/packman.h"
+#include "render/sprite.h"
+#include "io/tfweapon.h"
 
 #include <cstdio>
 #include <stdexcept>

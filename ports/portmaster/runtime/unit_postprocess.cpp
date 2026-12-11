@@ -1,8 +1,8 @@
-#include "build.h"
-#include "part_type_record.h"
-#include "tlog.h"
-#include "unitinit.h"
-#include "weapon_definition.h"
+#include "sim/build.h"
+#include "sim/part_type_record.h"
+#include "core/tlog.h"
+#include "sim/unitinit.h"
+#include "sim/weapon_definition.h"
 
 #include <cstring>
 #include <stdexcept>

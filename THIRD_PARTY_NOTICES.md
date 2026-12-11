@@ -12,7 +12,7 @@ This repository does **not** distribute commercial game assets, maps, audio,
 middleware DLLs, the original
 `dkreign.exe` binary, or static data extracted from `dkreign.exe`. Building and
 running `dkreign-re.exe` requires your own legitimate copy of *Dark Reign*
-v1.4 (for example, the GOG release) to generate `src/re/dk_data.cpp` locally and
+v1.4 (for example, the GOG release) to generate `src/re/core/dk_data.cpp` locally and
 provide runtime assets.
 
 ---

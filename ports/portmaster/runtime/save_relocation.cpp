@@ -1,7 +1,7 @@
 #include "save_relocation.h"
 
-#include "save_pointer_format.h"
-#include "saveptr_storage.h"
+#include "save/save_pointer_format.h"
+#include "save/saveptr_storage.h"
 
 #include <algorithm>
 #include <iterator>

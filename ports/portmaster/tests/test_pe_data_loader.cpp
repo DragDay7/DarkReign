@@ -1,5 +1,5 @@
-#include "dk_data.h"
-#include "dk_pe32_loader.h"
+#include "core/dk_data.h"
+#include "core/dk_pe32_loader.h"
 
 #include <bit>
 #include <cstdlib>

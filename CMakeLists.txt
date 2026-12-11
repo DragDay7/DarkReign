@@ -172,7 +172,7 @@ set(anet_sources
     demo/utils/mywcs.c demo/utils/eclock.c demo/utils/dpcrc32.c demo/utils/logpkt.c
     ${anet_platform_sources})
 list(TRANSFORM anet_sources PREPEND "${ANET_SOURCE}/")
-add_library(darkreign-anet ${anet_type} ${anet_sources} src/re/anet_static_drivers.c
+add_library(darkreign-anet ${anet_type} ${anet_sources} src/re/net/anet_static_drivers.c
     $<TARGET_OBJECTS:darkreign-anet-winets2> $<TARGET_OBJECTS:darkreign-anet-wudplan>)
 foreach(target darkreign-anet darkreign-anet-winets2 darkreign-anet-wudplan)
     target_include_directories(${target} SYSTEM PRIVATE ${anet_includes})
@@ -197,7 +197,7 @@ elseif(DARKREIGN_PORTMASTER)
 endif()
 
 add_executable(anet_lan_probe EXCLUDE_FROM_ALL
-    ports/portmaster/tests/anet_lan_probe.cpp src/re/dk_imports.cpp)
+    ports/portmaster/tests/anet_lan_probe.cpp src/re/core/dk_imports.cpp)
 target_include_directories(anet_lan_probe PRIVATE src/re)
 target_link_libraries(anet_lan_probe PRIVATE darkreign-anet)
 if(WIN32)
@@ -215,46 +215,46 @@ endif()
 
 find_package(OpenGL REQUIRED)
 
-if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/re/dk_data.cpp")
-    message(FATAL_ERROR "Missing generated src/re/dk_data.cpp. Run: py -3 -B tools/research/extract_dk_data.py --input \"<Dark Reign install>\\dkreign.exe\" (or py -3 -B tools/project.py setup --install \"<Dark Reign install>\").")
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/re/core/dk_data.cpp")
+    message(FATAL_ERROR "Missing generated src/re/core/dk_data.cpp. Run: py -3 -B tools/research/extract_dk_data.py --input \"<Dark Reign install>\\dkreign.exe\" (or py -3 -B tools/project.py setup --install \"<Dark Reign install>\").")
 endif()
-set(darkreign_data_sources src/re/dk_data.cpp)
+set(darkreign_data_sources src/re/core/dk_data.cpp)
 else()
     add_compile_options(-Wall -Wextra -Werror -Wno-unknown-pragmas)
-    set(darkreign_platform_sources src/re/dk_platform_posix.cpp)
+    set(darkreign_platform_sources src/re/platform/dk_platform_posix.cpp)
     if(DARKREIGN_PORTMASTER)
-        list(APPEND darkreign_platform_sources src/re/handheld_input.cpp)
+        list(APPEND darkreign_platform_sources src/re/platform/handheld_input.cpp)
     endif()
-    set(darkreign_data_sources src/re/dk_data_runtime.cpp src/re/dk_pe32_loader.cpp)
+    set(darkreign_data_sources src/re/core/dk_data_runtime.cpp src/re/core/dk_pe32_loader.cpp)
 endif()
 
 set(DARKREIGN_NATIVE_SOURCES
-    dk_platform.cpp random.cpp crc32.cpp id.cpp geom.cpp sortlist.cpp priqueue.cpp linklist.cpp
-    genllist.cpp nrutil.cpp line.cpp ll.cpp slist.cpp expressn.cpp timer.cpp cfile.cpp pack.cpp
-    str.cpp mlstring.cpp packman.cpp utils.cpp textfile.cpp tftact.cpp tfparse.cpp parse_it.cpp
-    path.cpp pathsrch.cpp pathsrch_astar.cpp pathsrch_move.cpp pathsrch_process.cpp
-    pathsrch_queue.cpp pathsrch_trace.cpp pathsrch_unit.cpp map.cpp mapgrid.cpp terrain.cpp
-    tile.cpp seemap.cpp stratmap.cpp fog.cpp grassfire.cpp cre.cpp blobs.cpp effects.cpp
-    syncstr.cpp region.cpp pixmap.cpp pcx.cpp backbuf.cpp display.cpp bmp.cpp palstuff.cpp
-    video.cpp video_blit.cpp video_gl.cpp graph.cpp graph_blit.cpp blend.cpp sprite.cpp anim.cpp cursor.cpp
-    font.cpp sortdisp.cpp ovl.cpp sound.cpp audio_backend.cpp gamemsg.cpp codemsg.cpp mouse.cpp input.cpp
-    dierrno.cpp dderrno.cpp key.cpp sdl_input.cpp event.cpp schedule.cpp team.cpp mp_teams.cpp squad.cpp
-    damage.cpp weapon.cpp target.cpp expl.cpp hlthexpl.cpp swave.cpp vortex.cpp blip.cpp
-    trail.cpp phaseeff.cpp plasma.cpp unitid.cpp partid.cpp buildid.cpp unitlist.cpp
-    iterate.cpp unitinit.cpp parts.cpp unitproc.cpp unitmisc.cpp unitmove.cpp unitact.cpp
-    prereq.cpp ap.cpp orders.cpp build.cpp endcond.cpp tfgen.cpp tfunit.cpp tfbuild.cpp
-    tfweapon.cpp tfovl.cpp tfscen.cpp tfendcnd.cpp ai.cpp aip.cpp ai_match.cpp ai_parts.cpp
-    ai_debug.cpp ai_team.cpp aibuild.cpp save.cpp save_archive.cpp saveblk.cpp saveptr.cpp saveget.cpp
-    igiinit.cpp igizone.cpp igidisp.cpp igievnt.cpp briefing.cpp edit.cpp shell_chunks.cpp
-    shell_cdrom.cpp shell_redsmk.cpp movie_backend.cpp shell_redwin.cpp shell.cpp tactics.cpp debug.cpp error.cpp
-    tlog.cpp deb_cons.cpp getargs.cpp)
+    platform/dk_platform.cpp core/random.cpp core/crc32.cpp core/id.cpp core/geom.cpp core/sortlist.cpp core/priqueue.cpp core/linklist.cpp
+    core/genllist.cpp core/nrutil.cpp core/line.cpp core/ll.cpp core/slist.cpp core/expressn.cpp core/timer.cpp io/cfile.cpp io/pack.cpp
+    core/str.cpp core/mlstring.cpp io/packman.cpp core/utils.cpp io/textfile.cpp io/tftact.cpp io/tfparse.cpp io/parse_it.cpp
+    world/path.cpp world/pathsrch.cpp world/pathsrch_astar.cpp world/pathsrch_move.cpp world/pathsrch_process.cpp
+    world/pathsrch_queue.cpp world/pathsrch_trace.cpp world/pathsrch_unit.cpp world/map.cpp world/mapgrid.cpp world/terrain.cpp
+    world/tile.cpp world/seemap.cpp world/stratmap.cpp world/fog.cpp world/grassfire.cpp world/cre.cpp world/blobs.cpp render/effects.cpp
+    audio/syncstr.cpp world/region.cpp render/pixmap.cpp render/pcx.cpp render/backbuf.cpp render/display.cpp render/bmp.cpp render/palstuff.cpp
+    render/video.cpp platform/video_blit.cpp platform/video_gl.cpp render/graph.cpp render/graph_blit.cpp render/blend.cpp render/sprite.cpp render/anim.cpp render/cursor.cpp
+    render/font.cpp render/sortdisp.cpp render/ovl.cpp audio/sound.cpp platform/audio_backend.cpp audio/gamemsg.cpp audio/codemsg.cpp platform/mouse.cpp platform/input.cpp
+    platform/dierrno.cpp platform/dderrno.cpp platform/key.cpp platform/sdl_input.cpp sim/event.cpp sim/schedule.cpp sim/team.cpp sim/mp_teams.cpp sim/squad.cpp
+    sim/damage.cpp sim/weapon.cpp sim/target.cpp render/expl.cpp render/hlthexpl.cpp render/swave.cpp render/vortex.cpp render/blip.cpp
+    render/trail.cpp render/phaseeff.cpp render/plasma.cpp sim/unitid.cpp sim/partid.cpp sim/buildid.cpp sim/unitlist.cpp
+    sim/iterate.cpp sim/unitinit.cpp sim/parts.cpp sim/unitproc.cpp sim/unitmisc.cpp sim/unitmove.cpp sim/unitact.cpp
+    sim/prereq.cpp sim/ap.cpp sim/orders.cpp sim/build.cpp sim/endcond.cpp io/tfgen.cpp io/tfunit.cpp io/tfbuild.cpp
+    io/tfweapon.cpp io/tfovl.cpp io/tfscen.cpp io/tfendcnd.cpp ai/ai.cpp ai/aip.cpp ai/ai_match.cpp ai/ai_parts.cpp
+    ai/ai_debug.cpp ai/ai_team.cpp ai/aibuild.cpp save/save.cpp save/save_archive.cpp save/saveblk.cpp save/saveptr.cpp save/saveget.cpp
+    ui/igiinit.cpp ui/igizone.cpp ui/igidisp.cpp ui/igievnt.cpp ui/briefing.cpp ui/edit.cpp ui/shell_chunks.cpp
+    ui/shell_cdrom.cpp ui/shell_redsmk.cpp platform/movie_backend.cpp ui/shell_redwin.cpp ui/shell.cpp core/tactics.cpp core/debug.cpp core/error.cpp
+    core/tlog.cpp core/deb_cons.cpp core/getargs.cpp)
 list(TRANSFORM DARKREIGN_NATIVE_SOURCES PREPEND "src/re/")
 if(WIN32)
-set_source_files_properties(src/re/expressn.cpp src/re/parse_it.cpp src/re/pathsrch.cpp src/re/pathsrch_astar.cpp src/re/sortlist.cpp src/re/terrain.cpp src/re/palstuff.cpp src/re/schedule.cpp
+set_source_files_properties(src/re/core/expressn.cpp src/re/io/parse_it.cpp src/re/world/pathsrch.cpp src/re/world/pathsrch_astar.cpp src/re/core/sortlist.cpp src/re/world/terrain.cpp src/re/render/palstuff.cpp src/re/sim/schedule.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict")
-set_source_files_properties(src/re/swave.cpp src/re/vortex.cpp src/re/phaseeff.cpp src/re/plasma.cpp
+set_source_files_properties(src/re/render/swave.cpp src/re/render/vortex.cpp src/re/render/phaseeff.cpp src/re/render/plasma.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:fast;/Oi")
-set_source_files_properties(src/re/unitproc.cpp src/re/unitmove.cpp src/re/unitact.cpp
+set_source_files_properties(src/re/sim/unitproc.cpp src/re/sim/unitmove.cpp src/re/sim/unitact.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict")
 endif()
 
@@ -263,7 +263,7 @@ if(UNIX)
     set(darkreign_runtime_include "${CMAKE_CURRENT_BINARY_DIR}/runtime-data")
     set(darkreign_runtime_generator "${CMAKE_CURRENT_SOURCE_DIR}/ports/portmaster/cmake/generate_runtime_data.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${darkreign_runtime_generator}" tools/research/extract_dk_data.py src/re/dk_data.h)
+        "${darkreign_runtime_generator}" tools/research/extract_dk_data.py src/re/core/dk_data.h)
     execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${darkreign_runtime_generator}"
         "${darkreign_runtime_include}" COMMAND_ERROR_IS_FATAL ANY)
 endif()
@@ -289,24 +289,24 @@ if(UNIX AND NOT DARKREIGN_PORTMASTER)
     target_compile_options(darkreign-zlib104 PRIVATE
         -Wno-error=implicit-fallthrough -Wno-error=sign-compare)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set_source_files_properties(src/re/deb_cons.cpp src/re/mm_asvr.cpp src/re/mm_instant_entry.cpp src/re/net_session.cpp
+        set_source_files_properties(src/re/core/deb_cons.cpp src/re/menus/mm_asvr.cpp src/re/menus/mm_instant_entry.cpp src/re/net/net_session.cpp
             PROPERTIES COMPILE_OPTIONS -Wno-error=stringop-truncation)
-        set_source_files_properties(src/re/tlog.cpp PROPERTIES COMPILE_OPTIONS -Wno-error=format-truncation)
-        set_source_files_properties(src/re/movie_backend.cpp src/re/save.cpp
+        set_source_files_properties(src/re/core/tlog.cpp PROPERTIES COMPILE_OPTIONS -Wno-error=format-truncation)
+        set_source_files_properties(src/re/platform/movie_backend.cpp src/re/save/save.cpp
             PROPERTIES COMPILE_OPTIONS -Wno-error=ignored-attributes)
     endif()
 endif()
 
 add_library(darkreign-engine OBJECT
-    ${DARKREIGN_NATIVE_SOURCES} ${darkreign_platform_sources} ${darkreign_data_sources} src/re/dk_imports.cpp
-    src/re/me_font.cpp
-    src/re/activlink_list.cpp src/re/net.cpp src/re/net_round.cpp src/re/net_server.cpp
-    src/re/net_session.cpp src/re/net_slot.cpp src/re/net_trans.cpp src/re/net_update.cpp
-    src/re/net_zlib.cpp)
+    ${DARKREIGN_NATIVE_SOURCES} ${darkreign_platform_sources} ${darkreign_data_sources} src/re/core/dk_imports.cpp
+    src/re/editor/me_font.cpp
+    src/re/core/activlink_list.cpp src/re/net/net.cpp src/re/net/net_round.cpp src/re/net/net_server.cpp
+    src/re/net/net_session.cpp src/re/net/net_slot.cpp src/re/net/net_trans.cpp src/re/net/net_update.cpp
+    src/re/net/net_zlib.cpp)
 target_include_directories(darkreign-engine PUBLIC src/re)
 if(WIN32)
 # Keep the legacy CRT copy/format contracts in the two pinned protocol translations.
-set_source_files_properties(src/re/net_session.cpp src/re/net_trans.cpp
+set_source_files_properties(src/re/net/net_session.cpp src/re/net/net_trans.cpp
     PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 target_compile_definitions(darkreign-engine PUBLIC
     SDL_MAIN_HANDLED UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -314,7 +314,7 @@ target_link_libraries(darkreign-engine PUBLIC
     darkreign-zlib104 SDL2::SDL2-static SDL2_mixer::SDL2_mixer-static darkreign-libsmacker OpenGL::GL
     darkreign-anet ws2_32 winmm user32 gdi32 shell32 dbghelp)
 
-add_executable(darkreign WIN32 src/re/dk_standalone_main.cpp)
+add_executable(darkreign WIN32 src/re/core/dk_standalone_main.cpp)
 # Match the pinned PE's stack reserve and commit. Net_trans alone uses 1 MB.
 target_link_options(darkreign PRIVATE /STACK:4000000,4000000 /DEBUG /OPT:REF /OPT:ICF)
 target_link_libraries(darkreign PRIVATE darkreign-engine)
@@ -327,12 +327,12 @@ else()
         darkreign-zlib104 ${portmaster_sdl2} ${portmaster_sdl2_mixer} darkreign-libsmacker darkreign-anet)
     if(DARKREIGN_PORTMASTER)
         target_compile_definitions(darkreign-engine PUBLIC DARKREIGN_PORTMASTER=1)
-        add_executable(darkreign-portmaster src/re/dk_standalone_main.cpp)
+        add_executable(darkreign-portmaster src/re/core/dk_standalone_main.cpp)
         target_link_libraries(darkreign-portmaster PRIVATE darkreign-engine)
         set_target_properties(darkreign-portmaster PROPERTIES OUTPUT_NAME darkreign.aarch64)
         set(darkreign_executable darkreign-portmaster)
     else()
-        add_executable(darkreign src/re/dk_standalone_main.cpp)
+        add_executable(darkreign src/re/core/dk_standalone_main.cpp)
         target_link_libraries(darkreign PRIVATE darkreign-engine)
         set_target_properties(darkreign PROPERTIES OUTPUT_NAME dkreign-re)
         set(darkreign_executable darkreign)
@@ -341,37 +341,38 @@ endif()
 
 # The reconstructed MultiMenu is linked only into the standalone target.
 add_library(darkreign-instant-objects OBJECT
-    src/re/mm_anet.cpp
-    src/re/mm_asvr.cpp
-    src/re/mm_chat.cpp
-    src/re/mm_inet.cpp
-    src/re/mm_instant_button.cpp
-    src/re/mm_instant_chat_controls.cpp
-    src/re/mm_instant_chat_start.cpp
-    src/re/mm_instant_config.cpp
-    src/re/mm_instant_desktop.cpp
-    src/re/mm_instant_desktop_live.cpp
-    src/re/mm_instant_dropdown.cpp
-    src/re/mm_instant_edit.cpp
-    src/re/mm_instant_entry.cpp
-    src/re/mm_instant_lan.cpp
-    src/re/mm_instant_io.cpp
-    src/re/mm_instant_layers.cpp
-    src/re/mm_instant_main_page.cpp
-    src/re/mm_instant_map_popup.cpp
-    src/re/mm_instant_maps.cpp
-    src/re/mm_instant_match.cpp
-    src/re/mm_instant_minimap.cpp
-    src/re/mm_instant_play_ui.cpp
-    src/re/mm_instant_poll.cpp
-    src/re/mm_instant_rules.cpp
-    src/re/mm_instant_scenario.cpp
-    src/re/mm_instant_scrollbox.cpp
-    src/re/mm_instant_scrolltext.cpp
-    src/re/mm_instant_shared_pages.cpp
-    src/re/mm_instant_slider.cpp
-    src/re/mm_instant_ui.cpp
-    src/re/mm_mouse.cpp)
+    src/re/menus/mm_anet.cpp
+    src/re/menus/mm_asvr.cpp
+    src/re/menus/mm_chat.cpp
+    src/re/menus/mm_inet.cpp
+    src/re/menus/mm_instant_button.cpp
+    src/re/menus/mm_instant_chat_controls.cpp
+    src/re/menus/mm_instant_chat_start.cpp
+    src/re/menus/mm_instant_config.cpp
+    src/re/menus/mm_instant_desktop.cpp
+    src/re/menus/mm_instant_desktop_live.cpp
+    src/re/menus/mm_instant_dropdown.cpp
+    src/re/menus/mm_instant_edit.cpp
+    src/re/menus/mm_instant_entry.cpp
+    src/re/menus/mm_instant_lan.cpp
+    src/re/menus/mm_instant_io.cpp
+    src/re/menus/mm_instant_layers.cpp
+    src/re/menus/mm_instant_main_page.cpp
+    src/re/menus/mm_instant_map_popup.cpp
+    src/re/menus/mm_instant_maps.cpp
+    src/re/menus/mm_instant_match.cpp
+    src/re/menus/mm_instant_minimap.cpp
+    src/re/menus/mm_instant_play_ui.cpp
+    src/re/menus/mm_instant_poll.cpp
+    src/re/menus/mm_instant_rules.cpp
+    src/re/menus/mm_instant_scenario.cpp
+    src/re/menus/mm_instant_scrollbox.cpp
+    src/re/menus/mm_instant_scrolltext.cpp
+    src/re/menus/mm_instant_shared_pages.cpp
+    src/re/menus/mm_instant_slider.cpp
+    src/re/menus/mm_instant_ui.cpp
+    src/re/menus/mm_mouse.cpp)
+target_include_directories(darkreign-instant-objects PRIVATE src/re)
 if(WIN32)
     target_compile_definitions(darkreign-instant-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -386,13 +387,14 @@ endif()
 target_link_libraries(${darkreign_executable} PRIVATE darkreign-instant-objects)
 
 add_library(darkreign-editor-objects OBJECT
-    src/re/me.cpp src/re/me_bigmap.cpp src/re/me_brush.cpp src/re/me_brush_build.cpp
-    src/re/me_brush_object.cpp src/re/me_brush_ovl.cpp src/re/me_brush_path.cpp
-    src/re/me_brush_region.cpp src/re/me_brush_start.cpp src/re/me_brush_terrain.cpp
-    src/re/me_brush_unit.cpp src/re/me_controls.cpp src/re/me_desktop.cpp
-    src/re/me_edit.cpp src/re/me_endcond.cpp src/re/me_orders.cpp src/re/me_path.cpp
-    src/re/me_main.cpp src/re/me_menu.cpp src/re/me_menu_file.cpp src/re/me_minimap.cpp
-    src/re/me_player.cpp src/re/me_stats.cpp src/re/me_terrain.cpp src/re/me_toggle_button.cpp)
+    src/re/editor/me.cpp src/re/editor/me_bigmap.cpp src/re/editor/me_brush.cpp src/re/editor/me_brush_build.cpp
+    src/re/editor/me_brush_object.cpp src/re/editor/me_brush_ovl.cpp src/re/editor/me_brush_path.cpp
+    src/re/editor/me_brush_region.cpp src/re/editor/me_brush_start.cpp src/re/editor/me_brush_terrain.cpp
+    src/re/editor/me_brush_unit.cpp src/re/editor/me_controls.cpp src/re/editor/me_desktop.cpp
+    src/re/editor/me_edit.cpp src/re/editor/me_endcond.cpp src/re/editor/me_orders.cpp src/re/editor/me_path.cpp
+    src/re/editor/me_main.cpp src/re/editor/me_menu.cpp src/re/editor/me_menu_file.cpp src/re/editor/me_minimap.cpp
+    src/re/editor/me_player.cpp src/re/editor/me_stats.cpp src/re/editor/me_terrain.cpp src/re/editor/me_toggle_button.cpp)
+target_include_directories(darkreign-editor-objects PRIVATE src/re)
 if(WIN32)
     target_compile_definitions(darkreign-editor-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -420,7 +422,7 @@ if(UNIX AND DARKREIGN_PORTMASTER)
 endif()
 
 if(UNIX AND NOT DARKREIGN_PORTMASTER)
-    add_executable(re-posix-path-tests tests/re_posix_path_tests.cpp src/re/dk_platform_posix.cpp)
+    add_executable(re-posix-path-tests tests/re_posix_path_tests.cpp src/re/platform/dk_platform_posix.cpp)
     target_include_directories(re-posix-path-tests PRIVATE src/re)
     enable_testing()
     add_test(NAME re-posix-path-tests COMMAND re-posix-path-tests)
@@ -432,8 +434,8 @@ target_link_libraries(re-net-tests PRIVATE darkreign-engine darkreign-instant-ob
     darkreign-editor-objects)
 
 add_executable(re-editor-tests
-    tests/re_editor_tests.cpp src/re/me_main.cpp src/re/me_font.cpp
-    src/re/dk_data.cpp src/re/dk_platform.cpp)
+    tests/re_editor_tests.cpp src/re/editor/me_main.cpp src/re/editor/me_font.cpp
+    src/re/core/dk_data.cpp src/re/platform/dk_platform.cpp)
 target_include_directories(re-editor-tests PRIVATE src/re)
 target_link_libraries(re-editor-tests PRIVATE winmm)
 add_executable(re-editor-map-fixture tests/re_editor_map_fixture.cpp)
@@ -441,12 +443,12 @@ target_link_libraries(re-editor-map-fixture PRIVATE darkreign-engine darkreign-i
     darkreign-editor-objects)
 
 add_executable(re-instant-desktop-tests
-    tests/re_instant_desktop_tests.cpp src/re/mm_instant_button.cpp src/re/mm_instant_config.cpp
-    src/re/mm_instant_desktop.cpp src/re/mm_instant_dropdown.cpp
-    src/re/mm_instant_layers.cpp src/re/mm_instant_map_popup.cpp src/re/mm_instant_maps.cpp src/re/mm_instant_match.cpp
-    src/re/mm_instant_poll.cpp src/re/mm_instant_rules.cpp src/re/mm_instant_scenario.cpp
-    src/re/mm_instant_scrollbox.cpp src/re/mm_instant_scrolltext.cpp src/re/mm_instant_slider.cpp
-    src/re/mm_instant_ui.cpp src/re/dk_data.cpp src/re/dk_platform.cpp src/re/str.cpp)
+    tests/re_instant_desktop_tests.cpp src/re/menus/mm_instant_button.cpp src/re/menus/mm_instant_config.cpp
+    src/re/menus/mm_instant_desktop.cpp src/re/menus/mm_instant_dropdown.cpp
+    src/re/menus/mm_instant_layers.cpp src/re/menus/mm_instant_map_popup.cpp src/re/menus/mm_instant_maps.cpp src/re/menus/mm_instant_match.cpp
+    src/re/menus/mm_instant_poll.cpp src/re/menus/mm_instant_rules.cpp src/re/menus/mm_instant_scenario.cpp
+    src/re/menus/mm_instant_scrollbox.cpp src/re/menus/mm_instant_scrolltext.cpp src/re/menus/mm_instant_slider.cpp
+    src/re/menus/mm_instant_ui.cpp src/re/core/dk_data.cpp src/re/platform/dk_platform.cpp src/re/core/str.cpp)
 target_include_directories(re-instant-desktop-tests PRIVATE src/re)
 target_link_libraries(re-instant-desktop-tests PRIVATE winmm)
 target_compile_definitions(re-instant-desktop-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -470,8 +472,8 @@ target_link_libraries(re-dynamic-viewport-tests PRIVATE darkreign-engine darkrei
     darkreign-editor-objects)
 
 add_executable(re-standalone-data-tests
-    tests/re_standalone_data_tests.cpp src/re/dk_data.cpp src/re/dk_imports.cpp src/re/dk_platform.cpp
-    src/re/debug.cpp src/re/genllist.cpp)
+    tests/re_standalone_data_tests.cpp src/re/core/dk_data.cpp src/re/core/dk_imports.cpp src/re/platform/dk_platform.cpp
+    src/re/core/debug.cpp src/re/core/genllist.cpp)
 target_include_directories(re-standalone-data-tests PRIVATE src/re)
 target_link_libraries(re-standalone-data-tests PRIVATE darkreign-anet ws2_32 winmm dbghelp)
 

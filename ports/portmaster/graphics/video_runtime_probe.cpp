@@ -1,7 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 
-#include "video.h"
+#include "render/video.h"
 
 #include <algorithm>
 #include <array>

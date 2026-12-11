@@ -1,8 +1,8 @@
-#include "id.h"
-#include "packman.h"
-#include "region.h"
-#include "tfendcnd.h"
-#include "tfparse.h"
+#include "core/id.h"
+#include "io/packman.h"
+#include "world/region.h"
+#include "io/tfendcnd.h"
+#include "io/tfparse.h"
 
 #include <array>
 #include <cstdio>

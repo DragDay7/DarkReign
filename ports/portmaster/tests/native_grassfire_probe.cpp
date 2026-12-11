@@ -1,8 +1,8 @@
-#include "engine_math_state.h"
-#include "grassfire.h"
-#include "line.h"
-#include "map.h"
-#include "stratmap.h"
+#include "core/engine_math_state.h"
+#include "world/grassfire.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/stratmap.h"
 
 #include <algorithm>
 #include <array>

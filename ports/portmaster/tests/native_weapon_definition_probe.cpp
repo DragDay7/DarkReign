@@ -1,7 +1,7 @@
-#include "weapon.h"
+#include "sim/weapon.h"
 
-#include "anim_records.h"
-#include "explosion_records.h"
+#include "render/anim_records.h"
+#include "render/explosion_records.h"
 
 #include <cstdio>
 #include <cstring>

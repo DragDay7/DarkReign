@@ -3,7 +3,7 @@
 #include <SDL_opengl.h>
 #include <dlfcn.h>
 
-#include "video_gl.h"
+#include "platform/video_gl.h"
 
 #include <array>
 #include <cstdio>

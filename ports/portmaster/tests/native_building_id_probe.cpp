@@ -1,5 +1,5 @@
-#include "buildid.h"
-#include "id.h"
+#include "sim/buildid.h"
+#include "core/id.h"
 
 #include <cstdio>
 #include <stdexcept>

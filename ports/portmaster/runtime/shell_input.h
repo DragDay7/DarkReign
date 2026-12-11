@@ -1,7 +1,7 @@
 #pragma once
 
 #include "game_input.h"
-#include "shell_redwin.h"
+#include "ui/shell_redwin.h"
 
 namespace dk::portmaster {
 

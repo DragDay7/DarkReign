@@ -1,12 +1,12 @@
-#include "aibuild.h"
-#include "aibuild_team_records.h"
-#include "ai_team.h"
-#include "building_actor_record.h"
-#include "building_type_records.h"
-#include "scenario_team_fields.h"
-#include "stratmap.h"
-#include "team.h"
-#include "unit_actor_record.h"
+#include "ai/aibuild.h"
+#include "ai/aibuild_team_records.h"
+#include "ai/ai_team.h"
+#include "sim/building_actor_record.h"
+#include "sim/building_type_records.h"
+#include "sim/scenario_team_fields.h"
+#include "world/stratmap.h"
+#include "sim/team.h"
+#include "sim/unit_actor_record.h"
 
 #include <cstdio>
 #include <initializer_list>

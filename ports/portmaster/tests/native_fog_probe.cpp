@@ -1,6 +1,6 @@
-#include "fog.h"
-#include "line.h"
-#include "map.h"
+#include "world/fog.h"
+#include "core/line.h"
+#include "world/map.h"
 
 #include <cstdio>
 #include <stdexcept>

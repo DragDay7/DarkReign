@@ -1,13 +1,13 @@
-#include "graph_records.h"
-#include "mm_instant_desktop.h"
-#include "mm_instant_config.h"
-#include "mm_instant_dropdown.h"
-#include "mm_instant_layers.h"
-#include "mm_instant_map_popup.h"
-#include "mm_instant_scrollbox.h"
-#include "mm_instant_scrolltext.h"
-#include "mm_instant_slider.h"
-#include "mm_instant_slider_layout.h"
+#include "render/graph_records.h"
+#include "menus/mm_instant_desktop.h"
+#include "menus/mm_instant_config.h"
+#include "menus/mm_instant_dropdown.h"
+#include "menus/mm_instant_layers.h"
+#include "menus/mm_instant_map_popup.h"
+#include "menus/mm_instant_scrollbox.h"
+#include "menus/mm_instant_scrolltext.h"
+#include "menus/mm_instant_slider.h"
+#include "menus/mm_instant_slider_layout.h"
 
 #include <array>
 #include <cstdio>

@@ -1,7 +1,7 @@
-#include "packman.h"
-#include "scenario_team_fields.h"
-#include "tfparse.h"
-#include "tfscen.h"
+#include "io/packman.h"
+#include "sim/scenario_team_fields.h"
+#include "io/tfparse.h"
+#include "io/tfscen.h"
 
 #include <cstdio>
 #include <cstring>

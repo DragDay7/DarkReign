@@ -30,7 +30,7 @@ class NativeStagingTests(unittest.TestCase):
         return path
 
     def test_rejects_wrong_or_truncated_packed_input_before_using_cache(self):
-        generated = self.root / "src/re/dk_data.cpp"
+        generated = self.root / "src/re/core/dk_data.cpp"
         generated.parent.mkdir(parents=True)
         generated.write_bytes(b"stale GOG data")
         for data in (b"changed packed data", b"test packed"):
@@ -46,7 +46,7 @@ class NativeStagingTests(unittest.TestCase):
         self.assertEqual(generated.read_bytes(), b"stale GOG data")
 
     def test_stale_generated_data_is_replaced_only_with_verified_input(self):
-        generated = self.root / "src/re/dk_data.cpp"
+        generated = self.root / "src/re/core/dk_data.cpp"
         generated.parent.mkdir(parents=True)
         generated.write_bytes(b"stale GOG data")
 

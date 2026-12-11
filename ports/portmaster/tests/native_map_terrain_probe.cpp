@@ -1,5 +1,5 @@
-#include "line.h"
-#include "map.h"
+#include "core/line.h"
+#include "world/map.h"
 
 #include <array>
 #include <cstdint>

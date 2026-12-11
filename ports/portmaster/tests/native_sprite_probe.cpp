@@ -1,7 +1,7 @@
-#include "anim.h"
-#include "packman.h"
-#include "sprite.h"
-#include "textfile.h"
+#include "render/anim.h"
+#include "io/packman.h"
+#include "render/sprite.h"
+#include "io/textfile.h"
 
 #include <cstdio>
 #include <stdexcept>

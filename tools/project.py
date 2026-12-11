@@ -283,7 +283,7 @@ def deploy_native(install):
 
 def ensure_dk_data(install=DEFAULT_INSTALL):
     executable = packed_input(install)
-    generated = ROOT / "src/re/dk_data.cpp"
+    generated = ROOT / "src/re/core/dk_data.cpp"
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="dk-data-", dir=ARTIFACTS) as temporary:
         expected = Path(temporary) / generated.name

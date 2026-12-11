@@ -1,9 +1,9 @@
 #include "game_input.h"
 
-#include "event.h"
-#include "key.h"
-#include "mouse.h"
-#include "video.h"
+#include "sim/event.h"
+#include "platform/key.h"
+#include "platform/mouse.h"
+#include "render/video.h"
 
 #include <algorithm>
 #include <stdexcept>

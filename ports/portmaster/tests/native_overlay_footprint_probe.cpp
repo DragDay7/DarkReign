@@ -1,8 +1,8 @@
-#include "effects.h"
-#include "line.h"
-#include "map.h"
-#include "ovl.h"
-#include "tfovl.h"
+#include "render/effects.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "render/ovl.h"
+#include "io/tfovl.h"
 
 #include <algorithm>
 #include <array>

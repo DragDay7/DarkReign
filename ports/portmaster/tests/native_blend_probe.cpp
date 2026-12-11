@@ -1,9 +1,9 @@
-#include "blend.h"
-#include "line.h"
-#include "map.h"
-#include "packman.h"
-#include "palstuff.h"
-#include "tile.h"
+#include "render/blend.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "io/packman.h"
+#include "render/palstuff.h"
+#include "world/tile.h"
 
 #include <array>
 #include <cstdio>

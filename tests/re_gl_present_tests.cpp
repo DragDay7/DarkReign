@@ -1,7 +1,7 @@
-#include "dk_platform.h"
-#include "sdl_video_options.h"
-#include "video.h"
-#include "video_gl.h"
+#include "platform/dk_platform.h"
+#include "platform/sdl_video_options.h"
+#include "render/video.h"
+#include "platform/video_gl.h"
 
 #pragma warning(push, 3)
 #include <SDL.h>

@@ -1,6 +1,6 @@
 #include "startup_image.h"
 
-#include "crc32_words.h"
+#include "core/crc32_words.h"
 #include "gog_data.h"
 
 #include <algorithm>

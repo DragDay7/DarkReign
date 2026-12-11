@@ -1,10 +1,10 @@
 // Link this probe with the PortMaster game, rebuilding only igievnt.cpp
 // with -DSave_WriteGame=Save_OverwriteProbe. Drive an in-match quick save
 // in an isolated game directory to exercise the real save and restore stages.
-#include "dk_globals.h"
-#include "dk_platform_posix.h"
-#include "save.h"
-#include "weapon.h"
+#include "core/dk_globals.h"
+#include "platform/dk_platform_posix.h"
+#include "save/save.h"
+#include "sim/weapon.h"
 
 #include <csignal>
 #include <cstdio>

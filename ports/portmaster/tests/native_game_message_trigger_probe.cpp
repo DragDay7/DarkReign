@@ -1,11 +1,11 @@
-#include "gamemsg.h"
+#include "audio/gamemsg.h"
 #include "audio_backend.h"
-#include "mlstring.h"
-#include "packman.h"
-#include "sound.h"
-#include "textfile.h"
-#include "tfparse.h"
-#include "timer.h"
+#include "core/mlstring.h"
+#include "io/packman.h"
+#include "audio/sound.h"
+#include "io/textfile.h"
+#include "io/tfparse.h"
+#include "core/timer.h"
 
 #include <cstdio>
 #include <memory>

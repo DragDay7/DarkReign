@@ -1,8 +1,8 @@
-#include "codemsg.h"
-#include "gamemsg.h"
-#include "mlstring.h"
-#include "packman.h"
-#include "sound.h"
+#include "audio/codemsg.h"
+#include "audio/gamemsg.h"
+#include "core/mlstring.h"
+#include "io/packman.h"
+#include "audio/sound.h"
 #include "tactics_setup.h"
 
 #include <algorithm>

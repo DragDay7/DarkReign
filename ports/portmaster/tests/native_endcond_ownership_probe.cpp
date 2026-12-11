@@ -1,6 +1,6 @@
-#include "endcond.h"
-#include "genllist.h"
-#include "region_record.h"
+#include "sim/endcond.h"
+#include "core/genllist.h"
+#include "world/region_record.h"
 
 #include <cstdio>
 #include <stdexcept>

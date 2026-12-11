@@ -1,12 +1,12 @@
-#include "anim.h"
-#include "display.h"
-#include "expl.h"
-#include "graph.h"
-#include "ovl.h"
-#include "packman.h"
-#include "sprite.h"
-#include "tfovl.h"
-#include "tfweapon.h"
+#include "render/anim.h"
+#include "render/display.h"
+#include "render/expl.h"
+#include "render/graph.h"
+#include "render/ovl.h"
+#include "io/packman.h"
+#include "render/sprite.h"
+#include "io/tfovl.h"
+#include "io/tfweapon.h"
 
 #include <algorithm>
 #include <cstdio>

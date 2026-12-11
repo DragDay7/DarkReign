@@ -1,7 +1,7 @@
-#include "graph.h"
-#include "packman.h"
-#include "sortdisp.h"
-#include "sprite.h"
+#include "render/graph.h"
+#include "io/packman.h"
+#include "render/sortdisp.h"
+#include "render/sprite.h"
 
 #include <algorithm>
 #include <cstdio>

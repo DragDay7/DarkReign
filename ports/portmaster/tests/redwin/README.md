@@ -19,7 +19,7 @@ mkdir -p artifacts/portmaster/redwin-controller
 zig c++ -target aarch64-linux-gnu.2.35 -std=c++20 -O2 -DDARKREIGN_PORTMASTER \
   -I src/re -I ports/portmaster/runtime -I ports/portmaster/data \
   ports/portmaster/tests/redwin/redwin_arm_test.cpp \
-  src/re/shell_redwin.cpp src/re/event.cpp src/re/mouse.cpp src/re/key.cpp \
+  src/re/ui/shell_redwin.cpp src/re/sim/event.cpp src/re/platform/mouse.cpp src/re/platform/key.cpp \
   ports/portmaster/runtime/engine_platform.cpp ports/portmaster/runtime/legacy_address.cpp \
   ports/portmaster/runtime/asset_path.cpp \
   -o artifacts/portmaster/redwin-controller/redwin-fixture.aarch64
@@ -52,7 +52,7 @@ zig c++ -target aarch64-linux-gnu.2.35 -std=c++20 -O2 -fsigned-char `
   -I "$media/SDL2-2.32.10/include" -I "$media/SDL2_mixer-2.8.2/include" `
   -I "$media/aarch64/libsmacker-76094fb9c8e98bd5fac982c504e8d9aeff3ece01" `
   ports/portmaster/tests/redwin/redsmk_arm_test.cpp `
-  src/re/shell_redsmk.cpp src/re/shell_redwin.cpp src/re/event.cpp src/re/mouse.cpp src/re/key.cpp `
+  src/re/ui/shell_redsmk.cpp src/re/ui/shell_redwin.cpp src/re/sim/event.cpp src/re/platform/mouse.cpp src/re/platform/key.cpp `
   ports/portmaster/runtime/engine_platform.cpp ports/portmaster/runtime/legacy_address.cpp `
   ports/portmaster/runtime/asset_path.cpp ports/portmaster/media/movie_backend.cpp `
   ports/portmaster/media/audio_backend.cpp "$media/aarch64/libsmacker.so.1" `
@@ -86,7 +86,7 @@ zig c++ -target aarch64-linux-gnu.2.35 -std=c++20 -O2 `
   ports/portmaster/tests/redwin/shell_input_arm_test.cpp `
   ports/portmaster/runtime/shell_input.cpp ports/portmaster/runtime/game_input.cpp `
   ports/portmaster/runtime/sdl_input.cpp ports/portmaster/runtime/handheld_input.cpp `
-  src/re/shell_redwin.cpp src/re/event.cpp src/re/mouse.cpp src/re/key.cpp `
+  src/re/ui/shell_redwin.cpp src/re/sim/event.cpp src/re/platform/mouse.cpp src/re/platform/key.cpp `
   ports/portmaster/runtime/engine_platform.cpp ports/portmaster/runtime/legacy_address.cpp `
   ports/portmaster/runtime/asset_path.cpp "$media/link-fixtures/rg353v/libSDL2-2.0.so.0" -o $out
 python -B ports/portmaster/run_device_probe.py rg353vs $out --timeout 10

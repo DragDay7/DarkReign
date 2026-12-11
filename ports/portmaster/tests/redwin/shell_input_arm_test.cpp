@@ -1,14 +1,14 @@
 #include "shell_input.h"
 
-#include "event.h"
-#include "igidisp.h"
-#include "igievnt.h"
-#include "key.h"
-#include "mm_instant_desktop.h"
-#include "mm_instant_ui.h"
-#include "shell_chunks.h"
-#include "shell_redsmk.h"
-#include "video.h"
+#include "sim/event.h"
+#include "ui/igidisp.h"
+#include "ui/igievnt.h"
+#include "platform/key.h"
+#include "menus/mm_instant_desktop.h"
+#include "menus/mm_instant_ui.h"
+#include "ui/shell_chunks.h"
+#include "ui/shell_redsmk.h"
+#include "render/video.h"
 
 #include <array>
 #include <cstdio>

@@ -1,9 +1,9 @@
-#include "fog.h"
-#include "line.h"
-#include "map.h"
-#include "mapgrid.h"
-#include "pathsrch.h"
-#include "pathsrch_records.h"
+#include "world/fog.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/mapgrid.h"
+#include "world/pathsrch.h"
+#include "world/pathsrch_records.h"
 
 #include <cstdio>
 #include <stdexcept>

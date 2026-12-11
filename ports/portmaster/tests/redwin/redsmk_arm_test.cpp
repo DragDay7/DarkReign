@@ -1,14 +1,14 @@
-#include "shell_redsmk.h"
+#include "ui/shell_redsmk.h"
 
 #include "audio_backend.h"
-#include "backbuf.h"
-#include "event.h"
-#include "graph.h"
-#include "key.h"
-#include "shell_chunks.h"
-#include "shell_redwin.h"
-#include "sound.h"
-#include "video.h"
+#include "render/backbuf.h"
+#include "sim/event.h"
+#include "render/graph.h"
+#include "platform/key.h"
+#include "ui/shell_chunks.h"
+#include "ui/shell_redwin.h"
+#include "audio/sound.h"
+#include "render/video.h"
 
 #include <algorithm>
 #include <array>

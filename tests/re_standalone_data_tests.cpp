@@ -1,10 +1,10 @@
-#include "debug.h"
-#include "dk_data.h"
-#include "dk_globals.h"
-#include "genllist.h"
-#include "error.h"
-#include "net_session.h"
-#include "tlog.h"
+#include "core/debug.h"
+#include "core/dk_data.h"
+#include "core/dk_globals.h"
+#include "core/genllist.h"
+#include "core/error.h"
+#include "net/net_session.h"
+#include "core/tlog.h"
 
 #include <array>
 #include <bit>

@@ -1,7 +1,7 @@
-#include "effects.h"
-#include "genllist.h"
-#include "packman.h"
-#include "tfovl.h"
+#include "render/effects.h"
+#include "core/genllist.h"
+#include "io/packman.h"
+#include "io/tfovl.h"
 
 #include <bit>
 #include <cstdio>

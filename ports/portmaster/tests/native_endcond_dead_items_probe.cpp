@@ -1,11 +1,11 @@
-#include "endcond.h"
+#include "sim/endcond.h"
 
-#include "build.h"
-#include "building_actor_record.h"
-#include "genllist.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "unit_actor_record.h"
+#include "sim/build.h"
+#include "sim/building_actor_record.h"
+#include "core/genllist.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "sim/unit_actor_record.h"
 
 #include <cstdio>
 #include <initializer_list>

@@ -1,6 +1,6 @@
-#include "dk_globals.h"
-#include "me_font.h"
-#include "me_main.h"
+#include "core/dk_globals.h"
+#include "editor/me_font.h"
+#include "editor/me_main.h"
 
 #include <array>
 #include <cstdarg>

@@ -1,8 +1,8 @@
-#include "endcond.h"
-#include "engine_math_state.h"
-#include "genllist.h"
-#include "scenario_team_fields.h"
-#include "team.h"
+#include "sim/endcond.h"
+#include "core/engine_math_state.h"
+#include "core/genllist.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
 
 #include <cstdio>
 #include <cstring>

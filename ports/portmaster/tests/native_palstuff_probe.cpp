@@ -1,5 +1,5 @@
-#include "packman.h"
-#include "palstuff.h"
+#include "io/packman.h"
+#include "render/palstuff.h"
 
 #include <cstdio>
 #include <stdexcept>

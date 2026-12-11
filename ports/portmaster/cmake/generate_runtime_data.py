@@ -57,6 +57,11 @@ def generate(output: Path) -> None:
         if not path.exists() or path.read_text(encoding="utf-8") != contents:
             path.write_text(contents, encoding="utf-8", newline="\n")
 
+    generated_header = output / "core/dk_data.h"
+    generated_header.parent.mkdir(exist_ok=True)
+    if not generated_header.exists() or generated_header.read_text(encoding="utf-8") != header:
+        generated_header.write_text(header, encoding="utf-8", newline="\n")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

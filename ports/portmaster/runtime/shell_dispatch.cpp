@@ -1,68 +1,68 @@
 #include "shell_session.h"
 
 #include "engine_platform.h"
-#include "ai.h"
-#include "anim.h"
-#include "ap.h"
-#include "backbuf.h"
-#include "blip.h"
-#include "bmp.h"
-#include "build.h"
-#include "building_type_records.h"
-#include "building_actor_record.h"
-#include "codemsg.h"
-#include "damage.h"
-#include "display.h"
-#include "effects.h"
-#include "endcond.h"
-#include "engine_math_state.h"
-#include "expl.h"
-#include "gamemsg.h"
-#include "graph.h"
-#include "id.h"
-#include "igidisp.h"
-#include "igievnt.h"
-#include "igiinit.h"
-#include "igizone.h"
-#include "map.h"
-#include "mp_teams.h"
-#include "orders.h"
-#include "ovl.h"
-#include "palstuff.h"
-#include "parts.h"
-#include "path.h"
-#include "pathsrch.h"
-#include "prereq.h"
-#include "phaseeff.h"
-#include "random.h"
-#include "region.h"
-#include "seemap.h"
-#include "save.h"
-#include "mouse.h"
-#include "mlstring.h"
-#include "scenario_team_fields.h"
-#include "mm_instant_entry.h"
-#include "shell.h"
-#include "sortdisp.h"
-#include "sound.h"
-#include "sprite.h"
-#include "swave.h"
-#include "syncstr.h"
+#include "ai/ai.h"
+#include "render/anim.h"
+#include "sim/ap.h"
+#include "render/backbuf.h"
+#include "render/blip.h"
+#include "render/bmp.h"
+#include "sim/build.h"
+#include "sim/building_type_records.h"
+#include "sim/building_actor_record.h"
+#include "audio/codemsg.h"
+#include "sim/damage.h"
+#include "render/display.h"
+#include "render/effects.h"
+#include "sim/endcond.h"
+#include "core/engine_math_state.h"
+#include "render/expl.h"
+#include "audio/gamemsg.h"
+#include "render/graph.h"
+#include "core/id.h"
+#include "ui/igidisp.h"
+#include "ui/igievnt.h"
+#include "ui/igiinit.h"
+#include "ui/igizone.h"
+#include "world/map.h"
+#include "sim/mp_teams.h"
+#include "sim/orders.h"
+#include "render/ovl.h"
+#include "render/palstuff.h"
+#include "sim/parts.h"
+#include "world/path.h"
+#include "world/pathsrch.h"
+#include "sim/prereq.h"
+#include "render/phaseeff.h"
+#include "core/random.h"
+#include "world/region.h"
+#include "world/seemap.h"
+#include "save/save.h"
+#include "platform/mouse.h"
+#include "core/mlstring.h"
+#include "sim/scenario_team_fields.h"
+#include "menus/mm_instant_entry.h"
+#include "ui/shell.h"
+#include "render/sortdisp.h"
+#include "audio/sound.h"
+#include "render/sprite.h"
+#include "render/swave.h"
+#include "audio/syncstr.h"
 #include "tactics_setup.h"
-#include "team.h"
-#include "tftact.h"
-#include "tfendcnd.h"
-#include "tfscen.h"
-#include "tile.h"
-#include "timer.h"
-#include "trail.h"
-#include "unitinit.h"
-#include "unit_actor_record.h"
-#include "unitact.h"
-#include "unitmisc.h"
-#include "unitproc.h"
-#include "vortex.h"
-#include "weapon.h"
+#include "sim/team.h"
+#include "io/tftact.h"
+#include "io/tfendcnd.h"
+#include "io/tfscen.h"
+#include "world/tile.h"
+#include "core/timer.h"
+#include "render/trail.h"
+#include "sim/unitinit.h"
+#include "sim/unit_actor_record.h"
+#include "sim/unitact.h"
+#include "sim/unitmisc.h"
+#include "sim/unitproc.h"
+#include "render/vortex.h"
+#include "sim/weapon.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -165,7 +165,7 @@ void Tactics_InitCommonGameSystems(std::vector<Stage>& rollback) {
         rollback.push_back(GameMsg_Close);
     };
     try {
-#include "tactics_common_start.inl"
+#include "core/tactics_common_start.inl"
     } catch (...) {
         close_common(rollback);
         rollback.clear();
@@ -264,7 +264,7 @@ void Tactics_InitGameSpecifics() {
         IGI_InitEvent();
     };
     try {
-#include "tactics_game_start.inl"
+#include "core/tactics_game_start.inl"
         Progress_Update(string_at(0x005C6114U));
         Tactics_TimingReset(1);
         Endcond_GrabCurrentState();
@@ -468,7 +468,7 @@ void Tactics_MainGameLoop(ShellSession& shell, ShellSession::GameplayTickObserve
     };
     const auto IGI_IsPopupWindowActive = &dk::IGI_IsPopupWindowActive;
     try {
-#include "tactics_main_game_loop.inl"
+#include "core/tactics_main_game_loop.inl"
     } catch (...) {
         const auto error = std::current_exception();
         try {
@@ -506,7 +506,7 @@ void launch_campaign(ShellSession& shell, ShellSession::GameplayTickObserver tic
         close_common(retiring);
     };
     try {
-#include "tactics_mission_launch.inl"
+#include "core/tactics_mission_launch.inl"
     } catch (...) {
         const auto error = std::current_exception();
         try { Tactics_CloseCommonGameSystems(); }

@@ -1,10 +1,10 @@
-#include "endcond.h"
+#include "sim/endcond.h"
 
-#include "building_actor_record.h"
-#include "building_type_records.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "unit_actor_record.h"
+#include "sim/building_actor_record.h"
+#include "sim/building_type_records.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "sim/unit_actor_record.h"
 
 #include <array>
 #include <cstdio>

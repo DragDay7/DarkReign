@@ -1,12 +1,12 @@
-#include "backbuf.h"
-#include "cursor.h"
-#include "font.h"
-#include "graph.h"
-#include "mouse.h"
+#include "render/backbuf.h"
+#include "render/cursor.h"
+#include "render/font.h"
+#include "render/graph.h"
+#include "platform/mouse.h"
 #include "tactics_setup.h"
-#include "tftact.h"
+#include "io/tftact.h"
 #include "user_profile.h"
-#include "video.h"
+#include "render/video.h"
 
 #include <algorithm>
 #include <cstdio>

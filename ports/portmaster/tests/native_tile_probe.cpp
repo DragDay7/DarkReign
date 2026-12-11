@@ -1,6 +1,6 @@
-#include "packman.h"
-#include "palstuff.h"
-#include "tile.h"
+#include "io/packman.h"
+#include "render/palstuff.h"
+#include "world/tile.h"
 
 #include <cstdio>
 #include <cstring>

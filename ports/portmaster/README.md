@@ -69,7 +69,7 @@ python -B ports/portmaster/stage_gog.py 'C:\Games\Dark Reign' artifacts/portmast
 ```
 
 The C++ reader does not need the private stage, an extractor, Python, or
-`src/re/dk_data.cpp` at build time. The optional runtime argument points it at a
+`src/re/core/dk_data.cpp` at build time. The optional runtime argument points it at a
 staged `dkreign.exe`. See [data](data/) for the inventory and reader tests.
 
 ## Build the bounded probes

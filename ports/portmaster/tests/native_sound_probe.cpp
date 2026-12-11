@@ -1,6 +1,6 @@
 #include "audio_backend.h"
-#include "packman.h"
-#include "sound.h"
+#include "io/packman.h"
+#include "audio/sound.h"
 
 #include <SDL.h>
 

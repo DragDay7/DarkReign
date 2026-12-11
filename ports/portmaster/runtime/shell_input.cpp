@@ -1,10 +1,10 @@
 #include "shell_input.h"
 
-#include "igidisp.h"
-#include "igievnt.h"
-#include "mm_instant_desktop.h"
-#include "mm_instant_ui.h"
-#include "shell_redsmk.h"
+#include "ui/igidisp.h"
+#include "ui/igievnt.h"
+#include "menus/mm_instant_desktop.h"
+#include "menus/mm_instant_ui.h"
+#include "ui/shell_redsmk.h"
 
 #include <cstdio>
 #include <cstdlib>

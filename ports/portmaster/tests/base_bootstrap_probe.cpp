@@ -1,6 +1,6 @@
-#include "ai.h"
-#include "engine_math_state.h"
-#include "syncstr.h"
+#include "ai/ai.h"
+#include "core/engine_math_state.h"
+#include "audio/syncstr.h"
 
 #include <cstdio>
 #include <cstring>

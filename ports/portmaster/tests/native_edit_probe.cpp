@@ -1,8 +1,8 @@
-#include "edit.h"
+#include "ui/edit.h"
 
-#include "font.h"
-#include "graph.h"
-#include "mlstring.h"
+#include "render/font.h"
+#include "render/graph.h"
+#include "core/mlstring.h"
 
 #include <algorithm>
 #include <cstdio>

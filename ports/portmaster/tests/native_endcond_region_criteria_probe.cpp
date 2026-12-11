@@ -1,11 +1,11 @@
-#include "endcond.h"
-#include "line.h"
-#include "mapgrid.h"
-#include "region.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "unit_actor_record.h"
-#include "unit_type_record.h"
+#include "sim/endcond.h"
+#include "core/line.h"
+#include "world/mapgrid.h"
+#include "world/region.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "sim/unit_actor_record.h"
+#include "sim/unit_type_record.h"
 
 #include <cstdio>
 #include <stdexcept>

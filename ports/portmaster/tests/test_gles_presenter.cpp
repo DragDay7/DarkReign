@@ -1,5 +1,5 @@
-#include "gameplay_layout.h"
-#include "video_gl.h"
+#include "sim/gameplay_layout.h"
+#include "platform/video_gl.h"
 
 #include <SDL.h>
 

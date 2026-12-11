@@ -1,6 +1,6 @@
-#include "packman.h"
-#include "sprite.h"
-#include "unitinit.h"
+#include "io/packman.h"
+#include "render/sprite.h"
+#include "sim/unitinit.h"
 
 #include <cstdio>
 #include <cstring>

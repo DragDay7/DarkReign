@@ -1,9 +1,9 @@
-#include "line.h"
-#include "map.h"
-#include "path.h"
-#include "pathsrch.h"
-#include "pathsrch_records.h"
-#include "unit_actor_record.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/path.h"
+#include "world/pathsrch.h"
+#include "world/pathsrch_records.h"
+#include "sim/unit_actor_record.h"
 
 #include <array>
 #include <csignal>

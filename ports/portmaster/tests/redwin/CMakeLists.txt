@@ -6,7 +6,7 @@ if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
 endif()
 
 set(engine "${CMAKE_CURRENT_LIST_DIR}/../../../../src/re")
-add_executable(redwin-controller-test redwin_controller_test.cpp "${engine}/shell_redwin.cpp")
+add_executable(redwin-controller-test redwin_controller_test.cpp "${engine}/ui/shell_redwin.cpp")
 target_include_directories(redwin-controller-test PRIVATE "${engine}")
 target_compile_features(redwin-controller-test PRIVATE cxx_std_20)
 target_compile_definitions(redwin-controller-test PRIVATE DARKREIGN_STANDALONE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -1,9 +1,9 @@
-#include "dk_platform.h"
+#include "platform/dk_platform.h"
 
 #include "asset_path.h"
-#include "debug.h"
+#include "core/debug.h"
 #include "engine_platform.h"
-#include "tlog.h"
+#include "core/tlog.h"
 
 #include <algorithm>
 #include <cstdarg>

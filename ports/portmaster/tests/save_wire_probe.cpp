@@ -1,9 +1,9 @@
-#include "save.h"
-#include "cfile.h"
-#include "crc32.h"
-#include "saveblk.h"
-#include "saveget.h"
-#include "saveptr.h"
+#include "save/save.h"
+#include "io/cfile.h"
+#include "core/crc32.h"
+#include "save/saveblk.h"
+#include "save/saveget.h"
+#include "save/saveptr.h"
 
 #include <array>
 #include <cstdio>

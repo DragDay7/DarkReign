@@ -1,11 +1,11 @@
-#include "backbuf.h"
-#include "dk_platform.h"
-#include "dk_structs.h"
-#include "event.h"
-#include "graph.h"
-#include "shell_chunks.h"
-#include "shell_redwin.h"
-#include "video.h"
+#include "render/backbuf.h"
+#include "platform/dk_platform.h"
+#include "core/dk_structs.h"
+#include "sim/event.h"
+#include "render/graph.h"
+#include "ui/shell_chunks.h"
+#include "ui/shell_redwin.h"
+#include "render/video.h"
 
 #include <array>
 #include <cstdio>

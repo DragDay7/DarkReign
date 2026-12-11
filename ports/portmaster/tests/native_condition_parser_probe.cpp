@@ -1,10 +1,10 @@
-#include "tfendcnd.h"
-#include "ai.h"
-#include "endcond.h"
-#include "genllist.h"
-#include "region.h"
-#include "special_forces_record.h"
-#include "tfparse.h"
+#include "io/tfendcnd.h"
+#include "ai/ai.h"
+#include "sim/endcond.h"
+#include "core/genllist.h"
+#include "world/region.h"
+#include "sim/special_forces_record.h"
+#include "io/tfparse.h"
 
 #include <algorithm>
 #include <cstdio>

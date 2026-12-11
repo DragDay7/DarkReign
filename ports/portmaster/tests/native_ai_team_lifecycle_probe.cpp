@@ -1,10 +1,10 @@
-#include "ai_team.h"
-#include "aibuild.h"
-#include "iparse_records.h"
-#include "scenario_team_fields.h"
-#include "schedule.h"
-#include "stratmap.h"
-#include "team.h"
+#include "ai/ai_team.h"
+#include "ai/aibuild.h"
+#include "io/iparse_records.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/schedule.h"
+#include "world/stratmap.h"
+#include "sim/team.h"
 
 #include <array>
 #include <cstdio>

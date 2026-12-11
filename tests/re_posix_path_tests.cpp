@@ -1,4 +1,4 @@
-#include "dk_platform_posix.h"
+#include "platform/dk_platform_posix.h"
 
 #include <cstdio>
 #include <cstdlib>

@@ -1,10 +1,10 @@
-#include "build.h"
-#include "building_actor_record.h"
-#include "buildid.h"
-#include "engine_math_state.h"
-#include "id.h"
-#include "line.h"
-#include "unitinit.h"
+#include "sim/build.h"
+#include "sim/building_actor_record.h"
+#include "sim/buildid.h"
+#include "core/engine_math_state.h"
+#include "core/id.h"
+#include "core/line.h"
+#include "sim/unitinit.h"
 
 #include <algorithm>
 #include <cstdio>

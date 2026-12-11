@@ -1,7 +1,7 @@
-#include "dk_platform.h"
-#include "mlstring.h"
+#include "platform/dk_platform.h"
+#include "core/mlstring.h"
 #include "tactics_setup.h"
-#include "tftact.h"
+#include "io/tftact.h"
 #include "user_profile.h"
 
 #include <cstdio>

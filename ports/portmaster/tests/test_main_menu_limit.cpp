@@ -1,9 +1,9 @@
-#include "dk_data.h"
-#include "dk_structs.h"
-#include "handheld_input.h"
-#include "mlstring.h"
-#include "shell.h"
-#include "shell_redwin.h"
+#include "core/dk_data.h"
+#include "core/dk_structs.h"
+#include "platform/handheld_input.h"
+#include "core/mlstring.h"
+#include "ui/shell.h"
+#include "ui/shell_redwin.h"
 
 #include <array>
 #include <iostream>

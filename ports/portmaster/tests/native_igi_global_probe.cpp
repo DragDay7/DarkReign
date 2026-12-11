@@ -1,12 +1,12 @@
-#include "building_id_record.h"
-#include "igi_global_records.h"
-#include "igiinit.h"
-#include "igizone.h"
-#include "mlstring.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "trail.h"
-#include "unitlist.h"
+#include "sim/building_id_record.h"
+#include "ui/igi_global_records.h"
+#include "ui/igiinit.h"
+#include "ui/igizone.h"
+#include "core/mlstring.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "render/trail.h"
+#include "sim/unitlist.h"
 
 #include <cstdio>
 #include <cstring>

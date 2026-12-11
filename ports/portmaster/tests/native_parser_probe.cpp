@@ -1,6 +1,6 @@
-#include "genllist.h"
-#include "packman.h"
-#include "tfparse.h"
+#include "core/genllist.h"
+#include "io/packman.h"
+#include "io/tfparse.h"
 
 #include <algorithm>
 #include <array>

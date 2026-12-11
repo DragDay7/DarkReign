@@ -1,5 +1,5 @@
-#include "build.h"
-#include "mp_teams.h"
+#include "sim/build.h"
+#include "sim/mp_teams.h"
 
 #include <cstdio>
 #include <cstring>

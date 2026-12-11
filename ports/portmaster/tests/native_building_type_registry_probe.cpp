@@ -1,11 +1,11 @@
-#include "anim.h"
-#include "build.h"
-#include "effects.h"
-#include "expl.h"
-#include "packman.h"
-#include "sprite.h"
-#include "tfovl.h"
-#include "tfweapon.h"
+#include "render/anim.h"
+#include "sim/build.h"
+#include "render/effects.h"
+#include "render/expl.h"
+#include "io/packman.h"
+#include "render/sprite.h"
+#include "io/tfovl.h"
+#include "io/tfweapon.h"
 
 #include <algorithm>
 #include <cstdio>

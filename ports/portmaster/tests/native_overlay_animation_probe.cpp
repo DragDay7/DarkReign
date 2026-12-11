@@ -1,13 +1,13 @@
-#include "fog.h"
-#include "display.h"
-#include "graph.h"
-#include "line.h"
-#include "map.h"
-#include "mapgrid.h"
-#include "ovl.h"
-#include "packman.h"
-#include "sortdisp.h"
-#include "sprite.h"
+#include "world/fog.h"
+#include "render/display.h"
+#include "render/graph.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "world/mapgrid.h"
+#include "render/ovl.h"
+#include "io/packman.h"
+#include "render/sortdisp.h"
+#include "render/sprite.h"
 
 #include <cstdint>
 #include <cstdio>

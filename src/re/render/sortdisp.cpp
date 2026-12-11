@@ -1,0 +1,533 @@
+#include "render/sortdisp.h"
+#include "core/debug.h"
+#include "core/error.h"
+#include "render/phaseeff.h"
+#include "save/save.h"
+#include "save/saveget.h"
+#include "render/swave.h"
+
+#include "render/backbuf.h"
+#include "core/dk_globals.h"
+#include "render/graph.h"
+#include "render/sprite.h"
+
+#include <bit>
+
+namespace dk {
+namespace {
+
+constexpr unsigned bucket_count = display_bucket_count;
+constexpr unsigned team_mask = 0x3FU;
+constexpr unsigned frame_mask = 0xFFC0U;
+constexpr unsigned orientation_mask = 0x00FF0000U;
+constexpr unsigned visible_flag = 0x01000000U;
+constexpr unsigned layer_mask = 0x7E000000U;
+constexpr unsigned copy_flag = 0x80000000U;
+constexpr unsigned render_type_mask = 0x3C0U;
+
+inline const char*& error_file() noexcept { return ::dk::g_error_file; }
+inline int& error_line() noexcept { return ::dk::g_error_line; }
+inline int& view_pixel_y() noexcept { return ::dk::view_pixel_origin.y; }
+inline int& view_tile_x() noexcept { return ::dk::view_tile_coordinates.x; }
+inline int& view_tile_y() noexcept { return ::dk::view_tile_coordinates.y; }
+inline int& view_offset_x() noexcept { return ::dk::view_subtile_offset.x; }
+inline int& view_offset_y() noexcept { return ::dk::view_subtile_offset.y; }
+inline auto& dirty_grid() noexcept { return ::dk::map_dirty_grid; }
+inline auto& clip_rect() noexcept { return ::dk::map_clip_rectangle; }
+
+
+void debug_assert(int line, const char* file, const char* condition) {
+    ::dk::Debug_Assert(
+        line, file, condition);
+}
+
+int add(int first, int second) {
+    return std::bit_cast<int>(static_cast<unsigned>(first) + static_cast<unsigned>(second));
+}
+
+int subtract(int first, int second) {
+    return std::bit_cast<int>(static_cast<unsigned>(first) - static_cast<unsigned>(second));
+}
+
+int tile_origin(int tile) {
+    return std::bit_cast<int>(static_cast<unsigned>(tile) * 24U);
+}
+
+unsigned bucket(int y) {
+    // List maintenance shifts unsigned Y; the display window instead divides signed Y.
+    const unsigned index = static_cast<unsigned>(y) >> 6;
+    return index < bucket_count ? index : bucket_count - 1;
+}
+
+unsigned team(const DISPLAY_ELEMENT* element) { return element->flags & team_mask; }
+unsigned frame(const DISPLAY_ELEMENT* element) { return (element->flags & frame_mask) >> 6; }
+unsigned orientation(const DISPLAY_ELEMENT* element) { return (element->flags & orientation_mask) >> 16; }
+unsigned layer(const DISPLAY_ELEMENT* element) { return (element->flags & layer_mask) >> 25; }
+unsigned height(const DISPLAY_ELEMENT* element) { return element->render_flags & 0x3FU; }
+unsigned render_type(const DISPLAY_ELEMENT* element) {
+    return (element->render_flags & render_type_mask) >> 6;
+}
+
+void get_hotspot(const DISPLAY_ELEMENT* element, int& x, int& y) {
+    Sprite_Hotspot(element->sprite, 0, frame(element), orientation(element), &x, &y);
+}
+
+int compare(const DISPLAY_ELEMENT* first, const DISPLAY_ELEMENT* second) {
+    const int first_y = first->y;
+    const int second_y = second->y;
+    int first_hot_x{}, first_hot_y{}, second_hot_x{}, second_hot_y{};
+    get_hotspot(first, first_hot_x, first_hot_y);
+    get_hotspot(second, second_hot_x, second_hot_y);
+    const int first_bottom = add(first_y, first_hot_y);
+    const int second_bottom = add(second_y, second_hot_y);
+    return second_bottom > first_bottom ? -1 : second_bottom != first_bottom;
+}
+
+DISPLAY_ELEMENT* allocate() {
+    auto* element = static_cast<DISPLAY_ELEMENT*>(dk_calloc(1, sizeof(DISPLAY_ELEMENT)));
+    if (!element) {
+        error_file() = original_data::str_005EA0E4;
+        error_line() = 0x36;
+        ::dk::_error(3, original_data::str_005EA10C);
+    }
+    return element;
+}
+
+void free_element(DISPLAY_ELEMENT* element) {
+    void* allocation = element;
+    dk_free(&allocation);
+}
+
+void free_list(DISPLAY_ELEMENT* element) {
+    while (element) {
+        auto* next = element->next;
+        if (element == next) debug_assert(0x56, original_data::str_005EA134, original_data::str_005EA11C);
+        free_element(element);
+        element = next;
+    }
+}
+
+void cut(DISPLAY_ELEMENT* element) {
+    if (element->previous) {
+        element->previous->next = element->next;
+    } else {
+        display_layers()[layer(element)][bucket(element->y)] = element->next;
+    }
+    if (element->next) element->next->previous = element->previous;
+    if (element->previous && element->next == element->previous) {
+        debug_assert(0x190, original_data::str_005EA190, original_data::str_005EA15C);
+    }
+}
+
+void delete_element(DISPLAY_ELEMENT* element) {
+    cut(element);
+    if (element->connected_previous) {
+        element->connected_previous->connected_next = element->connected_next;
+    }
+    if (element->connected_next) {
+        element->connected_next->connected_previous = element->connected_previous;
+    }
+    free_element(element);
+}
+
+void unlink_for_shift(DISPLAY_ELEMENT* element) {
+    if (element->connected_next) {
+        element->connected_next->connected_previous = element->connected_previous;
+    }
+    if (element->connected_previous) {
+        element->connected_previous->connected_next = element->connected_next;
+    }
+}
+
+void connect_after(DISPLAY_ELEMENT* element, DISPLAY_ELEMENT* related) {
+    if (related->connected_next) related->connected_next->connected_previous = element;
+    element->connected_next = related->connected_next;
+    element->connected_previous = related;
+    related->connected_next = element;
+}
+
+void connect_before(DISPLAY_ELEMENT* element, DISPLAY_ELEMENT* related) {
+    if (related->connected_previous) related->connected_previous->connected_next = element;
+    element->connected_previous = related->connected_previous;
+    element->connected_next = related;
+    related->connected_previous = element;
+}
+
+void paste_from_head(DISPLAY_ELEMENT* element, DISPLAY_ELEMENT* next, unsigned target_layer) {
+    DISPLAY_ELEMENT* previous = nullptr;
+    while (next && compare(element, next) > 0) {
+        previous = next;
+        next = next->next;
+    }
+    Sortdisp_PasteElement(previous, element, next, target_layer);
+}
+
+DISPLAY_ELEMENT* add_element(SPRITE* sprite, unsigned team_id, unsigned frame_id,
+    unsigned rotation, int x, int y, unsigned target_layer, unsigned z, unsigned copy) {
+    auto* element = allocate();
+    element->x = x;
+    element->y = y;
+    element->sprite = sprite;
+    element->flags = (team_id & team_mask) | ((frame_id << 6) & frame_mask)
+        | ((rotation << 16) & orientation_mask) | visible_flag
+        | ((target_layer << 25) & layer_mask) | (copy << 31);
+    element->render_flags = z & 0x3FU;
+    paste_from_head(element, display_layers()[target_layer][bucket(y)], target_layer);
+    return element;
+}
+
+void turn_off(DISPLAY_ELEMENT* element) {
+    for (; element; element = element->connected_next) element->flags &= ~visible_flag;
+}
+
+} // namespace
+
+DISPLAY_ELEMENT* Sortdisp_AllocDisplayElement() {
+    return allocate();
+}
+
+void Sortdisp_Init() {
+    for (auto& buckets : display_layers()) {
+        buckets = static_cast<DISPLAY_ELEMENT**>(dk_malloc(bucket_count * sizeof(*buckets)));
+        for (unsigned i = 0; i < bucket_count; ++i) buckets[i] = nullptr;
+    }
+}
+
+void Sortdisp_FreeList(DISPLAY_ELEMENT* head) {
+    free_list(head);
+}
+
+void Sortdisp_FreeLists() {
+    for (auto& buckets : display_layers()) {
+        for (unsigned i = 0; i < bucket_count; ++i) {
+            free_list(buckets[i]);
+            buckets[i] = nullptr;
+        }
+        dk_free(reinterpret_cast<void**>(&buckets));
+        buckets = nullptr;
+    }
+}
+
+DISPLAY_ELEMENT* Sortdisp_AddElement(SPRITE* sprite, DISPLAY_ELEMENT* related,
+    unsigned team, unsigned frame, unsigned orientation, int x, int y, unsigned layer, unsigned height) {
+    return Sortdisp_AddElementAfter(sprite, related, team, frame, orientation, x, y, layer, height, 1);
+}
+
+DISPLAY_ELEMENT* Sortdisp_AddElementAfter(SPRITE* sprite, DISPLAY_ELEMENT* related,
+    unsigned team, unsigned frame, unsigned orientation, int x, int y, unsigned layer, unsigned height,
+    unsigned copy) {
+    auto* element = add_element(sprite, team, frame, orientation, x, y, layer, height, copy);
+    if (related) connect_after(element, related);
+    return element;
+}
+
+DISPLAY_ELEMENT* Sortdisp_AddElementBefore(SPRITE* sprite, DISPLAY_ELEMENT* related,
+    unsigned team, unsigned frame, unsigned orientation, int x, int y, unsigned layer, unsigned height,
+    unsigned copy) {
+    auto* element = add_element(sprite, team, frame, orientation, x, y, layer, height, copy);
+    if (related) connect_before(element, related);
+    return element;
+}
+
+void Sortdisp_ShiftBefore(DISPLAY_ELEMENT* element, DISPLAY_ELEMENT* related) {
+    unlink_for_shift(element);
+    connect_before(element, related);
+}
+
+void Sortdisp_ShiftAfter(DISPLAY_ELEMENT* element, DISPLAY_ELEMENT* related) {
+    unlink_for_shift(element);
+    connect_after(element, related);
+}
+
+DISPLAY_ELEMENT* Sortdisp_CopySeries(DISPLAY_ELEMENT* element) {
+    DISPLAY_ELEMENT* first = nullptr;
+    DISPLAY_ELEMENT* previous = nullptr;
+    for (; element; element = element->connected_next) {
+        if (!(element->flags & copy_flag)) continue;
+        auto* copy = Sortdisp_AddElementAfter(element->sprite, previous, team(element), frame(element),
+            orientation(element), element->x, element->y, layer(element), height(element), 1);
+        if (!previous) first = copy;
+        if (!(element->flags & visible_flag)) turn_off(copy);
+        previous = copy;
+    }
+    return first;
+}
+
+// The cross-build match at 0047C229 is after the frame setup and first flags load.
+int Sortdisp_Test(const DISPLAY_ELEMENT* first, const DISPLAY_ELEMENT* second) {
+    return compare(first, second);
+}
+
+void Sortdisp_AdjustDisplayOrder(DISPLAY_ELEMENT* element, int y) {
+    auto* next = element->next;
+    auto* previous = element->previous;
+    const auto new_bucket = bucket(y);
+    if (bucket(element->y) != new_bucket) {
+        cut(element);
+        element->y = y;
+        const auto target_layer = layer(element);
+        paste_from_head(element, display_layers()[target_layer][new_bucket], target_layer);
+        return;
+    }
+
+    element->y = y;
+    while (next && compare(element, next) > 0) {
+        previous = next;
+        next = next->next;
+    }
+    while (previous && compare(previous, element) > 0) {
+        next = previous;
+        previous = previous->previous;
+    }
+    cut(element);
+    Sortdisp_PasteElement(previous, element, next, layer(element));
+}
+
+void Sortdisp_CutElement(DISPLAY_ELEMENT* element) {
+    cut(element);
+}
+
+void Sortdisp_DeleteElement(DISPLAY_ELEMENT* element) {
+    if (element) delete_element(element);
+}
+
+// 0047C729 is after the prologue and the null test consumed at 0047C72C.
+void Sortdisp_DeleteConnected(DISPLAY_ELEMENT* element) {
+    while (element) {
+        auto* next = element->connected_next;
+        delete_element(element);
+        element = next;
+    }
+}
+
+void Sortdisp_PasteElement(DISPLAY_ELEMENT* previous, DISPLAY_ELEMENT* element,
+    DISPLAY_ELEMENT* next, unsigned target_layer) {
+    if (previous && previous == next) debug_assert(0x1C0, original_data::str_005EA1E8, original_data::str_005EA1B8);
+    if (next) {
+        if (next->previous == next) debug_assert(0x1C4, original_data::str_005EA234, original_data::str_005EA210);
+        element->next = next;
+        element->previous = next->previous;
+        if (previous) {
+            previous->next = element;
+        } else {
+            display_layers()[target_layer][bucket(element->y)] = element;
+        }
+        next->previous = element;
+    } else if (previous) {
+        previous->next = element;
+        element->next = nullptr;
+        element->previous = previous;
+    } else {
+        display_layers()[target_layer][bucket(element->y)] = element;
+        element->previous = nullptr;
+        element->next = nullptr;
+    }
+    if (element->previous && element->next == element->previous) {
+        debug_assert(0x1E3, original_data::str_005EA290, original_data::str_005EA25C);
+    }
+}
+
+void Sortdisp_UpdateSprite(DISPLAY_ELEMENT* element, SPRITE* sprite) { element->sprite = sprite; }
+
+SPRITE* Sortdisp_GetSprite(const DISPLAY_ELEMENT* element) { return element->sprite; }
+
+void Sortdisp_UpdateXY(DISPLAY_ELEMENT* element, int x, int y) {
+    const int old_y = element->y;
+    element->x = x;
+    if (old_y != y) Sortdisp_AdjustDisplayOrder(element, y);
+}
+
+void Sortdisp_UpdateTeam(DISPLAY_ELEMENT* element, unsigned team) {
+    element->flags = (element->flags & ~team_mask) | (team & team_mask);
+}
+
+void Sortdisp_UpdateFrame(DISPLAY_ELEMENT* element, unsigned frame) {
+    element->flags = (element->flags & ~frame_mask) | ((frame << 6) & frame_mask);
+}
+
+void Sortdisp_UpdateOrientation(DISPLAY_ELEMENT* element, unsigned orientation) {
+    element->flags = (element->flags & ~orientation_mask) | ((orientation << 16) & orientation_mask);
+}
+
+void Sortdisp_UpdateRenderType(DISPLAY_ELEMENT* element, unsigned type) {
+    element->render_flags = (element->render_flags & ~render_type_mask) | ((type << 6) & render_type_mask);
+}
+
+void Sortdisp_UpdateLayer(DISPLAY_ELEMENT* element, unsigned target_layer) {
+    cut(element);
+    element->flags = (element->flags & ~layer_mask) | ((target_layer << 25) & layer_mask);
+    Sortdisp_PasteElement(nullptr, element, display_layers()[target_layer][bucket(element->y)], target_layer);
+    Sortdisp_AdjustDisplayOrder(element, element->y);
+}
+
+namespace {
+
+void display_list(DISPLAY_ELEMENT** const* layer) {
+    auto* backbuffer = Backbuf_GetBackbuffer();
+    const auto* clip = clip_rect();
+    const int left = clip->x;
+    const int top = clip->y;
+    const int right = add(left, clip->width);
+    const int pixel_y = view_pixel_y();
+    const int clip_height = clip_rect()->height;
+    const int bottom = add(top, clip_height);
+    const int view_bottom = add(pixel_y, clip_height);
+
+    int first_bucket = 0;
+    if (subtract(pixel_y, Sprite_MaxYSize()) / 64 >= 0) {
+        const int current_y = view_pixel_y();
+        first_bucket = subtract(current_y, Sprite_MaxYSize()) / 64;
+    }
+    int last_bucket = bucket_count - 1;
+    if (add(view_bottom, Sprite_MaxYSize()) / 64 <= last_bucket) {
+        last_bucket = add(view_bottom, Sprite_MaxYSize()) / 64;
+    }
+    if (static_cast<unsigned>(last_bucket) < static_cast<unsigned>(first_bucket)) return;
+
+    auto index = static_cast<unsigned>(first_bucket);
+    auto remaining = static_cast<unsigned>(last_bucket) - index + 1U;
+    do {
+        for (auto* head = (*layer)[index]; head;) {
+            auto* next = head->next;
+            if (head->sprite && !head->connected_previous) {
+                for (auto* element = head; element; element = element->connected_next) {
+                    if (!(element->flags & visible_flag)) continue;
+                    auto* sprite = element->sprite;
+                    const int world_x = element->x;
+                    const int world_y = element->y;
+                    const int frame_id = frame(element);
+                    const int rotation = orientation(element);
+                    int hotspot_x{}, hotspot_y{};
+                    Sprite_Hotspot(sprite, 0, frame_id, rotation, &hotspot_x, &hotspot_y);
+                    const int x = subtract(subtract(subtract(world_x, tile_origin(view_tile_x())),
+                        hotspot_x), view_offset_x());
+                    const int y = add(subtract(subtract(subtract(world_y, tile_origin(view_tile_y())),
+                        hotspot_y), view_offset_y()), 32);
+                    if (right <= x || bottom <= y) continue;
+                    const int width = sprite->width;
+                    const int height = sprite->height;
+                    if (add(x, width) < left || add(y, height) < top) continue;
+                    const int type = render_type(element);
+                    const int caps = Sprite_Caps(sprite);
+                    const auto* colors = Sortdisp_GetPalette(element);
+                    const auto* pixels = Sprite_Pixmap(sprite, frame_id, rotation);
+                    Graph_BmpRleSpriteRender(backbuffer, clip_rect(), dirty_grid(), x, y, pixels,
+                        width, height, colors, caps, type);
+                }
+            }
+            head = next;
+        }
+        ++index;
+    } while (--remaining);
+}
+
+} // namespace
+
+const std::uint8_t* Sortdisp_GetPalette(const DISPLAY_ELEMENT* element) {
+    constexpr unsigned page_size = 256;
+    constexpr unsigned remap_slots = sizeof(palette_remaps) / page_size;
+    static_assert((team_mask + 1 - remap_slots) * page_size <= shade_palette_bytes);
+    const auto slot = team(element);
+    return slot < remap_slots ? palette_remaps + slot * page_size
+                             : shade_palette_storage + (slot - remap_slots) * page_size;
+}
+
+void Sortdisp_DisplayList(DISPLAY_ELEMENT** const* layer) {
+    display_list(layer);
+}
+
+void Sortdisp_DisplayLists() {
+    ::dk::PhaseEff_Draw();
+    auto& layers = display_layers();
+    display_list(&layers[0]);
+    ::dk::Swaves_Draw();
+    for (unsigned i = 1; i < sizeof(layers) / sizeof(layers[0]); ++i) {
+        display_list(&layers[i]);
+    }
+}
+
+void Sortdisp_GetXY(const DISPLAY_ELEMENT* element, int* x, int* y) {
+    *x = element->x;
+    *y = element->y;
+}
+
+void Sortdisp_GetExtent(const DISPLAY_ELEMENT* element, int* left, int* top,
+    int* right, int* bottom) {
+    if (!element) debug_assert(0x2AE, original_data::str_005EA2C0, original_data::str_005EA2B8);
+    if (!left) debug_assert(0x2AF, original_data::str_005EA2F0, original_data::str_005EA2E8);
+    if (!top) debug_assert(0x2B0, original_data::str_005EA320, original_data::str_005EA318);
+    if (!right) debug_assert(0x2B1, original_data::str_005EA350, original_data::str_005EA348);
+    if (!bottom) debug_assert(0x2B2, original_data::str_005EA380, original_data::str_005EA378);
+    const int x = element->x;
+    const int y = element->y;
+    const auto* sprite = element->sprite;
+    if (!sprite) {
+        *left = x;
+        *top = y;
+        *right = x;
+        *bottom = y;
+        return;
+    }
+    int hotspot_x{}, hotspot_y{};
+    get_hotspot(element, hotspot_x, hotspot_y);
+    *left = subtract(x, hotspot_x);
+    *top = subtract(y, hotspot_y);
+    const int width = Sprite_XSize(sprite);
+    *right = add(*left, width);
+    const int height = Sprite_YSize(sprite);
+    *bottom = add(*top, height);
+}
+
+int Sortdisp_GetTeam(const DISPLAY_ELEMENT* element) {
+    return team(element);
+}
+
+int Sortdisp_GetFrame(const DISPLAY_ELEMENT* element) {
+    return frame(element);
+}
+
+int Sortdisp_GetLayer(const DISPLAY_ELEMENT* element) {
+    return layer(element);
+}
+
+int Sortdisp_GetHeight(const DISPLAY_ELEMENT* element) {
+    return height(element);
+}
+
+int Sortdisp_GetOrientation(const DISPLAY_ELEMENT* element) {
+    return orientation(element);
+}
+
+int Sortdisp_GetRenderType(const DISPLAY_ELEMENT* element) {
+    return render_type(element);
+}
+
+int Sortdisp_CheckOn(const DISPLAY_ELEMENT* element) {
+    return (element->flags & visible_flag) != 0;
+}
+
+void Sortdisp_TurnOn(DISPLAY_ELEMENT* element) {
+    for (; element; element = element->connected_next) element->flags |= visible_flag;
+}
+
+void Sortdisp_TurnOff(DISPLAY_ELEMENT* element) {
+    turn_off(element);
+}
+
+int Sortdisp_Connected(const DISPLAY_ELEMENT* element) {
+    return element->connected_previous != nullptr;
+}
+
+void Save_GetDisplay() {
+    const auto save_block = &::dk::Save_Block_;
+    for (auto& buckets : display_layers()) {
+        save_block(1, buckets, display_bucket_save_tag, bucket_count * sizeof(*buckets));
+        for (unsigned i = 0; i < bucket_count; ++i) {
+            for (auto* element = buckets[i]; element; element = element->next) {
+                save_block(0, element, 11, sizeof(*element));
+            }
+        }
+    }
+}
+
+} // namespace dk

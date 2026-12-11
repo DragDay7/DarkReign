@@ -1,10 +1,10 @@
-#include "line.h"
-#include "map.h"
-#include "scenario_team_fields.h"
-#include "team.h"
-#include "unitid.h"
-#include "unitinit.h"
-#include "unitmisc.h"
+#include "core/line.h"
+#include "world/map.h"
+#include "sim/scenario_team_fields.h"
+#include "sim/team.h"
+#include "sim/unitid.h"
+#include "sim/unitinit.h"
+#include "sim/unitmisc.h"
 
 #include <cstdio>
 #include <stdexcept>

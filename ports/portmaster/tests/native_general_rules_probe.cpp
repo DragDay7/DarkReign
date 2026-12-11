@@ -1,7 +1,7 @@
-#include "packman.h"
-#include "team_tactical_defaults.h"
-#include "tfgen.h"
-#include "tfparse.h"
+#include "io/packman.h"
+#include "sim/team_tactical_defaults.h"
+#include "io/tfgen.h"
+#include "io/tfparse.h"
 
 #include <array>
 #include <cstdio>

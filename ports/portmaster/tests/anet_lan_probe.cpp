@@ -1,5 +1,5 @@
-#include "dk_imports.h"
-#include "net_session.h"
+#include "core/dk_imports.h"
+#include "net/net_session.h"
 #include <commapi.h>
 #include <anet.h>
 #include <array>

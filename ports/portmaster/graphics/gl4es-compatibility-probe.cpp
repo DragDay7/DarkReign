@@ -3,7 +3,7 @@
 #include <SDL.h>
 #include <SDL_opengl.h>
 
-#include "video_gl.h"
+#include "platform/video_gl.h"
 
 #include <cstdio>
 #include <cstdlib>

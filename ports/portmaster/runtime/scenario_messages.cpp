@@ -1,8 +1,8 @@
 #include "tactics_setup.h"
 
-#include "codemsg.h"
-#include "gamemsg.h"
-#include "tfgen.h"
+#include "audio/codemsg.h"
+#include "audio/gamemsg.h"
+#include "io/tfgen.h"
 
 #include <stdexcept>
 

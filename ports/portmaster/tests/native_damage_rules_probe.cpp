@@ -1,7 +1,7 @@
-#include "damage.h"
-#include "damage_records.h"
-#include "tfparse.h"
-#include "tfweapon.h"
+#include "sim/damage.h"
+#include "sim/damage_records.h"
+#include "io/tfparse.h"
+#include "io/tfweapon.h"
 
 #include <array>
 #include <cstdio>
