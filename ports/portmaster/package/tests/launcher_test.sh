@@ -51,7 +51,7 @@ cat > "$game/darkreign.aarch64" <<'EOF'
     [ "$OMNI_EVENT_MODE" = auto ] &&
     [ "$OMNI_BACKSPACE_KEY" = ESCAPE ] &&
     [ "$OMNI_SHIFT_KEY" = "Left Shift" ] &&
-    [ -d conf ] && [ -d save ] &&
+    [ -d conf ] && [ ! -e save ] &&
     grep -Fxq "platform: $PWD/darkreign.aarch64" "$TRACE" || exit 99
 printf 'game\n' >> "$TRACE"
 EOF
@@ -89,6 +89,6 @@ for name in TACTICS.CFG LAYOUT.CFG default.ldl language.ldl string.ldl string_e.
     printf 'fixture\n' > "$game/gamedata/$name"
 done
 run 0
-grep -Fxq 'kill: ^darkreign[.]aarch$' "$TRACE"
+grep -Fxq 'kill: darkreign' "$TRACE"
 grep -Fxq game "$TRACE" || { cat "$fixture/output" "$TRACE" >&2; exit 1; }
 ! grep -q '^error:' "$TRACE" || exit 1
