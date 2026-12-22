@@ -86,9 +86,9 @@ class AssembleTest(unittest.TestCase):
                     assemble.make_package(self.inputs, self.output, layout)
                     with ZipFile(self.output) as zipped:
                         port = json.loads(zipped.read(prefix + "port.json"))
-                        self.assertTrue(port["attr"]["desc"].startswith("Based on Dark Reign Reconstruction v9.8.7."))
+                        self.assertTrue(port["attr"]["desc"].startswith("Compatible with Dark Reign Reconstruction v9.8.7."))
                         readme = zipped.read(prefix + "README.md").decode()
-                        self.assertIn("Dark Reign Reconstruction](https://github.com/DragDay7/DarkReign) v9.8.7.",
+                        self.assertIn("Compatible with [Dark Reign Reconstruction](https://github.com/DragDay7/DarkReign) v9.8.7.",
                                       readme.split("## Install", 1)[0])
 
     def test_anet_linkage_required(self):

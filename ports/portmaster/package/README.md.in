@@ -1,11 +1,17 @@
 # Dark Reign
 
-**Port based on [Dark Reign Reconstruction](https://github.com/DragDay7/DarkReign) v@RECONSTRUCTION_VERSION@.**
+**Compatible with [Dark Reign Reconstruction](https://github.com/DragDay7/DarkReign) v@RECONSTRUCTION_VERSION@.**
 
 Dark Reign: The Future of War is Auran's 1997 science-fiction strategy game.
 Command the Imperium or the Freedom Guard in real time: gather resources,
 build bases, and direct your forces across the battlefield. This port also
 supports the Rise of the Shadowhand expansion.
+
+## Notes
+
+Multiplayer works across PortMaster, Windows, and Linux via Local Network
+Discovery or Manual IP. All players must use the same Dark Reign
+Reconstruction version and matching game data.
 
 ## Install
 
