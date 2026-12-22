@@ -929,6 +929,7 @@ bool CheckGameViewDrag() {
         IGI_ZONE saved_zone = igi_zones()[0x25];
         bool capture = Video_MouseCaptureEnabled();
         ~Teardown() {
+            IGI_CancelCameraDrag();
             Mouse_Done();
             igi_input = input;
             igi_shared = shared;
@@ -955,33 +956,44 @@ bool CheckGameViewDrag() {
     Display_InitTerrainBuffer();
     map_width() = map_height() = 96;
 
-    for (const bool capture : {true, false}) {
-        Video_SetMouseCapture(capture);
+    const auto start_drag = [&] {
         Map_ScrollTo(550, 550);
         igi_shared.current_operation = 2;
         igi_shared.hover_zone = 0x25;
         igi_input.dragging = 0;
         igi_input.drag_x = 100;
         igi_input.drag_y = 100;
-        int pointer_x = 106, pointer_y = 100;
-        igi_input.mouse_x = pointer_x;
-        igi_input.mouse_y = pointer_y;
+        igi_input.mouse_x = 106;
+        igi_input.mouse_y = 100;
+        Mouse_SetBounds(zone.left, zone.top, zone.right, zone.bottom);
+        Mouse_Acquire();
+        Mouse_RButtonEvent(0, 0x80, SDL_GetTicks(), 0);
         IGI_ZHandlerAPGAME(1);
         REQUIRE(igi_input.dragging && !igi_drag_velocity_x && !igi_drag_velocity_y);
+        if (!Video_UsesRelativeMouseCoordinates() || !SDL_GetRelativeMouseMode())
+            std::fprintf(stderr, "relative mode unavailable: capture=%d focused=%d: %s\n",
+                         Video_MouseCaptureEnabled(), Video_WindowHasFocus(), SDL_GetError());
+        REQUIRE(Video_UsesRelativeMouseCoordinates() && SDL_GetRelativeMouseMode());
+        return true;
+    };
+    const auto drag_by = [](int dx, int dy) {
+        Mouse_HandleMotion(dx, dy);
+        Mouse_Current(&igi_input.mouse_x, &igi_input.mouse_y, &igi_input.mouse_buttons);
+        IGI_ZHandlerAPGAME(1);
+    };
 
+    for (const bool capture : {true, false}) {
+        Video_SetMouseCapture(capture);
+        REQUIRE(start_drag());
         int offset = 0;
         for (std::size_t i = 0; i < movements.size(); ++i) {
             const auto [dx, dy] = movements[i];
-            pointer_x = (capture ? center_x : pointer_x) + dx;
-            pointer_y = (capture ? center_y : pointer_y) + dy;
-            igi_input.mouse_x = pointer_x;
-            igi_input.mouse_y = pointer_y;
-            IGI_ZHandlerAPGAME(1);
+            drag_by(dx, dy);
+            REQUIRE(igi_input.mouse_x == center_x + dx && igi_input.mouse_y == center_y + dy);
             offset += expected_velocity[i];
             REQUIRE(view_pixel_origin.x == 550 + offset && view_pixel_origin.y == 550 - offset);
         }
         // Alt-Tab away mid-drag, then return without sending a button-up.
-        Mouse_RButtonEvent(0, 0x80, SDL_GetTicks(), 0);
         const auto queue_focus = [](Uint8 state) {
             SDL_Event event{};
             event.type = SDL_WINDOWEVENT;
@@ -993,10 +1005,23 @@ bool CheckGameViewDrag() {
         REQUIRE(Tactics_ProcessWinMessages());
         REQUIRE(igi_shared.current_operation == 0 && !igi_input.dragging && Mouse_Shown());
         REQUIRE(!igi_drag_velocity_x && !igi_drag_velocity_y);
-        igi_input.mouse_x = pointer_x + 20;
-        IGI_ZHandlerAPGAME(1);
+        REQUIRE(Video_UsesRelativeMouseCoordinates() == capture);
+        REQUIRE((SDL_GetRelativeMouseMode() == SDL_TRUE) == capture);
+        drag_by(20, 0);
         REQUIRE(view_pixel_origin.x == 550 + offset && view_pixel_origin.y == 550 - offset);
     }
+
+    // Keep dragging past the width of the game view, then release normally.
+    REQUIRE(start_drag());
+    for (int i = 0; i < 64; ++i) drag_by(8, 0);
+    REQUIRE(igi_shared.current_operation == 2 && view_pixel_origin.x > 550 + 448);
+    REQUIRE(!Video_MouseCaptureEnabled() && SDL_GetRelativeMouseMode());
+    Mouse_RButtonEvent(0, 0, SDL_GetTicks(), 0);
+    INPUT_EVENT release{};
+    release.flags = 0x400;
+    IGI_ProcessOneEvent(&release);
+    REQUIRE(!igi_shared.current_operation && !igi_input.dragging && Mouse_Shown());
+    REQUIRE(!Video_MouseCaptureEnabled() && !Video_UsesRelativeMouseCoordinates() && !SDL_GetRelativeMouseMode());
     return true;
 }
 
@@ -1014,11 +1039,11 @@ bool CheckFramebuffer() {
     Video_SetMouseCapture(false);
     const auto hwnd = Video_CreateWindow(nullptr, nullptr, "Dark Reign dynamic viewport test", SW_SHOWNORMAL);
     REQUIRE(hwnd && Video_Init(hwnd, 640, 480, 8, 1));
-    REQUIRE(!Video_MouseCaptureEnabled() && !Video_FullScreen() && !SDL_GetRelativeMouseMode());
+    REQUIRE(!Video_MouseCaptureEnabled() && !Video_UsesRelativeMouseCoordinates() && !SDL_GetRelativeMouseMode());
     Video_SetMouseCapture(true);
-    REQUIRE(Video_MouseCaptureEnabled() && Video_FullScreen());
+    REQUIRE(Video_MouseCaptureEnabled() && Video_UsesRelativeMouseCoordinates());
     Video_SetMouseCapture(false);
-    REQUIRE(!Video_MouseCaptureEnabled() && !Video_FullScreen() && !SDL_GetRelativeMouseMode());
+    REQUIRE(!Video_MouseCaptureEnabled() && !Video_UsesRelativeMouseCoordinates() && !SDL_GetRelativeMouseMode());
     auto* const window = SDL_GL_GetCurrentWindow();
     REQUIRE(window);
     const auto set_focus = [&](Uint8 state, int expected_cursor) {

@@ -113,6 +113,7 @@ struct SdlState {
     int client_width = 0;
     int client_height = 0;
     std::atomic<bool> mouse_capture_enabled{true};
+    std::atomic<bool> camera_drag_relative_mouse{false};
     std::atomic<std::uint32_t> main_thread_id{0};
     std::atomic<bool> has_window{false};
     bool sdl_video_initialized = false;
@@ -165,14 +166,14 @@ VideoTouch touch;
 bool stick_owns_pointer{};
 
 void MoveHandheldPointer(PadPoint point) {
-    if (!Video_MouseCaptureEnabled()) {
-        std::lock_guard<std::mutex> lock(g_sdl.mutex);
-        g_sdl.uncaptured_handheld_pointer = point;
-    } else if (Video_FullScreen()) {
+    if (Video_UsesRelativeMouseCoordinates()) {
         int x{}, y{};
         unsigned buttons{};
         Mouse_Current(&x, &y, &buttons);
         Mouse_HandleMotion(point.x - x, point.y - y);
+    } else if (!Video_MouseCaptureEnabled()) {
+        std::lock_guard<std::mutex> lock(g_sdl.mutex);
+        g_sdl.uncaptured_handheld_pointer = point;
     } else {
         Mouse_SetPosition(point.x, point.y);
     }
@@ -922,6 +923,7 @@ void destroy_window_locked() {
     }
 #endif
     g_sdl.has_window.store(false, std::memory_order_release);
+    Video_SetCameraDragRelativeMouse(false);
     g_sdl.presenter.Close();
     release_frame_locked();
     g_sdl.startup_present_failed = false;
@@ -1260,6 +1262,21 @@ void Video_SetRelativeMouse(bool enabled) {
         SDL_SetRelativeMouseMode(enabled ? SDL_TRUE : SDL_FALSE);
 }
 
+bool Video_SetCameraDragRelativeMouse(bool enabled) {
+    if (!is_main_thread() || !g_sdl.window) return false;
+    if (g_sdl.camera_drag_relative_mouse.load(std::memory_order_acquire) == enabled) return enabled;
+    if (enabled && (Video_MouseCaptureEnabled() || Video_MouseReleased() ||
+                    SDL_SetRelativeMouseMode(SDL_TRUE) != 0)) return false;
+    g_sdl.camera_drag_relative_mouse.store(enabled, std::memory_order_release);
+    if (!enabled) Video_SetRelativeMouse(false);
+    return enabled;
+}
+
+bool Video_UsesRelativeMouseCoordinates() noexcept {
+    return g_sdl.camera_drag_relative_mouse.load(std::memory_order_acquire) ||
+           (Video_MouseCaptureEnabled() && full_screen());
+}
+
 bool Video_GetMouseCursor(POINT* point) {
     if (!Video_MouseCaptureEnabled()) return get_uncaptured_cursor_position(point) != FALSE;
     return cursor_position(point);
@@ -1477,7 +1494,7 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
     const auto route_button = [&](const SDL_Event& event) {
         int x = event.button.x;
         int y = event.button.y;
-        if (!Video_MouseCaptureEnabled()) {
+        if (!Video_MouseCaptureEnabled() && !Video_UsesRelativeMouseCoordinates()) {
             std::lock_guard<std::mutex> lock(g_sdl.mutex);
 #ifdef DARKREIGN_PORTMASTER
             g_sdl.uncaptured_handheld_pointer.reset();
@@ -1969,9 +1986,6 @@ int Video_OffScreenYSize() { return height(); }
 int Video_OffScreenPitch() { return pitch(); }
 std::uint8_t* Video_OffScreenPtr() { return pixels(); }
 bool Video_UsesFullscreenMovieMode() noexcept { return full_screen() != 0; }
-int Video_FullScreen() {
-    return Video_MouseCaptureEnabled() ? full_screen() : 0;
-}
 void Video_WindowRect(RECT* rect) {
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
     *rect = !Video_MouseCaptureEnabled()

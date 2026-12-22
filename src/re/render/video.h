@@ -29,6 +29,9 @@ bool Video_MouseReleased() noexcept;
 bool Video_MouseCaptureEnabled() noexcept;
 void Video_SetMouseCapture(bool enabled);
 void Video_SetRelativeMouse(bool enabled);
+// Returns whether temporary relative input is active.
+bool Video_SetCameraDragRelativeMouse(bool enabled);
+bool Video_UsesRelativeMouseCoordinates() noexcept;
 bool Video_GetMouseCursor(tagPOINT* point);
 void Video_SetMouseCursor(int x, int y);
 bool Video_ReleaseMouse();
@@ -88,7 +91,6 @@ int Video_OffScreenXSize();
 int Video_OffScreenYSize();
 int Video_OffScreenPitch();
 std::uint8_t* Video_OffScreenPtr();
-int Video_FullScreen();
 void Video_WindowRect(tagRECT* rect);
 void Video_ClearPrimary();
 void Video_ClearBack();

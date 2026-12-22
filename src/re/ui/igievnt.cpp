@@ -2552,6 +2552,18 @@ int game_drag_previous_x{};
 int game_drag_previous_y{};
 constexpr int camera_drag_operation = 2;
 
+bool finish_camera_drag(bool restore_pointer) {
+    current_operation() = 0;
+    IGI_SetFullScreenMouseBounds();
+    const bool moved = igi_input.dragging != 0;
+    if (restore_pointer) scroll_drag_moved();
+    else if (moved) Mouse_Show();
+    Video_SetCameraDragRelativeMouse(false);
+    igi_input.dragging = 0;
+    igi_drag_velocity_x = igi_drag_velocity_y = 0;
+    return moved;
+}
+
 void game_view_drag() {
     auto& operation = current_operation();
     auto& dragging = ::dk::igi_input.dragging;
@@ -2561,16 +2573,14 @@ void game_view_drag() {
     const int cy = zone.top + (zone.bottom - zone.top + 1) / 2;
     if (operation == camera_drag_operation) {
         if (!in_view) {
-            IGI_SetFullScreenMouseBounds();
-            operation = 0;
-            scroll_drag_moved();
+            finish_camera_drag(true);
             return;
         }
         auto& vx = ::dk::igi_drag_velocity_x;
         auto& vy = ::dk::igi_drag_velocity_y;
         const int mx = ::dk::igi_input.mouse_x;
         const int my = ::dk::igi_input.mouse_y;
-        const bool recenter = Video_MouseCaptureEnabled();
+        const bool recenter = Video_MouseCaptureEnabled() || Video_UsesRelativeMouseCoordinates();
         if (dragging) {
             const auto accelerate = [](std::int16_t& velocity, int displacement) {
                 auto speed = static_cast<std::int16_t>(displacement);
@@ -2579,8 +2589,7 @@ void game_view_drag() {
                 if ((velocity > 0 && speed < 0) || (velocity < 0 && speed > 0)) velocity = 0;
                 velocity = static_cast<std::int16_t>(velocity + speed);
             };
-            // With a free pointer, measure travel since the last update
-            // instead of repeatedly scrolling for the same displacement.
+            // If relative input is unavailable, consume only new travel.
             accelerate(vx, wrapped_difference(mx, recenter ? cx : game_drag_previous_x));
             accelerate(vy, wrapped_difference(my, recenter ? cy : game_drag_previous_y));
             game_drag_previous_x = mx;
@@ -2594,7 +2603,7 @@ void game_view_drag() {
             game_drag_previous_x = mx;
             game_drag_previous_y = my;
             Mouse_Hide();
-            if (recenter) Mouse_SetPosition(cx, cy);
+            if (recenter || Video_SetCameraDragRelativeMouse(true)) Mouse_SetPosition(cx, cy);
             vx = vy = 0;
             dragging = 1;
         }
@@ -2648,12 +2657,7 @@ void game_view_start_left_drag() {
 } // namespace
 
 void IGI_CancelCameraDrag() {
-    if (current_operation() != camera_drag_operation) return;
-    current_operation() = 0;
-    IGI_SetFullScreenMouseBounds();
-    if (igi_input.dragging) Mouse_Show();
-    igi_input.dragging = 0;
-    igi_drag_velocity_x = igi_drag_velocity_y = 0;
+    if (current_operation() == camera_drag_operation) finish_camera_drag(false);
 }
 
 void IGI_ZHandlerAPGAME(int event) {
@@ -2690,11 +2694,7 @@ void IGI_ZHandlerAPGAME(int event) {
             }
             break;
         case 0x400:
-            if (operation == camera_drag_operation) {
-                IGI_SetFullScreenMouseBounds();
-                operation = 0;
-                if (!scroll_drag_moved()) IGI_RightClickDeselect();
-            }
+            if (operation == camera_drag_operation && !finish_camera_drag(true)) IGI_RightClickDeselect();
             break;
         case 0x2000:
             if (!click_unit()) {
@@ -3397,6 +3397,10 @@ void IGI_ProcessOneEvent(const INPUT_EVENT* event) {
     auto& zone = ::dk::igi_input.zone;
     zone = IGI_GetActiveZoneAt(::dk::igi_input.event_x, ::dk::igi_input.event_y);
     IGI_ClearEventSpecificInfo();
+    if (mouse_event_flags() == 0x400 && current_operation() == camera_drag_operation && igi_input.dragging) {
+        finish_camera_drag(true);
+        return;
+    }
     auto& tile_x = ::dk::igi_input.click_tile_x;
     auto& tile_y = ::dk::igi_input.click_tile_y;
     auto& unit = ::dk::igi_input.clicked_unit;
@@ -4977,6 +4981,7 @@ void IGI_FreeScrollLists() {
 }
 
 void IGI_CloseEvent() {
+    IGI_CancelCameraDrag();
 #ifdef DARKREIGN_PORTMASTER
     Input_SetTextFocus(false);
 #endif

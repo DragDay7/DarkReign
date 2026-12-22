@@ -148,7 +148,7 @@ void current_position(int& x, int& y) {
         y = -1;
         return;
     }
-    if (Video_FullScreen()) {
+    if (Video_UsesRelativeMouseCoordinates()) {
         x = fullscreen_x();
         y = fullscreen_y();
     } else {
@@ -158,7 +158,7 @@ void current_position(int& x, int& y) {
 }
 
 void set_position(int x, int y) {
-    if (Video_FullScreen()) {
+    if (Video_UsesRelativeMouseCoordinates()) {
         fullscreen_x() = x;
         fullscreen_y() = y;
         clamp(fullscreen_x(), fullscreen_y());
@@ -322,7 +322,7 @@ void Mouse_UpdateEvents() {
 
 void Mouse_HandleMotion(int dx, int dy) {
     if (!acquired || (!dx && !dy)) return;
-    if (Video_FullScreen())
+    if (Video_UsesRelativeMouseCoordinates())
         set_position(add(fullscreen_x(), dx), add(fullscreen_y(), dy));
     left_moved() = right_moved() = 1;
 }
@@ -331,7 +331,7 @@ void Mouse_HandleButton(bool left, bool down, unsigned time, int x, int y) {
     if (!acquired) return;
     const unsigned button = left ? left_button : right_button;
     if (((button_state() & button) != 0) == down) return;
-    if (Video_FullScreen()) current_position(x, y);
+    if (Video_UsesRelativeMouseCoordinates()) current_position(x, y);
     else clamp(x, y);
     button_event(button, down, time, x, y);
 }
@@ -407,7 +407,7 @@ int Mouse_Shown() {
 HRESULT Mouse_Acquire() {
     if (installed() && !Video_MouseReleased()) {
         acquired = true;
-        Video_SetRelativeMouse(Video_FullScreen() != 0);
+        Video_SetRelativeMouse(Video_UsesRelativeMouseCoordinates());
     }
     return S_OK;
 }
