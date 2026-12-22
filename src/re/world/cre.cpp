@@ -2,6 +2,7 @@
 #include "core/dk_data.h"
 #include <cstdio>
 #include "core/nrutil.h"
+#include "core/tlog.h"
 
 #include "world/blobs.h"
 #include "core/dk_globals.h"
@@ -157,7 +158,7 @@ void CRE_Save(const char* filename) {
 
 void CRE_Init() {
     delete_maps();
-    auto* stream = std::fopen(
+    auto* stream = ::dk::FOPEN(
         ::dk::scenario_paths.map, original_data::str_005C2060);
     bool loaded = false;
     if (stream) {

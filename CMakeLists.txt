@@ -135,7 +135,7 @@ if(NOT EXISTS "${ANET_HEADER}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ANET_HEADER}")
 file(STRINGS "${ANET_HEADER}" ANET_PATCH_MARKER
-    REGEX "DarkReignRE: win64 static anet2 [+] Linux LP64 nonblocking UDP; portmaster-mp v1" LIMIT_COUNT 1)
+    REGEX "DarkReignRE: win64 static anet2 [+] Linux LP64 nonblocking UDP; portmaster-mp v2" LIMIT_COUNT 1)
 if(NOT ANET_PATCH_MARKER)
     message(FATAL_ERROR "Run python tools/project.py build to patch pinned ANet sources.")
 endif()
@@ -251,14 +251,17 @@ set(DARKREIGN_NATIVE_SOURCES
 list(TRANSFORM DARKREIGN_NATIVE_SOURCES PREPEND "src/re/")
 if(WIN32)
 set_source_files_properties(src/re/core/expressn.cpp src/re/io/parse_it.cpp src/re/world/pathsrch.cpp src/re/world/pathsrch_astar.cpp src/re/core/sortlist.cpp src/re/world/terrain.cpp src/re/render/palstuff.cpp src/re/sim/schedule.cpp
+    src/re/ai/aibuild.cpp src/re/core/geom.cpp src/re/sim/weapon.cpp src/re/render/swave.cpp src/re/render/vortex.cpp
+    src/re/third_party/openlibm/sim_math.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict")
-set_source_files_properties(src/re/render/swave.cpp src/re/render/vortex.cpp src/re/render/phaseeff.cpp src/re/render/plasma.cpp
+set_source_files_properties(src/re/render/phaseeff.cpp src/re/render/plasma.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:fast;/Oi")
 set_source_files_properties(src/re/sim/unitproc.cpp src/re/sim/unitmove.cpp src/re/sim/unitact.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict")
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Threads REQUIRED)
 if(UNIX)
     set(darkreign_runtime_include "${CMAKE_CURRENT_BINARY_DIR}/runtime-data")
     set(darkreign_runtime_generator "${CMAKE_CURRENT_SOURCE_DIR}/ports/portmaster/cmake/generate_runtime_data.py")
@@ -297,13 +300,30 @@ if(UNIX AND NOT DARKREIGN_PORTMASTER)
     endif()
 endif()
 
+set(mp_table_directory "${CMAKE_CURRENT_BINARY_DIR}/mp-data")
+set(mp_table_inventory "${mp_table_directory}/mp_tables.inc")
+set(mp_table_generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_mp_tables.py")
+add_custom_command(OUTPUT "${mp_table_inventory}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${mp_table_generator}" "${mp_table_inventory}"
+    DEPENDS "${mp_table_generator}" tools/research/extract_dk_data.py src/re/core/dk_data.h
+    COMMENT "Generating multiplayer table inventory"
+    VERBATIM)
+
 add_library(darkreign-engine OBJECT
     ${DARKREIGN_NATIVE_SOURCES} ${darkreign_platform_sources} ${darkreign_data_sources} src/re/core/dk_imports.cpp
+    src/re/sim/world_sync.cpp
+    src/re/third_party/openlibm/sim_math.cpp
+    src/re/net/net_compat.cpp "${mp_table_inventory}"
+    src/re/net/loading_poll.cpp
     src/re/editor/me_font.cpp
     src/re/core/activlink_list.cpp src/re/net/net.cpp src/re/net/net_round.cpp src/re/net/net_server.cpp
     src/re/net/net_session.cpp src/re/net/net_slot.cpp src/re/net/net_trans.cpp src/re/net/net_update.cpp
     src/re/net/net_zlib.cpp)
 target_include_directories(darkreign-engine PUBLIC src/re)
+target_include_directories(darkreign-engine PRIVATE "${mp_table_directory}")
+if(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_options(darkreign-engine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off;-fsigned-char>)
+endif()
 if(WIN32)
 # Keep the legacy CRT copy/format contracts in the two pinned protocol translations.
 set_source_files_properties(src/re/net/net_session.cpp src/re/net/net_trans.cpp
@@ -311,6 +331,7 @@ set_source_files_properties(src/re/net/net_session.cpp src/re/net/net_trans.cpp
 target_compile_definitions(darkreign-engine PUBLIC
     SDL_MAIN_HANDLED UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(darkreign-engine PUBLIC
+    Threads::Threads
     darkreign-zlib104 SDL2::SDL2-static SDL2_mixer::SDL2_mixer-static darkreign-libsmacker OpenGL::GL
     darkreign-anet ws2_32 winmm user32 gdi32 shell32 dbghelp)
 
@@ -407,11 +428,47 @@ else()
 endif()
 target_link_libraries(${darkreign_executable} PRIVATE darkreign-editor-objects)
 
+enable_testing()
+add_executable(re-mp-tests tests/re_mp_tests.cpp tests/mp/recovery_cases.cpp tests/mp/loading_cases.cpp)
+target_link_libraries(re-mp-tests PRIVATE darkreign-engine darkreign-instant-objects
+    darkreign-editor-objects)
+add_test(NAME re-mp-codec COMMAND re-mp-tests codec)
+add_test(NAME re-mp-world COMMAND re-mp-tests world)
+add_test(NAME re-mp-window COMMAND re-mp-tests window)
+add_test(NAME re-mp-fp COMMAND re-mp-tests fp)
+add_test(NAME re-mp-ai COMMAND re-mp-tests ai)
+add_test(NAME re-mp-math COMMAND re-mp-tests math)
+if(WIN32)
+    add_test(NAME re-mp-trajectories COMMAND re-mp-tests trajectories)
+    add_test(NAME re-mp-tables COMMAND re-mp-tests tables)
+    add_test(NAME re-mp-lobby COMMAND re-mp-tests lobby)
+    add_test(NAME re-mp-wire COMMAND re-mp-tests wire)
+    add_test(NAME re-mp-sync COMMAND re-mp-tests sync)
+    add_test(NAME re-mp-recovery COMMAND re-mp-tests recovery)
+    add_test(NAME re-mp-takeover COMMAND re-mp-tests takeover)
+    add_test(NAME re-mp-events COMMAND re-mp-tests events)
+    add_test(NAME re-mp-loading COMMAND re-mp-tests loading)
+else()
+    add_test(NAME re-mp-trajectories COMMAND re-mp-tests trajectories "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-tables COMMAND re-mp-tests tables "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-lobby COMMAND re-mp-tests lobby "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-wire COMMAND re-mp-tests wire "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-sync COMMAND re-mp-tests sync "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-recovery COMMAND re-mp-tests recovery "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-takeover COMMAND re-mp-tests takeover "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-events COMMAND re-mp-tests events "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    add_test(NAME re-mp-loading COMMAND re-mp-tests loading "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+endif()
+if(MSVC)
+    target_compile_options(re-mp-tests PRIVATE /fp:strict)
+elseif(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_options(re-mp-tests PRIVATE -ffp-contract=off -fsigned-char)
+endif()
+
 if(UNIX AND DARKREIGN_PORTMASTER)
     add_executable(test_handheld_input_and_focus ports/portmaster/tests/test_handheld_input_and_focus.cpp)
     target_link_libraries(test_handheld_input_and_focus PRIVATE darkreign-engine
         darkreign-instant-objects darkreign-editor-objects)
-    enable_testing()
     add_test(NAME test_handheld_input_and_focus COMMAND test_handheld_input_and_focus)
     add_test(NAME portmaster-touch-release COMMAND test_handheld_input_and_focus --touch)
     foreach(probe IN ITEMS test_main_menu_limit test_handheld_options_live)
@@ -424,7 +481,6 @@ endif()
 if(UNIX AND NOT DARKREIGN_PORTMASTER)
     add_executable(re-posix-path-tests tests/re_posix_path_tests.cpp src/re/platform/dk_platform_posix.cpp)
     target_include_directories(re-posix-path-tests PRIVATE src/re)
-    enable_testing()
     add_test(NAME re-posix-path-tests COMMAND re-posix-path-tests)
 endif()
 
@@ -489,7 +545,6 @@ foreach(target IN LISTS project_targets)
     endif()
 endforeach()
 
-enable_testing()
 add_test(NAME re-save-overwrite-tests COMMAND re-save-overwrite-tests
     "${CMAKE_CURRENT_BINARY_DIR}/re-save-overwrite-scratch")
 add_test(NAME re-dynamic-viewport-tests COMMAND re-dynamic-viewport-tests)

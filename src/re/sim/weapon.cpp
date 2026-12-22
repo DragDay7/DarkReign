@@ -31,6 +31,7 @@
 #include "render/vortex.h"
 
 #include "sim/damage.h"
+#include "sim/world_sync.h"
 #include "core/dk_globals.h"
 #include "core/dk_numeric.h"
 #include "render/sortdisp.h"
@@ -959,6 +960,13 @@ int ProjectileId_Id(PROJECTILE_ID* id) {
 
 std::int32_t Projectile_GetNextID() { return projectile_serial(); }
 void Projectile_SetNextID(std::int32_t id) { projectile_serial() = id; }
+
+int world_sync::WeaponIndex(const WEAPON_TYPE* type) noexcept {
+    if (!type) return -1;
+    for (int i = 0; i < weapon_count() && i < static_cast<int>(std::size(weapon_types())); ++i)
+        if (weapon_types()[i] == type) return i;
+    return -1;
+}
 
 namespace {
 

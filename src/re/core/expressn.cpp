@@ -1,4 +1,5 @@
 #include "core/expressn.h"
+#include "core/sim_math.h"
 #include "core/dk_globals.h"
 #include "core/dk_data.h"
 #include "io/parse_it.h"
@@ -78,7 +79,7 @@ void advance(Int& index) {
 }
 
 double native_pow(double base, double power) {
-    const volatile double rounded = std::pow(base, power);
+    const volatile double rounded = sim_math::Pow(base, power);
     return rounded;
 }
 

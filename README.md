@@ -71,6 +71,8 @@ ctest --test-dir artifacts/build -C Release --output-on-failure
 py -3 -B -m unittest discover -s tests
 ```
 
+For multiplayer diagnostics and the tested platform scope, see [Multiplayer verification](docs/multiplayer-verification.md).
+
 ## Contributing
 
 This repository focuses on preserving the original *Dark Reign* v1.4 experience—bug fixes, portability improvements, and subtle QoL additions are welcome, while major overhauls are out of scope (though forks are always welcome). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

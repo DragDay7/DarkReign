@@ -6,6 +6,7 @@
 #include "platform/dk_platform_posix.h"
 #endif
 #include "net/net.h"
+#include "net/loading_poll.h"
 
 #include "core/activlink_list.h"
 #include "core/debug.h"
@@ -26,6 +27,29 @@ using Milliseconds = DWORD (WINAPI*)();
 
 constexpr const char* source_file = original_data::str_00611C1C;
 bool scanning{};
+std::uintptr_t scan_next = 0, scan_ticket = 0;
+
+int CALLBACK scan_callback(const char* hostname, long ping, AnetServerInfo* server,
+                            long*, long, void* context) {
+    const auto ticket = reinterpret_cast<std::uintptr_t>(context);
+    if (!ticket || ticket != scan_ticket) return 0;
+    const auto deliver = +[](const loading_poll::Event& event) {
+        if (event.token != scan_ticket) return;
+        if (!event.length) {
+            scan_ticket = 0;
+            NET_SERVER_cb_server_list(nullptr, 0, nullptr, nullptr, 0, nullptr);
+        } else {
+            AnetServerInfo copy{};
+            std::memcpy(&copy, event.packet.data(), sizeof(copy));
+            NET_SERVER_cb_server_list(copy.hostname, event.argument, &copy, nullptr, 0, nullptr);
+        }
+    };
+    const bool present = hostname && server;
+    const auto bytes = present ? std::as_bytes(std::span(server, 1)) : std::span<const std::byte>{};
+    if (loading_poll::Defer(deliver, ticket, ping, bytes)) return present;
+    if (!present) scan_ticket = 0;
+    return NET_SERVER_cb_server_list(hostname, ping, server, nullptr, 0, nullptr);
+}
 
 template<class... Args>
 void log(int line, std::uint32_t mask, const char* format, Args... args) {
@@ -59,6 +83,7 @@ void NET_SERVER_init() {
 void NET_SERVER_done() {
     log(73, 0x8000, original_data::str_00611C50);
     scanning = false;
+    scan_ticket = 0;
     LIST_destroy(&net_server_list());
 }
 
@@ -91,6 +116,7 @@ void NET_SERVER_enum(NetServerVisitor visitor) {
 }
 
 void NET_SERVER_reset() {
+    scan_ticket = 0;
     net_server_last_search() = ::timeGetTime();
     net_server_search_delay() = 2000;
     LIST_destroy(&net_server_list());
@@ -109,8 +135,15 @@ void NET_SERVER_search() {
     }
     const std::uint32_t now = ::timeGetTime();
     if (now - net_server_last_search() <= net_server_search_delay()) return;
-    const int result = anet::dpEnumServersEx(net_anet_context(), 10000, 669, NET_SERVER_cb_server_list, nullptr);
-    if (result != 0) log(193, 1, "ActiveNet server scan failed (ANet result %d)", result);
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return;
+    scan_ticket = ++scan_next;
+    const int result = anet::dpEnumServersEx(net_anet_context(), 10000, 669, scan_callback,
+                                           reinterpret_cast<void*>(scan_ticket));
+    if (result != 0) {
+        scan_ticket = 0;
+        log(193, 1, "ActiveNet server scan failed (ANet result %d)", result);
+    }
     const std::uint32_t delay = net_server_search_delay() * 2;
     net_server_search_delay() = delay > 60000 ? 60000 : delay;
     net_server_last_search() = now;

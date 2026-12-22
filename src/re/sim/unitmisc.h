@@ -40,6 +40,7 @@ void Units_DeleteUnitTypeFromConstructQueue(int type);
 void Units_DecrementConstructQueue(int type, BUILDING* building);
 int Units_NumberOnConstructQueue(int type);
 int Units_NumberOnConstructQueueForBuilding(int type, int building);
+bool Units_ReadConstructQueueEntry(int index, int& type, int& building);
 int Units_QueuedOrdersForBuilding(int building);
 void Units_TransferToPrimaryQueue(const BUILDING* building);
 void Units_ClearGlobal(int team, int trail);

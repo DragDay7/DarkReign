@@ -1,10 +1,12 @@
 #include "render/swave.h"
 #include "core/dk_data.h"
+#include "core/sim_math.h"
 #include <cstdio>
 #include "core/debug.h"
 #include "core/error.h"
 #include "save/save_archive.h"
 #include "sim/weapon.h"
+#include "sim/world_sync.h"
 
 #include "render/anim.h"
 #include "render/backbuf.h"
@@ -27,8 +29,7 @@
 #include "core/dk_numeric.h"
 #pragma float_control(pop)
 
-// The native target uses /arch:IA32 /fp:fast /Oi for the x87 intrinsics below.
-#pragma intrinsic(atan, cos, sin, sqrt)
+#pragma intrinsic(sqrt)
 
 namespace dk {
 
@@ -134,6 +135,33 @@ std::uint32_t fixed(int pixels) {
 
 } // namespace
 
+void world_sync::CollectWaves(std::vector<WaveView>& out) {
+    out.clear();
+    const SHOCK_WAVE* previous = nullptr;
+    for (auto* wave = head(); wave; wave = wave->next) {
+        auto& view = out.emplace_back();
+        if (wave->previous != previous || !wave->projectile ||
+            wave->active_nodes > wave->node_count || (wave->node_count && !wave->nodes))
+            return; // Null projectile signals invalid active storage.
+        view.projectile = wave->projectile;
+        view.speed = wave->speed;
+        view.x = wave->x;
+        view.y = wave->y;
+        view.remaining = wave->remaining;
+        view.dx = wave->dx;
+        view.dy = wave->dy;
+        view.spacing = wave->spacing;
+        view.active_nodes = wave->active_nodes;
+        view.node_count = wave->node_count;
+        for (unsigned i = 0; i < wave->node_count; ++i) {
+            const auto& node = wave->nodes[i];
+            view.nodes[i] = {node.lane, node.x, node.y};
+        }
+        previous = wave;
+    }
+    if (previous != tail()) out.emplace_back();
+}
+
 void Swave_LoadPcx(TILE_BITMAP* bitmap, int width, int height, const char* name) {
     load_pcx(bitmap, width, height, name);
 }
@@ -167,7 +195,7 @@ void Swave_Construct(PROJECTILE* projectile) {
     if (!dx) {
         angle = dy < 0 ? original_data::shock_wave_three_half_pi : half_pi;
     } else {
-        angle = std::atan(static_cast<double>(dy) / dx);
+        angle = sim_math::Atan(static_cast<double>(dy) / dx);
         if (dx < 0) angle += original_data::shock_wave_pi;
     }
     const volatile double stored_angle = angle;
@@ -189,8 +217,8 @@ void Swave_Construct(PROJECTILE* projectile) {
     wave->remaining = std::bit_cast<int>(fixed(ftol_low_word(type.travel_limit)));
     wave->speed = fixed(ftol_low_word(type.field_64));
     wave->node_count = static_cast<std::uint8_t>(ftol_low_word(type.field_68));
-    wave->dx = static_cast<std::uint32_t>(ftol_low_word(std::cos(stored_angle) * wave->speed));
-    wave->dy = static_cast<std::uint32_t>(ftol_low_word(std::sin(stored_angle) * wave->speed));
+    wave->dx = static_cast<std::uint32_t>(ftol_low_word(sim_math::Cos(stored_angle) * wave->speed));
+    wave->dy = static_cast<std::uint32_t>(ftol_low_word(sim_math::Sin(stored_angle) * wave->speed));
 
     wave->nodes = static_cast<SHOCK_WAVE_NODE*>(dk_malloc(sizeof(SHOCK_WAVE_NODE) * wave->node_count));
     if (!wave->nodes) {
@@ -203,8 +231,8 @@ void Swave_Construct(PROJECTILE* projectile) {
         node.lane = static_cast<std::int16_t>(lane);
         const int offset = node.lane * wave->spacing;
         const double across = stored_angle + half_pi;
-        node.x = i == 0 ? 0 : fixed(ftol_low_word(std::cos(across) * offset));
-        node.y = fixed(ftol_low_word(std::sin(across) * offset));
+        node.x = i == 0 ? 0 : fixed(ftol_low_word(sim_math::Cos(across) * offset));
+        node.y = fixed(ftol_low_word(sim_math::Sin(across) * offset));
         node.x += wave->x + fixed(static_cast<int>(Random_Sync(7)) - 3);
         node.y += wave->y + fixed(static_cast<int>(Random_Sync(7)) - 3);
         node.frame = static_cast<std::uint16_t>(initial_frames()[(node.lane + (wave->node_count >> 1)) % 16]);

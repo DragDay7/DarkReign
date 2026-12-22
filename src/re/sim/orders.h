@@ -221,6 +221,10 @@ void Orders_QueueDisembark(int team, int id, int index);
 void Orders_QueueDisembarkBld(int team, int id, int index);
 void Orders_QueueGiveCredits(int team, int recipient, int amount);
 void Orders_QueueCheckSync(int team);
+void Orders_ReportWorldMismatch(int slot, int team, std::uint32_t round,
+                                std::uint32_t local_cycle, std::uint32_t remote_cycle,
+                                std::uint64_t local_hash, std::uint64_t remote_hash);
+bool Orders_HasSyncMismatch();
 void Orders_QueueChangeAlly(int team, int recipient, int relation);
 void Orders_QueueConstructUnit(int team, int type, BUILDING* building);
 void Orders_QueueConstructBuilding(int team, int id, int type, int x, int y);

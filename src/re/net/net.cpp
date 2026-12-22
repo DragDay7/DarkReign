@@ -20,21 +20,28 @@
 #include "core/crc32.h"
 #include "core/dk_globals.h"
 #include "core/dk_imports.h"
+#include "net/loading_poll.h"
+#include "net/net_compat.h"
 #include "net/net_round.h"
 #include "net/net_session.h"
 #include "net/net_slot.h"
 #include "net/net_trans.h"
+#include "net/round_wire.h"
 #include "io/packman.h"
 #include "core/tactics.h"
 
 #include <array>
 #include <cstring>
 #include <iterator>
+#include <stdexcept>
+#include <utility>
 
 #include "commapi.h"
 
 namespace dk {
 namespace {
+
+namespace loading = loading_poll;
 
 using anet::PlayerId;
 constexpr PlayerId kNoPlayer = 0xFA01;
@@ -52,6 +59,22 @@ struct QueuedPacket {
 };
 
 using Checksums = std::array<std::uint32_t, 33>;
+constexpr std::size_t kChecksumPacketSize = 2 + sizeof(Checksums);
+static_assert(kChecksumPacketSize == 0x86 && std::endian::native == std::endian::little);
+constexpr const char* kChecksumMessages[]{
+    "Base: Animations mismatch.", "Base: Buildings mismatch.", "Base: Damage mismatch.",
+    "Base: General mismatch.", "Base: Overlays mismatch.", "Base: Overlay effects mismatch.",
+    "Base: Terrain effects mismatch.", "Base: Units mismatch.", "Base: Weapons mismatch.",
+    "Expansion: Animations mismatch.", "Expansion: Buildings mismatch.", "Expansion: Damage mismatch.",
+    "Expansion: General mismatch.", "Expansion: Overlays mismatch.", "Expansion: Overlay effects mismatch.",
+    "Expansion: Terrain effects mismatch.", "Expansion: Units mismatch.", "Expansion: Weapons mismatch.",
+    "AI: *.h mismatch.", "AI: *.fsm mismatch.", "AI: *.aip mismatch.",
+    "Scenario: *.h mismatch.", "Scenario: *.fsm mismatch.", "Scenario: *.aip mismatch.",
+    "Scenario: *.end mismatch.", "Scenario: *.map mismatch.", "Scenario: *.scn mismatch.",
+    "Scenario: *.mm mismatch.", "Scenario: *.brf mismatch.", "Scenario: *.txt mismatch.",
+    "Scenario: *.add mismatch.", "Pack data mismatch.", "Simulation revision or data tables mismatch.",
+};
+static_assert(std::size(kChecksumMessages) == Checksums{}.size());
 using DiscStatus = PlayerMediaStatus;
 using Packet = std::array<std::uint8_t, kPacketCapacity>;
 
@@ -74,12 +97,6 @@ QueuedPacket* queue_head_storage{};
 inline auto& queue_head() noexcept { return queue_head_storage; }
 QueuedPacket* queue_tail_storage{};
 inline auto& queue_tail() noexcept { return queue_tail_storage; }
-DWORD poll_thread_id_storage{};
-[[maybe_unused]] inline auto& poll_thread_id() noexcept { return poll_thread_id_storage; }
-HANDLE poll_stop_event_storage{};
-[[maybe_unused]] inline auto& poll_stop_event() noexcept { return poll_stop_event_storage; }
-HANDLE poll_thread_handle_storage{};
-[[maybe_unused]] inline auto& poll_thread_handle() noexcept { return poll_thread_handle_storage; }
 HANDLE network_thread_handle_storage{};
 [[maybe_unused]] inline auto& network_thread_handle() noexcept { return network_thread_handle_storage; }
 int single_player_flag_storage{};
@@ -184,6 +201,17 @@ Packet packet_with_tag(std::uint16_t tag) {
     return packet;
 }
 
+void enqueue_reliable(PlayerId id, const void* bytes, std::uint32_t size) {
+    auto* queued = static_cast<QueuedPacket*>(::dk::Debug_ReleaseMalloc(sizeof(QueuedPacket)));
+    queued->destination = id;
+    queued->size = size;
+    std::memcpy(queued->data, bytes, size);
+    queued->next = nullptr;
+    if (queue_tail()) queue_tail()->next = queued;
+    queue_tail() = queued;
+    if (!queue_head()) queue_head() = queued;
+}
+
 void flush_queue() {
     while (auto* packet = queue_head()) {
         log(0x8000, 0x235, original_data::str_0060FEC8);
@@ -240,6 +268,7 @@ int NET_init(int topology) {
         return 1;
     }
 
+    loading::AdvanceGeneration();
     net_topology() = topology;
     net_multiplayer_active() = 1;
     net_anet_context() = nullptr;
@@ -294,6 +323,8 @@ int NET_init(int topology) {
 }
 
 int NET_done() {
+    loading::EndScope(false);
+    loading::AdvanceGeneration();
     log(0x8000, 0x1DB, original_data::str_0060FD08);
     if (!net_multiplayer_active()) {
         log(2, 0x1DF, original_data::str_0060FCE4);
@@ -314,36 +345,11 @@ int NET_done() {
 }
 
 void NET_poll_thread() {
-#ifdef _WIN32
-    log(0x1000, 0x2F4, original_data::str_0060FF3C);
-    poll_stop_event() = ::CreateEventA(nullptr, FALSE, FALSE, nullptr);
-    poll_thread_handle() = ::CreateThread(
-        nullptr, 0, NET_poll_thread_func, nullptr, 0, &poll_thread_id());
-#endif
+    loading::BeginScope();
 }
 
 void NET_poll_dethread() {
-#ifdef _WIN32
-    log(0x1000, 0x304, original_data::str_0060FF68);
-    ::SetEvent(poll_stop_event());
-    while (static_cast<volatile DWORD&>(poll_thread_id())) {
-        ::Sleep(0);
-    }
-    if (NET_multiplay() && net_anet_context()) {
-        check_result(anet::_daoot(net_anet_context()), original_data::str_0060FF54, 0x30D);
-    }
-#endif
-}
-
-unsigned long WINAPI NET_poll_thread_func(void*) {
-#ifdef _WIN32
-    check_result(anet::_daoot(net_anet_context()), original_data::str_0060FF54, 0x8EF);
-    const auto wait = &::WaitForSingleObject;
-    while (wait(poll_stop_event(), 100) == WAIT_TIMEOUT) NET_poll();
-    log(0x1000, 0x8F8, original_data::str_006108E0);
-    static_cast<volatile DWORD&>(poll_thread_id()) = 0;
-#endif
-    return 1;
+    loading::EndScope(true);
 }
 
 void NET_enumerate_ports(int topology) {
@@ -382,6 +388,8 @@ int NET_thread_finished() {
 }
 
 void NET_disable_multiplayer() {
+    loading::EndScope(false);
+    loading::AdvanceGeneration();
     single_player_flag() = 1;
     net_multiplayer_active() = 0;
 }
@@ -403,6 +411,8 @@ void NET_register_pause(NetPauseCallback callback) {
 }
 
 int NET_send_2id(PlayerId id, const void* packet, std::uint32_t size) {
+    const loading::MainAccess access;
+    if (!access.Valid()) return 0;
     if (id == kNoPlayer) {
         log(2, 0x752, original_data::str_00610744);
         return 0;
@@ -414,6 +424,13 @@ int NET_send_2id(PlayerId id, const void* packet, std::uint32_t size) {
     }
     std::memset(outgoing(), 0, sizeof(outgoing()));
     std::memcpy(outgoing(), packet, size);
+    if (queue_head()) {
+        flush_queue();
+        if (queue_head()) {
+            enqueue_reliable(id, packet, size);
+            return 1;
+        }
+    }
     const auto result = anet::dpSend(net_anet_context(), console_id(), id, kReliable, outgoing(), size);
     if (result == 5) {
         log(2, 0x762, original_data::str_0060FEA0);
@@ -422,22 +439,15 @@ int NET_send_2id(PlayerId id, const void* packet, std::uint32_t size) {
     if (result == 4) log(1, 0x768, original_data::str_0061070C, size, 0xEF);
     if (result == 3) {
         log(2, 0x770, original_data::str_006106DC);
-        auto* queued = static_cast<QueuedPacket*>(
-            ::dk::Debug_ReleaseMalloc(sizeof(QueuedPacket)));
-        queued->destination = id;
-        queued->size = size;
-        // Only the transmitted prefix is used when the queued packet is retried.
-        std::memcpy(queued->data, packet, size);
-        queued->next = nullptr;
-        if (queue_tail()) queue_tail()->next = queued;
-        queue_tail() = queued;
-        if (!queue_head()) queue_head() = queued;
+        enqueue_reliable(id, packet, size);
         return 1;
     }
     return check_result(result, original_data::str_0060FE98, 0x788);
 }
 
 int NET_send_2allslots(const void* packet, std::uint32_t size) {
+    const loading::MainAccess access;
+    if (!access.Valid()) return 0;
     for (int slot = 0; slot < kSlots; ++slot) {
         const auto id = slot_to_id(slot);
         if (id != kNoPlayer && id != console_id() && !NET_send_2id(id, packet, size)) {
@@ -511,19 +521,17 @@ void copy_session_to_packet(Packet& packet, std::size_t offset) {
 }
 
 void apply_session(const std::uint8_t* payload) {
-    ::dk::NET_SESSION_current_set(reinterpret_cast<const NET_SESSION_RULES*>(payload));
+    const auto rules = read<NET_SESSION_RULES>(payload);
+    ::dk::NET_SESSION_current_set(&rules);
     const auto set_info = &::dk::NET_SLOT_player_set_info;
     for (int slot = 0; slot < kSlots; ++slot) {
-        set_info(slot, reinterpret_cast<const NET_SLOT_INFO*>(payload + 0x1C + sizeof(NET_SLOT_INFO) * slot));
+        const auto info = read<NET_SLOT_INFO>(payload + 0x1C + sizeof(NET_SLOT_INFO) * slot);
+        set_info(slot, &info);
     }
 }
 
 void copy_console_info(int slot) {
     ::dk::NET_SLOT_console_set_info(slot_info(slot));
-}
-
-void receive_round(PlayerId id, std::uint32_t number, const void* payload) {
-    ::dk::NET_ROUND_recv(id, number, static_cast<const NET_ROUND_PAYLOAD*>(payload));
 }
 
 DiscStatus current_disc_status() {
@@ -582,6 +590,41 @@ int NET_send_playerinfo() {
     return NET_send_2id(host_id(), packet.data(), 0x12);
 }
 
+loading::Frozen loading_poll::TakeReliable(std::deque<Reliable>& packets, bool real_transport) {
+    if (real_transport) flush_queue();
+    std::deque<Reliable> snapshot;
+    for (auto* item = queue_head(); item; item = item->next) {
+        if (snapshot.size() == 1024) throw std::length_error("loading reliable queue capacity");
+        Reliable packet{};
+        packet.to = item->destination;
+        packet.length = item->size;
+        std::memcpy(packet.bytes.data(), item->data, item->size);
+        snapshot.push_back(packet);
+    }
+    if (!snapshot.empty()) NET_clear_queue();
+    packets.swap(snapshot);
+    Frozen result{};
+    result.id = console_id();
+    result.round = NET_ROUND_get_number();
+    const auto media = real_transport ? current_disc_status() : DiscStatus{};
+    static_assert(sizeof(media) == 12);
+    round_wire::Write(result.media_reply.bytes.data(), std::uint16_t{0x4144});
+    round_wire::Write(result.media_reply.bytes.data() + 2, media);
+    result.media_reply.length = 2 + sizeof(media);
+    return result;
+}
+
+void loading_poll::ReturnReliable(std::deque<Reliable>& packets) {
+    for (const auto& packet : packets)
+        enqueue_reliable(packet.to, packet.bytes.data(), packet.length);
+    packets.clear();
+}
+
+void loading_poll::ReportFailure(const char* reason) {
+    log(1, __LINE__, "Network loading service failed. %s", reason);
+    standalone_startup_stage("Network loading service failed.");
+}
+
 void NET_send_session() {
     auto packet = packet_with_tag(0x5349);
     copy_session_to_packet(packet, 2);
@@ -590,14 +633,19 @@ void NET_send_session() {
 }
 
 void NET_send_round() {
-    auto packet = packet_with_tag(0x4F52);
+    auto packet = packet_with_tag(round_wire::tag);
     const auto* outgoing_round = ::dk::NET_ROUND_get_outgoing();
-    write(packet, 6, *outgoing_round);
+    write(packet, round_wire::payload_offset, *outgoing_round);
     const auto number = ::dk::NET_ROUND_get_number();
-    const auto size = read<std::uint32_t>(packet.data(), 6) + 10;
-    write(packet, 2, number);
-    receive_round(console_id(), number, packet.data() + 6);
-    NET_send_2allslots(packet.data(), size);
+    const auto length = round_wire::Read<std::uint32_t>(outgoing_round->bytes + round_wire::count);
+    if (length > round_wire::capacity) {
+        log(1, 0x6B9, "Invalid multiplayer round packet: sender=%u length=%u (outbound order byte count)",
+            unsigned{console_id()}, length);
+        return;
+    }
+    const auto size = static_cast<std::uint32_t>(round_wire::header + length);
+    write(packet, round_wire::round_offset, number);
+    if (NET_handler_round(console_id(), {packet.data(), size})) NET_send_2allslots(packet.data(), size);
 }
 
 void NET_send_launch() {
@@ -652,8 +700,20 @@ void NET_handler_message(PlayerId id, const void* payload) {
     }
 }
 
-void NET_handler_round(PlayerId id, const void* payload) {
-    receive_round(id, read<std::uint32_t>(payload), static_cast<const std::uint8_t*>(payload) + 4);
+bool NET_handler_round(PlayerId id, std::span<const std::uint8_t> packet) {
+    const int slot = id_to_slot(id);
+    const char* reason = !slot_valid(slot) ? "invalid sender slot" :
+        round_wire::Error(packet, ::dk::NET_SLOT_get_start(slot), id == host_id());
+    if (reason) {
+        log(1, 0x4F52, "Invalid multiplayer round packet: sender=%u length=%zu (%s)",
+            unsigned{id}, packet.size(), reason);
+        return false;
+    }
+    NET_ROUND_PAYLOAD owned{};
+    const auto payload = packet.subspan(round_wire::payload_offset);
+    std::memcpy(owned.bytes, payload.data(), payload.size());
+    ::dk::NET_ROUND_recv(id, round_wire::Read<std::uint32_t>(packet.data() + round_wire::round_offset), &owned);
+    return true;
 }
 
 void NET_handler_session_info(PlayerId, const void* payload) {
@@ -693,7 +753,7 @@ void NET_handler_launch(PlayerId, const void* payload) {
 
 void NET_handler_crc(PlayerId id, const void* payload) {
     const int slot = id_to_slot(id);
-    if (slot == -1) {
+    if (!slot_valid(slot)) {
         log(1, 0x857, original_data::str_006107E0);
         return;
     }
@@ -765,6 +825,11 @@ void NET_request_initial_round() {
     NET_send_2allslots(packet.data(), 2);
 }
 
+void NET_request_initial_round_from(PlayerId id) {
+    const auto packet = packet_with_tag(0x5149);
+    NET_send_2id(id, packet.data(), 2);
+}
+
 void NET_CD_request() {
     std::memset(disc_received(), 0, sizeof(disc_received()));
     const int slot = console_slot();
@@ -806,6 +871,8 @@ int NET_take_handicap_changed() {
 }
 
 void NET_poll() {
+    const loading::MainAccess access;
+    if (!access.Valid() || loading::InScope()) return;
     if (!net_multiplayer_active()) {
         log(2, 0x212, original_data::str_0060FF08);
         return;
@@ -814,121 +881,185 @@ void NET_poll() {
         log(1, 0x219, original_data::str_0060FEE4);
         return;
     }
-    Packet packet{};
-    while (net_multiplayer_active()) {
-        PlayerId from{};
-        PlayerId to{};
-        std::uint32_t size;
-        anet::Result result;
-        int attempt = 0;
-        do {
-            size = 0xFF;
-            result = anet::dpReceive(net_anet_context(), &from, &to, 0, packet.data(), &size);
-        } while (result == 2 && ++attempt < 7);
-        if (result == 2) {
+    auto* const context = net_anet_context();
+    const auto generation = loading::Generation();
+    const auto current = [&] {
+        return net_multiplayer_active() && net_anet_context() == context && loading::Generation() == generation;
+    };
+    while (current()) {
+        loading::Event event;
+        const bool available = loading::Receive(context, event);
+        if (!current()) return;
+        if (!available) {
             flush_queue();
             return;
         }
-        if (result == 0x10) {
-            log(2, 0x263, original_data::str_0060FE78);
-            if (const auto callback = session_lost_callback()) callback();
-            return;
-        }
-        if (net_topology() == 0 && result != 0) {
-            log(1, 0x26C, "ActiveNet receive failed (ANet result %d)", result);
-            return;
-        }
-        if (!check_result(result, original_data::str_0060FE6C, 0x26C)) return;
-
-        const auto tag = read<std::uint16_t>(packet.data());
-        const auto* payload = packet.data() + 2;
-        switch (tag) {
-        case 0x3064: // ANet's local dpOpen result; the session callback handles it.
-            if (size >= 6) {
-                char message[80]{};
-                std::snprintf(message, sizeof(message), "ANet dpOpen result: %lu",
-                    static_cast<unsigned long>(read<std::uint32_t>(payload)));
-                standalone_startup_stage(message);
-            }
-            break;
-        case 0x3164:
-            ::dk::NET_SESSION_player_add(
-                reinterpret_cast<const NET_SESSION_PLAYER_PACKET*>(payload));
-            break;
-        case 0x3264:
-            ::dk::NET_SESSION_player_del(
-                reinterpret_cast<const NET_SESSION_PLAYER_PACKET*>(payload));
-            break;
-        case 0x3764:
-            break;
-        case 0x3864:
-            log(0x8000, 0x291, original_data::str_0060FE5C);
-            ::dk::NET_TRANS_recv_complete(
-                from, reinterpret_cast<const AnetPlayerData*>(payload));
-            break;
-        case 0x3964:
-            log(0x8000, 0x296, original_data::str_0060FE4C);
-            NET_disconnect_session();
-            break;
-        case 0x4143:
-            log(0x8000, 0x2C4, original_data::str_0060FDD0);
-            NET_handler_crc(from, payload);
-            break;
-        case 0x4144:
-            log(0x8000, 0x2D8, original_data::str_0060FD78);
-            NET_handler_disc_resp(from, payload);
-            break;
-        case 0x4149:
-            log(0x8000, 0x2E2, original_data::str_0060FD4C);
-            NET_handler_initial_round_resp(from, payload);
-            break;
-        case 0x414C:
-            log(0x8000, 0x2BA, original_data::str_0060FDF0);
-            NET_handler_launch(from, payload);
-            break;
-        case 0x4843:
-            log(0x8000, 0x2A2, original_data::str_0060FE38);
-            NET_handler_message(from, payload);
-            break;
-        case 0x4950:
-            log(0x8000, 0x2B6, original_data::str_0060FDFC, unsigned{from});
-            break;
-        case 0x4F52:
-            NET_handler_round(from, payload);
-            break;
-        case 0x5049:
-            log(0x8000, 0x2B1, original_data::str_0060FE10);
-            NET_handler_player_info(from, payload);
-            break;
-        case 0x5143:
-            log(0x8000, 0x2BF, original_data::str_0060FDE0);
-            ::dk::NET_SESSION_current_set_check_crc();
-            break;
-        case 0x5144:
-            log(0x8000, 0x2D3, original_data::str_0060FD8C);
-            NET_handler_disc_req(from);
-            break;
-        case 0x5149:
-            log(0x8000, 0x2DD, original_data::str_0060FD64);
-            NET_handler_initial_round_req(from);
-            break;
-        case 0x5254:
-            log(0x8000, 0x2CE, original_data::str_0060FDA0);
-            ::dk::NET_TRANS_handle_player_response(from, read<std::int32_t>(payload));
-            break;
-        case 0x5349:
-            log(0x8000, 0x2AC, original_data::str_0060FE24);
-            NET_handler_session_info(from, payload);
-            break;
-        case 0x5354:
-            log(0x8000, 0x2C9, original_data::str_0060FDB8);
-            NET_handler_trans_status(from, payload);
-            break;
-        default:
-            log(2, 0x2E7, original_data::str_0060FD14, unsigned{tag}, tag & 0xF, (tag >> 8) & 0xF, size);
-            break;
-        }
+        loading::Dispatch(event);
+        if (event.kind == loading::Kind::session_lost || event.kind == loading::Kind::terminal ||
+            event.kind == loading::Kind::transient) return;
     }
+}
+
+void loading_poll::Dispatch(Event& event) {
+    if (OwnerThread()) return;
+    if (event.kind == Kind::empty) return;
+    if (event.kind == Kind::callback) {
+        if (event.callback) event.callback(event);
+        return;
+    }
+    if (event.kind == Kind::session_lost) {
+        log(2, 0x263, original_data::str_0060FE78);
+        if (const auto callback = session_lost_callback()) callback();
+        return;
+    }
+    if (event.kind == Kind::terminal || event.kind == Kind::transient) {
+        if (event.reason) log(1, 0x26C, "%s", event.reason);
+        else if (net_topology() == 0) log(1, 0x26C, "ActiveNet receive failed (ANet result %d)", event.result);
+        else check_result(event.result, original_data::str_0060FE6C, 0x26C);
+        return;
+    }
+    const auto malformed = [&](const char* reason) {
+        log(1, 0x26C, "Invalid multiplayer packet: sender=%u length=%u (%s)",
+            unsigned{event.from}, event.length, reason);
+    };
+    const auto size = event.length;
+    if (event.kind == Kind::invalid || size < 2 || size > event.packet.size()) {
+        malformed(event.reason ? event.reason : "invalid packet length");
+        return;
+    }
+    const auto* packet = event.packet.data();
+    const auto tag = read<std::uint16_t>(packet);
+    const auto* payload = packet + 2;
+    const auto from = event.from;
+    const auto exact = [&](std::size_t expected) {
+        if (size == expected) return true;
+        malformed("invalid fixed packet length");
+        return false;
+    };
+    switch (tag) {
+    case 0x3064: // ANet's local dpOpen result; the session callback handles it.
+        if (size >= 6) {
+            char message[80]{};
+            std::snprintf(message, sizeof(message), "ANet dpOpen result: %lu",
+                static_cast<unsigned long>(read<std::uint32_t>(payload)));
+            standalone_startup_stage(message);
+        }
+        break;
+    case 0x3164:
+    case 0x3264: {
+        if (size < 2 + sizeof(NET_SESSION_PLAYER_PACKET)) {
+            malformed("short player record");
+            break;
+        }
+        auto player = read<NET_SESSION_PLAYER_PACKET>(payload);
+        player.name[sizeof(player.name) - 1] = '\0';
+        if (tag == 0x3164) ::dk::NET_SESSION_player_add(&player);
+        else ::dk::NET_SESSION_player_del(&player);
+        break;
+    }
+    case 0x3764:
+        break;
+    case 0x3864: {
+        if (!exact(2 + sizeof(AnetPlayerData))) break;
+        auto record = read<AnetPlayerData>(payload);
+        if (record.data || record.length != event.player_data.size()) {
+            malformed("invalid owned player data");
+            break;
+        }
+        record.data = event.player_data.empty() ? nullptr : event.player_data.data();
+        log(0x8000, 0x291, original_data::str_0060FE5C);
+        ::dk::NET_TRANS_recv_complete(from, &record);
+        break;
+    }
+    case 0x3964:
+        log(0x8000, 0x296, original_data::str_0060FE4C);
+        NET_disconnect_session();
+        break;
+    case 0x4143:
+        if (!exact(kChecksumPacketSize)) break;
+        log(0x8000, 0x2C4, original_data::str_0060FDD0);
+        NET_handler_crc(from, payload);
+        break;
+    case 0x4144:
+        if (!exact(2 + sizeof(DiscStatus))) break;
+        log(0x8000, 0x2D8, original_data::str_0060FD78);
+        NET_handler_disc_resp(from, payload);
+        break;
+    case 0x4149:
+        if (!exact(6)) break;
+        log(0x8000, 0x2E2, original_data::str_0060FD4C);
+        NET_handler_initial_round_resp(from, payload);
+        break;
+    case 0x414C:
+        if (!exact(0xA2)) break;
+        log(0x8000, 0x2BA, original_data::str_0060FDF0);
+        NET_handler_launch(from, payload);
+        break;
+    case 0x4843:
+        if (size < 7 || !std::memchr(packet + 6, 0, size - 6)) {
+            malformed("unterminated chat message");
+            break;
+        }
+        log(0x8000, 0x2A2, original_data::str_0060FE38);
+        NET_handler_message(from, payload);
+        break;
+    case 0x4950:
+        log(0x8000, 0x2B6, original_data::str_0060FDFC, unsigned{from});
+        break;
+    case round_wire::tag:
+        NET_handler_round(from, {packet, size});
+        break;
+    case 0x5049: {
+        if (!exact(2 + sizeof(NET_SLOT_INFO))) break;
+        log(0x8000, 0x2B1, original_data::str_0060FE10);
+        const auto info = read<NET_SLOT_INFO>(payload);
+        NET_handler_player_info(from, &info);
+        break;
+    }
+    case 0x5143:
+        if (!exact(2)) break;
+        log(0x8000, 0x2BF, original_data::str_0060FDE0);
+        ::dk::NET_SESSION_current_set_check_crc();
+        break;
+    case 0x5144:
+        if (!exact(2)) break;
+        log(0x8000, 0x2D3, original_data::str_0060FD8C);
+        NET_handler_disc_req(from);
+        break;
+    case 0x5149:
+        if (!exact(2)) break;
+        log(0x8000, 0x2DD, original_data::str_0060FD64);
+        NET_handler_initial_round_req(from);
+        break;
+    case 0x5254:
+        if (!exact(6)) break;
+        log(0x8000, 0x2CE, original_data::str_0060FDA0);
+        ::dk::NET_TRANS_handle_player_response(from, read<std::int32_t>(payload));
+        break;
+    case 0x5349:
+        if (!exact(0x9E)) break;
+        log(0x8000, 0x2AC, original_data::str_0060FE24);
+        NET_handler_session_info(from, payload);
+        break;
+    case 0x5354:
+        if (!exact(0x4E)) break;
+        log(0x8000, 0x2C9, original_data::str_0060FDB8);
+        NET_handler_trans_status(from, payload);
+        break;
+    default:
+        log(2, 0x2E7, original_data::str_0060FD14, unsigned{tag}, tag & 0xF, (tag >> 8) & 0xF, size);
+        break;
+    }
+}
+
+std::size_t loading_poll::Drain(std::span<Event> events, void* context, std::uint64_t generation) {
+    std::size_t count = 0;
+    for (auto& event : events) {
+        if (!NET_multiplay() || net_anet_context() != context || Generation() != generation) break;
+        Dispatch(event);
+        ++count;
+    }
+    return count;
 }
 
 void NET_CRC_request() {
@@ -936,6 +1067,7 @@ void NET_CRC_request() {
     // shared with the ignore-list header.
     ignored_addresses().count = 0;
     std::memset(crc_received(), 0, sizeof(crc_received()));
+    std::memset(crc_message_stage(), 0, sizeof(crc_message_stage()));
     const auto packet = packet_with_tag(0x5143);
     NET_send_2allslots(packet.data(), 2);
 }
@@ -950,10 +1082,11 @@ int NET_CRC_generate() {
         state.overlay_effects_file, state.effects_file, state.units_file, state.weapons_file,
     };
     char path[0x100];
-    for (const char* directory : {state.original_definitions, state.expansion_definitions}) {
+    const char* const directories[]{state.original_definitions, state.expansion_definitions};
+    for (std::size_t edition = 0; edition < std::size(directories); ++edition) {
         for (std::size_t i = 0; i < std::size(files); ++i) {
-            format(path, original_data::str_006104BC, directory, files[i]);
-            checksums[i] = CRC32_file(path);
+            format(path, original_data::str_006104BC, directories[edition], files[i]);
+            checksums[edition * std::size(files) + i] = CRC32_file(path);
         }
     }
     constexpr const char* baseline_patterns[]{
@@ -968,14 +1101,13 @@ int NET_CRC_generate() {
         struct ScenarioChecksum { std::size_t field; const char* pattern; };
         constexpr ScenarioChecksum fields[]{
             {21, original_data::str_006104B8}, {22, original_data::str_006104B0}, {23, original_data::str_006104A8}, {24, original_data::str_006104A0},
-            {25, original_data::str_00610498}, {26, original_data::str_00610490}, {25, original_data::str_00610498}, {27, original_data::str_00610488},
+            {25, original_data::str_00610498}, {26, original_data::str_00610490}, {27, original_data::str_00610488},
             {28, original_data::str_00610480}, {29, original_data::str_00610478}, {30, original_data::str_00610470},
         };
         for (const auto& field : fields) checksums[field.field] = CRC32_dir(scenario, field.pattern);
     }
     checksums[31] = PackMan_CRC_Class(&tactics_pack_classes[4]);
-    const auto* build = original_data::str_00610460;
-    checksums[32] = CRC32_buff(build, static_cast<std::uint32_t>(std::strlen(build)));
+    checksums[32] = net_compat::Current().combined;
     if (::dk::NET_SESSION_console_ishost()) {
         crc_received()[console_slot()] = 1;
         player_checksums()[console_slot()] = checksums;
@@ -983,27 +1115,37 @@ int NET_CRC_generate() {
     }
     auto packet = packet_with_tag(0x4143);
     write(packet, 2, checksums);
-    return NET_send_2id(host_id(), packet.data(), 0x86);
+    return NET_send_2id(host_id(), packet.data(), kChecksumPacketSize);
 }
 
 int NET_CRC_wait() {
     return wait_for_responses(crc_received());
 }
 
-void NET_CRC_dump(const std::uint32_t* checksum_data) {
+static void dump_checksums(const std::uint32_t* checksum_data, int slot) {
     log(0x1000, 0x424, original_data::str_00610440, default_text_directory());
     log(0x1000, 0x425, original_data::str_00610424, ::dk::tactics_save_state.ai_directory);
     log(0x1000, 0x426, original_data::str_00610408, ::dk::scenario_paths.directory);
-    constexpr std::uint8_t fields[]{
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-        22, 23, 24, 25, 26, 25, 27, 28, 29, 32,
-    };
-    for (std::size_t i = 0; i < std::size(fields); ++i) {
-        const auto field = fields[i];
-        const auto* format = original_data::net_checksum_formats[i == 31 ? 0 : 30 - field].data();
-        log(0x1000, 0x428 + static_cast<int>(i), format, checksum_data[field],
-            player_checksums()[console_slot()][field]);
+    const auto& local = player_checksums()[console_slot()];
+    const auto& fingerprint = net_compat::Current();
+    for (unsigned field = 0; field < local.size(); ++field) {
+        if (checksum_data[field] == local[field]) continue;
+        const auto* message = kChecksumMessages[field];
+        log(0x1000, 0x428 + static_cast<int>(field),
+            "CRC field %u (%.*s), slot %d: local=%08x remote=%08x revision=%u tables=%08x",
+            field, static_cast<int>(std::strlen(message) - sizeof(" mismatch.") + 1), message,
+            slot, local[field], checksum_data[field], net_compat::kRevision, fingerprint.tables);
     }
+}
+
+void NET_CRC_dump(const std::uint32_t* checksum_data) {
+    for (int slot = 0; slot < kSlots; ++slot) {
+        if (checksum_data == player_checksums()[slot].data()) {
+            dump_checksums(checksum_data, slot);
+            return;
+        }
+    }
+    dump_checksums(checksum_data, -1);
 }
 
 int NET_CRC_diff() {
@@ -1022,10 +1164,10 @@ int NET_CRC_diff() {
 }
 
 int NET_CRC_diff_default() {
-    constexpr std::uint8_t fields[]{0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 31, 32};
     for (int slot = 0; slot < kSlots; ++slot) {
         if (slot_valid(slot) && slot != console_slot()) {
-            for (const auto field : fields) {
+            for (unsigned field = 0; field < Checksums{}.size(); ++field) {
+                if (field >= 21 && field <= 30) continue;
                 if (player_checksums()[slot][field] != player_checksums()[console_slot()][field]) return 1;
             }
         }
@@ -1043,21 +1185,10 @@ const char* NET_CRC_message(int slot) {
     const auto& remote = player_checksums()[slot];
     if (local == remote) return nullptr;
 
-    struct CrcMessage { std::uint8_t field; const char* message; };
-    constexpr CrcMessage messages[]{
-        {0, original_data::str_00610654}, {1, original_data::str_00610640}, {2, original_data::str_0061062C}, {3, original_data::str_00610618}, {4, original_data::str_00610604},
-        {5, original_data::str_006105F0}, {6, original_data::str_006105DC}, {7, original_data::str_006105C8}, {8, original_data::str_006105B4}, {18, original_data::str_006105AC},
-        {19, original_data::str_006105A0}, {20, original_data::str_00610594}, {21, original_data::str_00610584}, {22, original_data::str_00610574}, {23, original_data::str_00610564},
-        {24, original_data::str_00610554}, {25, original_data::str_00610544}, {26, original_data::str_00610534}, {27, original_data::str_00610524}, {28, original_data::str_00610514},
-        {29, original_data::str_00610504}, {32, original_data::str_006104FC},
-    };
     auto& stage = crc_message_stage()[slot];
-    for (int i = 0; i < static_cast<int>(std::size(messages)); ++i) {
-        const auto& entry = messages[i];
-        if (stage <= i && remote[entry.field] != local[entry.field]) {
-            stage = i + 1;
-            return entry.message;
-        }
+    while (stage < static_cast<int>(std::size(kChecksumMessages))) {
+        const int field = stage++;
+        if (remote[field] != local[field]) return kChecksumMessages[field];
     }
     return nullptr;
 }

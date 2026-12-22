@@ -7,6 +7,7 @@
 #include "menus/mm_instant_poll.h"
 #include "platform/sdl_video_options.h"
 #include "core/tactics.h"
+#include "net/net_compat.h"
 
 #include <SDL.h>
 
@@ -47,6 +48,7 @@ LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS* exception) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int show) {
+    dk::net_compat::Initialize();
     dk::Debug_InstallUnhandledCrashLogger(dk::tlog_append_crash_summary);
     SDL_SetMainReady();
     dk::audio::set_asset_root(std::filesystem::current_path());
@@ -103,6 +105,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
     }
+    dk::net_compat::Initialize();
     dk::original_data::RefreshGraphRuntimeData();
     dk::original_data::RefreshShellRuntimeData();
     SDL_SetMainReady();

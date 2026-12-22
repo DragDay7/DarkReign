@@ -471,9 +471,7 @@ std::uint32_t PackMan_CRC_Class(const Int* class_id) {
         ::dk::Debug_Assert(0x2D5, original_data::str_005EB7C0, original_data::str_005EB7B8);
     }
     Word crc = 0;
-    auto* link = classes()[*class_id].head;
-    // The native back-edge tests the same node; it never advances the list.
-    while (link) {
+    for (auto* link = classes()[*class_id].head; link; link = link->next) {
         if (const auto* name = Pack_GetFileName(link->handle)) crc = CRC32_file_cont(crc, name);
     }
     return crc;

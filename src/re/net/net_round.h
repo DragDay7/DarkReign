@@ -29,6 +29,19 @@ int NET_ROUND_push_order(std::uint8_t* packet, int remaining);
 void NET_ROUND_done();
 int NET_ROUND_active();
 void NET_ROUND_handle_disconnect();
+void NET_ROUND_player_departed(int slot, std::uint16_t id, int start);
+
+namespace net_round_testing {
+struct RecoveryIO {
+    std::uint32_t (*clock)();
+    void (*poll)();
+    void (*request)(std::uint16_t);
+    void (*kick)(std::uint16_t);
+    void (*leave)();
+};
+void SetRecoveryIO(const RecoveryIO* io) noexcept;
+void MarkTroubled(int slot) noexcept;
+}
 void NET_ROUND_note_initial_round(int slot, std::uint32_t round);
 
 // Address resolution only; these entries are outside the pinned detour list.

@@ -1,4 +1,5 @@
 #include "sim/orders.h"
+#include "sim/world_sync.h"
 #include "core/dk_data.h"
 #include <cstdio>
 #include "ai/ai.h"
@@ -928,19 +929,40 @@ void Orders_InterpretGiveCredit(ORDER* order) {
     }
 }
 
-void Orders_InterpretCheckSync(ORDER* order) {
-    const auto expected = get<std::uint32_t>(*order, 0);
-    const int team = order->flags;
-    SyncStr_UnMark(team);
-    if (SyncStr_CRC() == expected || order_state()) return;
+static void report_sync_mismatch(int slot, int team, world_sync::Summary local,
+                                 world_sync::Summary remote, std::uint32_t expected_crc, bool legacy) {
+    if (order_state()) return;
+    order_state() = 1;
     Orders_QueueDumpLists(orders_viewing_team());
     orders_log_file() = original_data::str_005FC4D4;
     orders_log_line() = 0x581;
     const auto crc = SyncStr_CRC();
-    const auto cycles = Timer_GetCycles();
-    ::dk::tlog(1, original_data::str_005FC4F8, cycles, crc, team, expected);
-    order_state() = 1;
-    ::dk::IGI_DoOutOfSyncWindow();
+    if (legacy)
+        ::dk::tlog(1, original_data::str_005FC4F8, Timer_GetCycles(), crc, team, expected_crc);
+    else
+        ::dk::tlog(1, "Multiplayer state mismatch: slot=%d team=%d round=%u local_cycle=%u remote_cycle=%u "
+                      "local=%016llx remote=%016llx legacy_crc=%08x",
+                   slot, team, local.round, local.cycle, remote.cycle,
+                   static_cast<unsigned long long>(local.hash), static_cast<unsigned long long>(remote.hash), crc);
+    if (world_sync::Active() && !world_sync::DumpMismatch(slot, team, local, remote, crc, legacy))
+        ::dk::tlog(1, "Could not write mp-sync.jsonl");
+    if (!world_sync::Diagnostic()) ::dk::IGI_DoOutOfSyncWindow();
+}
+
+void Orders_ReportWorldMismatch(int slot, int team, std::uint32_t round,
+                                std::uint32_t local_cycle, std::uint32_t remote_cycle,
+                                std::uint64_t local_hash, std::uint64_t remote_hash) {
+    report_sync_mismatch(slot, team, {round, local_cycle, local_hash}, {round, remote_cycle, remote_hash}, 0, false);
+}
+
+bool Orders_HasSyncMismatch() { return order_state() != 0; }
+
+void Orders_InterpretCheckSync(ORDER* order) {
+    const auto expected = get<std::uint32_t>(*order, 0);
+    const int team = order->flags;
+    SyncStr_UnMark(team);
+    if (SyncStr_CRC() != expected)
+        report_sync_mismatch(NET_SLOT_team2slot(team), team, world_sync::LastSealed(), {}, expected, true);
 }
 
 void Orders_InterpretUpgradeBuilding(ORDER* order) {
@@ -1117,6 +1139,7 @@ std::uint32_t Orders_ReadUnitCycle(void* stream) {
 int Orders_InterpretOrder() {
     auto* order = Orders_Get(&order_queue());
     if (!order) return 0;
+    ::dk::world_sync::RecordOrder(*order);
     Random_Sync(16);
     const auto log = &::dk::tlog;
     const int team = order->flags;

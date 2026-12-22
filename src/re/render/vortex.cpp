@@ -2,6 +2,7 @@
 #include "core/dk_data.h"
 #include "core/error.h"
 #include "sim/weapon.h"
+#include "sim/world_sync.h"
 
 #include "render/anim.h"
 #include "render/backbuf.h"
@@ -24,9 +25,6 @@
 #pragma float_control(precise, on, push)
 #include "core/dk_numeric.h"
 #pragma float_control(pop)
-
-// The native target uses /arch:IA32 /fp:fast /Oi for the x87 intrinsics below.
-#pragma intrinsic(cos, sin)
 
 namespace dk {
 
@@ -78,6 +76,24 @@ int minimize_position(int coordinate) {
 }
 
 } // namespace
+
+void world_sync::CollectVortices(std::vector<VortexView>& out) {
+    out.clear();
+    const auto* list = effects();
+    if (!list) return;
+    auto* node = list->head;
+    for (int i = 0; i < list->count; ++i) {
+        const auto* vortex = node ? static_cast<const VORTEX_EFFECT*>(node->data) : nullptr;
+        if (!vortex || !vortex->projectile) {
+            out.emplace_back();
+            return;
+        }
+        out.push_back({vortex->projectile, vortex->x, vortex->y, vortex->remaining,
+                       vortex->maximum_scale, vortex->scale});
+        node = node->next;
+    }
+    if (node || list->count < 0) out.emplace_back();
+}
 
 bool VORTEX_WriteArchive(SaveWriter& writer) {
     const auto* list = effects();

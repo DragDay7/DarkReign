@@ -35,6 +35,7 @@ inline auto& next_entry() noexcept { return next_entry_storage; }
 std::uint32_t marked_crc_storage{};
 inline auto& marked_crc() noexcept { return marked_crc_storage; }
 int team_marks_storage[8]{};
+bool departed_teams[8]{};
 inline auto& team_marks() noexcept { return team_marks_storage; }
 SYNCSTR_ENTRY entries_storage[12]{};
 inline auto& entries() noexcept { return entries_storage; }
@@ -61,6 +62,7 @@ void SyncStr_Init() {
     marked() = next_entry() = oldest_entry() = 0;
     std::ranges::fill(entries(), SYNCSTR_ENTRY{});
     std::ranges::fill(team_marks(), 0);
+    std::ranges::fill(departed_teams, false);
     char filename[256];
     Utils_MakeFN(filename, ::dk::tactics_save_state.working_directory, original_data::str_005F68EC, original_data::str_005F68E8,
                  original_data::str_005F68DC, original_data::str_005F68D4);
@@ -102,14 +104,20 @@ int SyncStr_Mark() {
 }
 
 void SyncStr_UnMark(int team) {
-    team_marks()[team] = 1;
+    if (team >= 0 && team < 8) team_marks()[team] = 1;
     marked() = 0;
     for (unsigned i = 0; i < 8; ++i) {
-        if (teams()[i].type == 1 && !team_marks()[i]) {
+        if (teams()[i].type == 1 && !departed_teams[i] && !team_marks()[i]) {
             marked() = 1;
             return;
         }
     }
+}
+
+void SyncStr_ForgetTeam(int team) {
+    if (team < 0 || team >= 8) return;
+    departed_teams[team] = true;
+    if (marked()) SyncStr_UnMark(team);
 }
 
 void SyncStr_Dump(void* stream) {
