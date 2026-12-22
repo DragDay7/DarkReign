@@ -689,6 +689,13 @@ void Units_ClearConstructQueue() {
     clear_queue();
 }
 
+bool Units_ReadConstructQueueEntry(int index, int& type, int& building) {
+    if (index < 0 || index >= queue_count()) return false;
+    type = queue()[index].type;
+    building = queue()[index].building;
+    return true;
+}
+
 void Units_DeleteBuildingFromConstructQueue(const BUILDING* building) {
     remove_queue_entries([&](const QueueEntry& entry) { return entry.building == building_id(building); });
 }

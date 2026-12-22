@@ -261,6 +261,7 @@ set_source_files_properties(src/re/sim/unitproc.cpp src/re/sim/unitmove.cpp src/
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Threads REQUIRED)
 if(UNIX)
     set(darkreign_runtime_include "${CMAKE_CURRENT_BINARY_DIR}/runtime-data")
     set(darkreign_runtime_generator "${CMAKE_CURRENT_SOURCE_DIR}/ports/portmaster/cmake/generate_runtime_data.py")
@@ -299,14 +300,27 @@ if(UNIX AND NOT DARKREIGN_PORTMASTER)
     endif()
 endif()
 
+set(mp_table_directory "${CMAKE_CURRENT_BINARY_DIR}/mp-data")
+set(mp_table_inventory "${mp_table_directory}/mp_tables.inc")
+set(mp_table_generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_mp_tables.py")
+add_custom_command(OUTPUT "${mp_table_inventory}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${mp_table_generator}" "${mp_table_inventory}"
+    DEPENDS "${mp_table_generator}" tools/research/extract_dk_data.py src/re/core/dk_data.h
+    COMMENT "Generating multiplayer table inventory"
+    VERBATIM)
+
 add_library(darkreign-engine OBJECT
     ${DARKREIGN_NATIVE_SOURCES} ${darkreign_platform_sources} ${darkreign_data_sources} src/re/core/dk_imports.cpp
+    src/re/sim/world_sync.cpp
     src/re/third_party/openlibm/sim_math.cpp
+    src/re/net/net_compat.cpp "${mp_table_inventory}"
+    src/re/net/loading_poll.cpp
     src/re/editor/me_font.cpp
     src/re/core/activlink_list.cpp src/re/net/net.cpp src/re/net/net_round.cpp src/re/net/net_server.cpp
     src/re/net/net_session.cpp src/re/net/net_slot.cpp src/re/net/net_trans.cpp src/re/net/net_update.cpp
     src/re/net/net_zlib.cpp)
 target_include_directories(darkreign-engine PUBLIC src/re)
+target_include_directories(darkreign-engine PRIVATE "${mp_table_directory}")
 if(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     target_compile_options(darkreign-engine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off;-fsigned-char>)
 endif()
@@ -317,6 +331,7 @@ set_source_files_properties(src/re/net/net_session.cpp src/re/net/net_trans.cpp
 target_compile_definitions(darkreign-engine PUBLIC
     SDL_MAIN_HANDLED UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(darkreign-engine PUBLIC
+    Threads::Threads
     darkreign-zlib104 SDL2::SDL2-static SDL2_mixer::SDL2_mixer-static darkreign-libsmacker OpenGL::GL
     darkreign-anet ws2_32 winmm user32 gdi32 shell32 dbghelp)
 

@@ -178,8 +178,11 @@ void update_local_credits() {
 
 bool check_remote_checksums() {
     ::dk::NET_CRC_request();
-    ::dk::NET_CRC_generate();
-    ::dk::NET_CRC_wait();
+    if (!::dk::NET_CRC_generate() || !::dk::NET_CRC_wait()) {
+        AppendChatNotice("Compatibility check failed or timed out.", 0x100);
+        ClearChatLaunchAttempt();
+        return false;
+    }
     if (!::dk::NET_CRC_diff())
         return true;
     if (!::dk::NET_CRC_diff_default()) {

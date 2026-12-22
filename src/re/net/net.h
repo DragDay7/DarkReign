@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -18,7 +19,6 @@ int NET_done();
 void NET_poll();
 void NET_poll_thread();
 void NET_poll_dethread();
-unsigned long WINAPI NET_poll_thread_func(void*);
 int NET_multiplay();
 void NET_register_message(NetMessageCallback callback);
 void NET_register_pause(NetPauseCallback callback);
@@ -51,10 +51,10 @@ void NET_send_trans_player_resp(std::int32_t response);
 int NET_send_2id(std::uint16_t id, const void* packet, std::uint32_t size);
 int NET_send_2allslots(const void* packet, std::uint32_t size);
 void NET_handler_message(std::uint16_t id, const void* payload);
-void NET_handler_round(std::uint16_t id, const void* payload);
 void NET_handler_session_info(std::uint16_t id, const void* payload);
 void NET_handler_launch(std::uint16_t id, const void* payload);
 void NET_handler_crc(std::uint16_t id, const void* payload);
+bool NET_handler_round(std::uint16_t id, std::span<const std::uint8_t> packet);
 void NET_handler_trans_status(std::uint16_t id, const void* payload);
 void NET_handler_disc_req(std::uint16_t id);
 void NET_handler_disc_resp(std::uint16_t id, const void* payload);
@@ -70,6 +70,7 @@ void NET_register_transfer_complete(NetEventCallback callback);
 void NET_register_session_lost(NetEventCallback callback);
 void NET_register_kick(NetEventCallback callback);
 void NET_request_initial_round();
+void NET_request_initial_round_from(std::uint16_t id);
 int NET_CD_slot_ok(int slot);
 int NET_CD_slot_value_04(int slot);
 int NET_CD_slot_value_08(int slot);

@@ -1,5 +1,6 @@
 #include "net/net_trans.h"
 #include "net/net.h"
+#include "net/loading_poll.h"
 #include "net/net_session.h"
 
 #include "core/debug.h"
@@ -251,6 +252,8 @@ int NET_TRANS_send(std::uint16_t player, const char* directory, const char* file
         return 0;
     }
 
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return 0;
     log(406, 0x1000, original_data::str_0061191C, get_id(), size);
     const auto check_result = &::dk::NET_check_result;
     const auto id = get_id();

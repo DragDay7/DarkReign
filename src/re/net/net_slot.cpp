@@ -1,5 +1,6 @@
 #include "net/net_slot.h"
 #include "net/net.h"
+#include "net/loading_poll.h"
 #include "net/net_session.h"
 
 #include "core/debug.h"
@@ -248,6 +249,8 @@ const char* NET_SLOT_get_name(int slot) {
 }
 
 int NET_SLOT_get_ping(int slot) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return 0;
     if (NET_SLOT_get_ID(slot) == invalid_id) return 0;
     const auto check_result = &::dk::NET_check_result;
     anet::PlayerCaps caps;

@@ -7,6 +7,7 @@
 #endif
 
 #include "net/net_session.h"
+#include "net/loading_poll.h"
 #include "core/dk_data.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -126,6 +127,8 @@ void assert_host(int line) {
 }
 
 int get_descriptor(NET_SESSION_DESC& descriptor) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return anet::unavailable;
     int size = session_desc_size;
     return anet::dpGetSessionDesc(net_anet_context(), &descriptor, &size);
 }
@@ -138,6 +141,8 @@ bool read_descriptor(NET_SESSION_DESC& descriptor, int line) {
 }
 
 bool write_descriptor(NET_SESSION_DESC& descriptor, int line) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return false;
     const int result = anet::dpSetSessionDesc(net_anet_context(), &descriptor, session_desc_size);
     if (result != 0)
         log(line, 1, original_data::str_00610CC4, result);
@@ -340,12 +345,39 @@ int close_session() {
 
 int enum_players(NET_SESSION_DESC* descriptor, anet::PlayerCallback callback, void* context,
     unsigned timeout) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return anet::unavailable;
+    const loading_poll::SynchronousOperation operation;
     return anet::dpEnumPlayers(net_anet_context(), descriptor, callback, context, timeout);
+}
+
+std::uintptr_t discovery_next = 0, discovery_ticket = 0;
+
+int CALLBACK discovery_callback(const NET_SESSION_DESC* descriptor, long*, long, void* context) {
+    const auto ticket = reinterpret_cast<std::uintptr_t>(context);
+    if (!ticket || ticket != discovery_ticket) return 1;
+    const auto deliver = +[](const loading_poll::Event& event) {
+        if (event.token != discovery_ticket) return;
+        if (!event.length) {
+            discovery_ticket = 0;
+            NET_SESSION_cb_session_list(nullptr, nullptr, 0, &discovery_result());
+        } else {
+            NET_SESSION_DESC copy{};
+            std::memcpy(&copy, event.packet.data(), sizeof(copy));
+            NET_SESSION_cb_session_list(&copy, nullptr, 0, nullptr);
+        }
+    };
+    const auto bytes = descriptor ? std::as_bytes(std::span(descriptor, 1)) : std::span<const std::byte>{};
+    if (loading_poll::Defer(deliver, ticket, 0, bytes)) return 1;
+    if (!descriptor) discovery_ticket = 0;
+    return NET_SESSION_cb_session_list(descriptor, nullptr, 0, &discovery_result());
 }
 
 void reset_discovery(std::uint32_t& tick, unsigned timeout, int error_line) {
     if (time_now() - tick < timeout)
         return;
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return;
     tick = time_now();
     discovery_result() = 0;
     discovery_started() = time_now();
@@ -355,11 +387,14 @@ void reset_discovery(std::uint32_t& tick, unsigned timeout, int error_line) {
     NET_SESSION_DESC query{};
     query.type = session_type;
     discovery_result() = 0;
+    discovery_ticket = ++discovery_next;
     const int result = anet::dpEnumSessions(
-        net_anet_context(), &query, nullptr, timeout, NET_SESSION_cb_session_list,
-        &discovery_result());
-    if (result != 0)
+        net_anet_context(), &query, nullptr, timeout, discovery_callback,
+        reinterpret_cast<void*>(discovery_ticket));
+    if (result != 0) {
+        discovery_ticket = 0;
         log(error_line, 1, original_data::str_00610E44, result);
+    }
 }
 
 bool consume(int& flag) {
@@ -377,6 +412,7 @@ void clear_slot_launch_flags() {
 } // namespace
 
 void NET_SESSION_init() {
+    discovery_ticket = 0;
     log(0x93, 0x8000, original_data::str_00610B58);
     ::dk::LIST_create(&net_session_players());
     ::dk::LIST_create(&net_discovered_sessions());
@@ -387,6 +423,9 @@ void NET_SESSION_init() {
 }
 
 void NET_SESSION_done() {
+    loading_poll::EndScope(false);
+    loading_poll::AdvanceGeneration();
+    discovery_ticket = 0;
     log(0xA8, 0x8000, original_data::str_00610BA0);
     ::dk::LIST_destroy(&net_session_players());
     ::dk::LIST_destroy(&discovered_players());
@@ -453,18 +492,23 @@ int NET_SESSION_join_serverlobby() {
 }
 
 int NET_SESSION_leave() {
+    loading_poll::EndScope(false);
+    loading_poll::AdvanceGeneration();
+    discovery_ticket = 0;
     log(0x168, 0x8000, original_data::str_00610CB0);
     if (!session_connected()) {
         log(0x183, 2, original_data::str_00610C78);
         return 1;
     }
+    auto* const context = net_anet_context();
     session_connected() = 0;
     NET_clear_queue();
     if (close_session() == anet::unavailable) return 1;
     const auto started = time_now();
     while (time_now() - started < 2000U) {
         ::dk::NET_poll();
-        if (anet::dpReadyToFreeze(net_anet_context()) == 0) {
+        if (net_anet_context() != context || !NET_multiplay()) return 1;
+        if (anet::dpReadyToFreeze(context) == 0) {
             log(0x17B, 0x8000, original_data::str_00610C98);
             break;
         }
@@ -491,12 +535,16 @@ void NET_SESSION_client_launch() {
 }
 
 void NET_SESSION_kick(std::uint16_t id) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return;
     const int result = anet::dpDestroyPlayer(net_anet_context(), id);
     if (result != 0)
         log(0x1C1, 1, original_data::str_00610D0C, result);
 }
 
 void NET_SESSION_resolve_name(const char* name, void* address) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return;
     native_assert(name != nullptr, 0x1DD, original_data::str_00610D68);
     native_assert(address != nullptr, 0x1DE, original_data::str_00610D60);
     char host_and_port[0x104];
@@ -683,37 +731,39 @@ void NET_SESSION_player_add(const NET_SESSION_PLAYER_PACKET* packet) {
 }
 
 void NET_SESSION_player_del(const NET_SESSION_PLAYER_PACKET* packet) {
-    const bool kicked = NET_SESSION_console_get_ID() == packet->id;
+    const auto id = packet->id;
+    const bool kicked = NET_SESSION_console_get_ID() == id;
     const bool game = NET_SESSION_current_isgame() != 0;
-    const bool lost_lobby_host = game && packet->id == host_id() &&
-        !::dk::NET_ROUND_active() && !NET_SESSION_console_ishost();
+    const bool active = ::dk::NET_ROUND_active() != 0;
+    const bool host = NET_SESSION_console_ishost() != 0;
+    const bool lost_lobby_host = game && id == host_id() && !active && !host;
+    const int slot = game ? ::dk::NET_SLOT_id2slot(id) : -1;
+    const bool human = slot >= 0 && ::dk::NET_SLOT_valid(slot);
+    const int start = human ? ::dk::NET_SLOT_get_start(slot) : -1;
+    bool removed = false;
     AL_LIST_ITERATOR iterator;
     for (auto* player = head<NET_PLAYER>(iterator, net_session_players()); player;
          player = next<NET_PLAYER>(iterator)) {
-        if (player->id == packet->id) {
+        if (player->id == id) {
             const auto& address = player->address;
             log(0x41D, 0x8000, original_data::str_00610FE4, player->id, player->name,
                 address[0], address[1], address[2], address[3], address[4], address[5]);
             ::dk::LIST_delete(&iterator);
+            removed = true;
             break;
         }
     }
-    if (game) {
-        const int slot = ::dk::NET_SLOT_id2slot(packet->id);
-        if (slot == -1) {
-            log(0x42B, 1, original_data::str_00610FB4, packet->id);
-        } else {
-            if (::dk::NET_ROUND_active() && NET_SESSION_console_ishost()) {
-                ::dk::NET_ROUND_handle_disconnect();
-                const IGI_NETWORK_EVENT event{2, {}};
-                ::dk::IGI_TriggerNetworkEvent(&event);
-            }
-            ::dk::NET_SLOT_set_empty(slot);
-            log(0x43B, 0x8000, original_data::str_00610F9C, slot);
-        }
+    if (!removed && !human) return;
+    if (human) {
+        ::dk::NET_SLOT_set_empty(slot);
+        log(0x43B, 0x8000, original_data::str_00610F9C, slot);
+    } else if (game) {
+        log(0x42B, 1, original_data::str_00610FB4, id);
     }
     settings_changed() = 1;
-    if (lost_lobby_host) {
+    if (human && active && !kicked) {
+        ::dk::NET_ROUND_player_departed(slot, id, start);
+    } else if (lost_lobby_host) {
         ::dk::NET_disconnect_session();
     } else if (kicked) {
         log(0x40A, 0x8000, original_data::str_00611028);
@@ -769,6 +819,8 @@ std::uint16_t NET_SESSION_player_ID(const NET_PLAYER* player) {
 }
 
 int NET_SESSION_player_ping(const NET_PLAYER* player) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return 0;
     native_assert(player != nullptr, 0x4B7, original_data::str_0061106C);
     anet::PlayerCaps caps;
     const int result = anet::dpGetPlayerCaps(net_anet_context(), player->id, &caps, 1);
@@ -1198,6 +1250,9 @@ void NET_SESSION_unlock_players() {
 }
 
 int NET_SESSION_connect(NET_SESSION_DESC* descriptor) {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return 0;
+    const loading_poll::SynchronousOperation operation;
     log(0x998, 0x8000, original_data::str_006112D0);
     session_connected() = 0;
     NET_clear_queue();
@@ -1253,6 +1308,9 @@ int NET_SESSION_connect(NET_SESSION_DESC* descriptor) {
 }
 
 int NET_SESSION_player_create() {
+    const loading_poll::MainAccess access;
+    if (!access.Valid()) return 0;
+    const loading_poll::SynchronousOperation operation;
     int state = 0;
     log(0x9DF, 0x8000, original_data::str_00611338);
     auto* const context = net_anet_context();
@@ -1270,6 +1328,7 @@ int NET_SESSION_player_create() {
 }
 
 void CALLBACK NET_SESSION_cb_player_create(std::uint16_t id, const char*, long, void* context) {
+    if (loading_poll::FailOwnerCallback()) return;
     const bool ok = id != no_player;
     log(0xA05, 0x8000, original_data::str_0061135C, ok ? original_data::str_00611378 : original_data::str_00611370);
     if (ok) {
@@ -1280,6 +1339,7 @@ void CALLBACK NET_SESSION_cb_player_create(std::uint16_t id, const char*, long, 
 }
 
 void CALLBACK NET_SESSION_cb_player_list(std::uint16_t id, const char* name, long, void* context) {
+    if (loading_poll::FailOwnerCallback()) return;
     const bool ok = id != no_player;
     log(0xA1A, 0x8000, original_data::str_0061137C, ok ? original_data::str_00611378 : original_data::str_00611370);
     if (ok) {
@@ -1295,6 +1355,7 @@ void CALLBACK NET_SESSION_cb_player_list(std::uint16_t id, const char* name, lon
 }
 
 int CALLBACK NET_SESSION_cb_session_join(const NET_SESSION_DESC* descriptor, long*, long, void* context) {
+    if (loading_poll::FailOwnerCallback()) return 1;
     log(0xA4D, 0x8000, original_data::str_00611390,
         descriptor ? original_data::str_00611378 : original_data::str_00611370);
     if (descriptor)
@@ -1305,7 +1366,7 @@ int CALLBACK NET_SESSION_cb_session_join(const NET_SESSION_DESC* descriptor, lon
 
 int CALLBACK NET_SESSION_cb_session_list(const NET_SESSION_DESC* descriptor, long*, long, void* context) {
     if (!descriptor) {
-        *static_cast<int*>(context) = 1;
+        if (context) *static_cast<int*>(context) = 1;
         return 1;
     }
     auto* pending = allocate_record<NET_SESSION_DESC>();
@@ -1329,6 +1390,7 @@ int CALLBACK NET_SESSION_cb_session_list(const NET_SESSION_DESC* descriptor, lon
 }
 
 void CALLBACK NET_SESSION_cb_thaw(std::uint16_t id, const char* name, long flags, void*) {
+    if (loading_poll::FailOwnerCallback()) return;
     if (id == no_player)
         return;
     auto* player = allocate_record<NET_PLAYER>();

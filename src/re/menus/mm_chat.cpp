@@ -26,6 +26,7 @@
 #include "menus/mm_instant_scrollbox.h"
 #include "menus/mm_mouse.h"
 #include "net/net.h"
+#include "net/loading_poll.h"
 #include "net/net_session.h"
 #include "net/net_slot.h"
 #include "net/net_trans.h"
@@ -256,8 +257,6 @@ bool enumerate_transfer_files(const char* directory, Visitor visit) {
 } // namespace
 
 void ChatStart() {
-    if (::dk::g_resume_network_session)
-        NET_poll_dethread();
     auto* desktop = ::dk::mm_instant::active_menu.desktop;
     desktop->poll = ChatLifecyclePoll;
     if (g_instant_action)
@@ -269,6 +268,17 @@ void ChatStart() {
     ::dk::g_chat_ended = 0;
     ::dk::mm_instant::chat_lobby.initial_refresh = 1;
     NET_TRANS_reset();
+    if (::dk::g_resume_network_session) {
+        NET_poll_dethread();
+        if (loading_poll::Failed()) {
+            ::dk::g_chat_ended = 1;
+            ShowChatPlayMessage("Network loading service failed.", "Dark Reign");
+            ChatStop();
+            ChatPrevious();
+            return;
+        }
+        if (::dk::g_chat_ended) return;
+    }
     ChatStartupStrings strings{};
     PopulateNetworkChatStartup(strings);
     DesktopRefreshInterface(desktop, nullptr, nullptr);

@@ -245,7 +245,9 @@ void AI_WarmBoot(int index) {
     require(state.type == 1, 0x144, original_data::str_005EBAB8, original_data::str_005EBA98);
     auto* team = strategy_map()->teams[index];
     require(team != nullptr, 0x146, original_data::str_005EBAE4, original_data::str_005EBAD8);
-    ::dk::Units_ClearConstructQueue();
+    // Build_CheckUnitQueues consumes this process-local queue only for
+    // g_viewing_team, assigned from the console start on match setup.
+    if (index == ::dk::g_viewing_team) ::dk::Units_ClearConstructQueue();
     ITERATOR iterator{};
     Iterate_BuildInit(&iterator, index, 0);
     while (auto* building = Iterate_BuildNext(&iterator)) {

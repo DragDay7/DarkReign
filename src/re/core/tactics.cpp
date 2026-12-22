@@ -23,6 +23,7 @@
 #include "ui/igievnt.h"
 #include "menus/mm_instant_entry.h"
 #include "net/net.h"
+#include "net/loading_poll.h"
 #include "net/net_round.h"
 #include "net/net_session.h"
 #include "net/net_slot.h"
@@ -66,6 +67,7 @@
 #include "platform/mouse.h"
 #include "sim/mp_teams.h"
 #include "sim/orders.h"
+#include "sim/world_sync.h"
 #include "render/ovl.h"
 #include "io/packman.h"
 #include "render/palstuff.h"
@@ -379,6 +381,7 @@ void dispatch_orders() {
         if (!Orders_OrdersQueued()) return;
     }
     while (Orders_InterpretOrder()) {}
+    ::dk::world_sync::Observe(::dk::world_sync::Stage::dispatch);
 }
 
 unsigned peer_interval() {
@@ -656,6 +659,12 @@ void Tactics_ParseCommandLine() {
                     return;
                 }
                 ::dk::NET_poll_thread();
+                if (::dk::loading_poll::Failed()) {
+                    ::dk::NET_done();
+                    MessageBoxA(nullptr, "Network loading service failed.", "Dark Reign", MB_ICONERROR);
+                    current_video_state() = 6;
+                    return;
+                }
             }
         }
         struct NetworkMode { const char* token; std::size_t width; int mode; };
@@ -778,6 +787,7 @@ void Tactics_InitBaseSystem() {
 }
 
 void Tactics_CloseBaseSystem() {
+    if (::dk::loading_poll::InScope()) ::dk::NET_done();
     trace(0x10, 0x3E5, original_data::str_005C5E8C, original_data::str_005C5EB0);
     if (!base_initialized()) report_invalid_state(0x3E9, original_data::str_005C5ECC, original_data::str_005C5EF0);
 
@@ -931,12 +941,20 @@ void Tactics_CloseCommonGameSystems() {
 }
 
 void Tactics_InitGameSpecifics() {
+    ::dk::world_sync::End();
     trace(0x10, 0x52A, original_data::str_005C6028, original_data::str_005C604C);
     if (game_initialized() == 1) trace(0x10, 0x52E, original_data::str_005C606C, original_data::str_005C6090);
     const auto multiplayer = &::dk::NET_multiplay;
     if (multiplayer()) {
         saved_network_speed() = speed();
         ::dk::NET_ROUND_init();
+        if (::dk::loading_poll::Failed()) {
+            MessageBoxA(game_window(), "Network loading service failed.", "Dark Reign", MB_ICONERROR);
+            ::dk::NET_done();
+            ::dk::shellNextMainMenu();
+            current_video_state() = 0;
+            return;
+        }
     }
     game_initialized() = 1;
     Units_InitEmpPulses();
@@ -997,7 +1015,18 @@ void Tactics_InitGameSpecifics() {
     warning_type() = nullptr;
     warn_type_found() = 0;
     frame_skipping() = 2;
-    if (multiplayer()) ::dk::NET_ROUND_ingame();
+    if (multiplayer()) {
+        ::dk::NET_ROUND_ingame();
+        if (::dk::loading_poll::Failed()) {
+            MessageBoxA(game_window(), "Network loading service failed.", "Dark Reign", MB_ICONERROR);
+            ::dk::shellNextMainMenu();
+            current_video_state() = 0;
+            return;
+        }
+        if (multiplayer()) {
+            ::dk::world_sync::Begin(net_round_number() + 1U);
+        }
+    }
     if (game_mode_flags()[2]) {
         Display_AddMessage(MLString_KeyLookupPtrDef(original_data::str_005C61BC, 1, original_data::str_005C61A8));
     } else if (game_mode_flags()[1]) {
@@ -1008,6 +1037,7 @@ void Tactics_InitGameSpecifics() {
 }
 
 void Tactics_CloseGameSpecifics() {
+    ::dk::world_sync::End();
     trace(0x10, 0x5CD, original_data::str_005C6228, original_data::str_005C624C);
     if (!game_initialized()) report_invalid_state(0x5D1, original_data::str_005C626C, original_data::str_005C6290);
     if (instant_action()) ::dk::NET_SESSION_instant_action_done();
@@ -1090,7 +1120,7 @@ void Tactics_MainGameLoop() {
     if (current_video_state() == 0) {
         Sound_StopAllVoices();
         Graph_ScreenClear();
-        Tactics_CloseGameSpecifics();
+        if (game_initialized()) Tactics_CloseGameSpecifics();
         return;
     }
     Video_SetDynamicGameplayMode(true);
@@ -1309,6 +1339,28 @@ int Tactics_GetCmd(const char* command, const char* key, int* number, char* valu
     return 1;
 }
 
+namespace {
+
+enum class StartupSettings { ready, missing_config, missing_cwd };
+
+StartupSettings load_startup_settings(const char* command) {
+    char cfg[MAX_PATH]{};
+    char* const working_path = ::dk::tactics_save_state.working_directory;
+#ifdef _WIN32
+    GetCurrentDirectoryA(MAX_PATH, working_path);
+#else
+    if (!getcwd(working_path, MAX_PATH)) return StartupSettings::missing_cwd;
+#endif
+    Utils_MakeFN(cfg, working_path, original_data::str_005C63D4, original_data::str_005C63D0,
+                 original_data::str_005C63C4, original_data::str_005C63C0);
+    strmcpy(::dk::tactics_save_state.command_line, command, MAX_PATH);
+    if (!Textfile_ParseINI(cfg)) return StartupSettings::missing_config;
+    read_edition_preference(cfg);
+    return StartupSettings::ready;
+}
+
+} // namespace
+
 int WINAPI Tactics_WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int show) {
 #ifdef _WIN32
     if (!previous) {
@@ -1322,18 +1374,9 @@ int WINAPI Tactics_WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command
     (void)previous;
 #endif
 
-    char cfg[MAX_PATH]{};
     char* const working_path = ::dk::tactics_save_state.working_directory;
-#ifdef _WIN32
-    GetCurrentDirectoryA(MAX_PATH, working_path);
-#else
-    if (!getcwd(working_path, MAX_PATH)) return 1;
-#endif
-    Utils_MakeFN(cfg, working_path, original_data::str_005C63D4, original_data::str_005C63D0,
-                 original_data::str_005C63C4, original_data::str_005C63C0);
-    strmcpy(::dk::tactics_save_state.command_line, command, MAX_PATH);
-    if (!Textfile_ParseINI(cfg)) return 0;
-    read_edition_preference(cfg);
+    const auto settings = load_startup_settings(command);
+    if (settings != StartupSettings::ready) return settings == StartupSettings::missing_cwd ? 1 : 0;
 
     // Video_CreateWindow uses the icon name at 0x005C63D8U; the PE extractor pins it here.
     const HWND window = Video_CreateWindow(instance, window_class_name, nullptr, show);
@@ -1619,12 +1662,21 @@ void Tactics_GamePlay() {
     Tactics_ProcessWinMessages();
     ::dk::IGI_RetryPause();
     if (!::dk::NET_multiplay()) {
+        ::dk::world_sync::End();
         Tactics_Act();
         dispatch_orders();
         return;
     }
 
+    const auto generation = ::dk::loading_poll::Generation();
     ::dk::NET_poll();
+    if (!::dk::NET_multiplay()) {
+        ::dk::world_sync::End();
+        Tactics_Act();
+        dispatch_orders();
+        return;
+    }
+    if (::dk::loading_poll::Generation() != generation) return;
     if (round_active()) {
         if (round_poll()) {
             Orders_QueueCheckSync(viewed_team());
@@ -1632,6 +1684,7 @@ void Tactics_GamePlay() {
         }
         const auto process = &::dk::NET_ROUND_process;
         const unsigned result = process(&round_poll());
+        if (current_video_state() == 0) return;
         round_active() = (result >> 1) & 1U;
         if (!(result & 1U)) Display_GameMessage(original_data::str_005C693C);
         if (result & 4U) Display_GameMessage(original_data::str_005C6964);
@@ -1743,6 +1796,7 @@ void Tactics_Act() {
     Sound_CheckCD();
     report(6, original_data::str_005C69A8, elapsed + now() - start);
     timer_cycles() = timer_cycles() + 1;
+    ::dk::world_sync::Observe(::dk::world_sync::Stage::act);
 }
 
 std::uint8_t Tactics_IsTime(TACTICS_TIMER* timer, int level) {

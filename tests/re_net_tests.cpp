@@ -703,8 +703,7 @@ void network_checksums(const std::filesystem::path& scratch) {
     set_directory(tactics.expansion_definitions, expansion);
     set_directory(tactics.ai_directory, ai);
     set_directory(dk::scenario_paths.directory, scenario);
-    // Keep the stock, empty pack class: the pinned pack CRC loop does not
-    // advance a nonempty list.
+    // Keep the stock, empty pack class for the file checksums fixture.
     dk::tactics_pack_classes[4] = 0;
 
     const auto write = [](const fs::path& file, char section, char index) {
@@ -738,17 +737,17 @@ void network_checksums(const std::filesystem::path& scratch) {
                              "map.scn", "map.mm", "map.brf", "map.txt", "map.add"})
         write(scenario / name, 'S', index++);
 
-    // Pinned 0058DE80 overwrites fields 0-8 with expansion definitions and
-    // leaves 9-17 zero. Values use the pinned forward CRC (poly 04C11DB7):
-    // files start at zero; the build string uses an all-ones seed and complement.
+    // Raw forward file CRCs start at zero. Word 32 pins the stock
+    // compatibility CRC over DRMP, revision 1 and decoded tables a0a41be9.
     constexpr Checksums expected{
+        0x7A422302U, 0x1A35916CU, 0xC6580BDBU, 0xDADAF5B0U, 0x06B76F07U,
+        0x66C0DD69U, 0xBAAD47DEU, 0x5FC521BFU, 0x83A8BB08U,
         0x81A10816U, 0xE1D6BA78U, 0x3DBB20CFU, 0x2139DEA4U, 0xFD544413U,
         0x9D23F67DU, 0x414E6CCAU, 0xA4260AABU, 0x784B901CU,
-        0, 0, 0, 0, 0, 0, 0, 0, 0,
         0xA1558B95U, 0xC12239FBU, 0x1D4FA34CU,
         0xB09D4A83U, 0xD0EAF8EDU, 0x0C87625AU, 0x10059C31U, 0xCC680686U,
         0xAC1FB4E8U, 0x70722E5FU, 0x951A483EU, 0x4977D289U, 0x290060E7U,
-        0, 0xC783996CU,
+        0, 0x7BF05D33U,
     };
     check(NET_SLOT_init() == 1);
     net_console_is_host() = 1;
