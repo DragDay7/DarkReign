@@ -19,6 +19,7 @@
 #include "ui/shell.h"
 #include "core/tactics.h"
 #include "render/video.h"
+#include "render/video_display.h"
 
 #include <SDL.h>
 #include <algorithm>
@@ -32,6 +33,12 @@
 namespace {
 
 using namespace dk;
+
+using sdl_video::ScalingFilter;
+static_assert(!sdl_video::ScalingFilterAvailable(ScalingFilter::Xbrz2x));
+static_assert(sdl_video::CycleScalingFilter(ScalingFilter::Sai2x, true) == ScalingFilter::Hq4x);
+static_assert(sdl_video::CycleScalingFilter(ScalingFilter::Hq4x, false) == ScalingFilter::Sai2x);
+static_assert(sdl_video::CycleScalingFilter(ScalingFilter::Hq4x, true) == ScalingFilter::Off);
 
 constexpr std::array options{HandheldOption::swap_shoulders, HandheldOption::swap_face_buttons,
                              HandheldOption::fixed_resolution};

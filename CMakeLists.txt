@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DarkReign VERSION 0.2.1 LANGUAGES C CXX)
+project(DarkReign VERSION 0.2.2 LANGUAGES C CXX)
 
 option(DARKREIGN_PORTMASTER "Build Linux/PortMaster native target" OFF)
 
@@ -236,7 +236,7 @@ set(DARKREIGN_NATIVE_SOURCES
     world/pathsrch_queue.cpp world/pathsrch_trace.cpp world/pathsrch_unit.cpp world/map.cpp world/mapgrid.cpp world/terrain.cpp
     world/tile.cpp world/seemap.cpp world/stratmap.cpp world/fog.cpp world/grassfire.cpp world/cre.cpp world/blobs.cpp render/effects.cpp
     audio/syncstr.cpp world/region.cpp render/pixmap.cpp render/pcx.cpp render/backbuf.cpp render/display.cpp render/bmp.cpp render/palstuff.cpp
-    render/video.cpp platform/video_blit.cpp platform/video_gl.cpp render/graph.cpp render/graph_blit.cpp render/blend.cpp render/sprite.cpp render/anim.cpp render/cursor.cpp
+    render/video.cpp platform/video_blit.cpp platform/video_gl.cpp platform/video_gl_filters.cpp render/graph.cpp render/graph_blit.cpp render/blend.cpp render/sprite.cpp render/anim.cpp render/cursor.cpp
     render/font.cpp render/sortdisp.cpp render/ovl.cpp audio/sound.cpp platform/audio_backend.cpp audio/gamemsg.cpp audio/codemsg.cpp platform/mouse.cpp platform/input.cpp
     platform/dierrno.cpp platform/dderrno.cpp platform/key.cpp platform/sdl_input.cpp sim/event.cpp sim/schedule.cpp sim/team.cpp sim/mp_teams.cpp sim/squad.cpp
     sim/damage.cpp sim/weapon.cpp sim/target.cpp render/expl.cpp render/hlthexpl.cpp render/swave.cpp render/vortex.cpp render/blip.cpp
@@ -246,7 +246,7 @@ set(DARKREIGN_NATIVE_SOURCES
     io/tfweapon.cpp io/tfovl.cpp io/tfscen.cpp io/tfendcnd.cpp ai/ai.cpp ai/aip.cpp ai/ai_match.cpp ai/ai_parts.cpp
     ai/ai_debug.cpp ai/ai_team.cpp ai/aibuild.cpp save/save.cpp save/save_archive.cpp save/saveblk.cpp save/saveptr.cpp save/saveget.cpp
     ui/igiinit.cpp ui/igizone.cpp ui/igidisp.cpp ui/igievnt.cpp ui/briefing.cpp ui/edit.cpp ui/shell_chunks.cpp
-    ui/shell_cdrom.cpp ui/shell_redsmk.cpp platform/movie_backend.cpp ui/shell_redwin.cpp ui/shell.cpp core/tactics.cpp core/debug.cpp core/error.cpp
+    ui/shell_cdrom.cpp ui/shell_redsmk.cpp platform/movie_backend.cpp ui/shell_redwin.cpp ui/shell.cpp ui/shell_settings.cpp core/tactics.cpp core/debug.cpp core/error.cpp
     core/tlog.cpp core/deb_cons.cpp core/getargs.cpp)
 list(TRANSFORM DARKREIGN_NATIVE_SOURCES PREPEND "src/re/")
 if(WIN32)
@@ -261,6 +261,14 @@ set_source_files_properties(src/re/sim/unitproc.cpp src/re/sim/unitmove.cpp src/
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(settings_art_generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_settings_art.py")
+set(settings_art_asset "${CMAKE_CURRENT_SOURCE_DIR}/src/re/ui/shell_settings_art.bin")
+set(settings_art_include "${CMAKE_CURRENT_BINARY_DIR}/settings-art/shell_settings_art.inc")
+add_custom_command(OUTPUT "${settings_art_include}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/settings-art"
+    COMMAND "${Python3_EXECUTABLE}" -B "${settings_art_generator}" --embed "${settings_art_asset}" "${settings_art_include}"
+    DEPENDS "${settings_art_generator}" "${settings_art_asset}"
+    VERBATIM)
 find_package(Threads REQUIRED)
 if(UNIX)
     set(darkreign_runtime_include "${CMAKE_CURRENT_BINARY_DIR}/runtime-data")
@@ -313,7 +321,7 @@ add_library(darkreign-engine OBJECT
     ${DARKREIGN_NATIVE_SOURCES} ${darkreign_platform_sources} ${darkreign_data_sources} src/re/core/dk_imports.cpp
     src/re/sim/world_sync.cpp
     src/re/third_party/openlibm/sim_math.cpp
-    src/re/net/net_compat.cpp "${mp_table_inventory}"
+    src/re/net/net_compat.cpp "${mp_table_inventory}" "${settings_art_include}"
     src/re/net/loading_poll.cpp
     src/re/editor/me_font.cpp
     src/re/core/activlink_list.cpp src/re/net/net.cpp src/re/net/net_round.cpp src/re/net/net_server.cpp
@@ -321,6 +329,8 @@ add_library(darkreign-engine OBJECT
     src/re/net/net_zlib.cpp)
 target_include_directories(darkreign-engine PUBLIC src/re)
 target_include_directories(darkreign-engine PRIVATE "${mp_table_directory}")
+set_source_files_properties(src/re/ui/shell_settings.cpp
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/settings-art")
 if(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     target_compile_options(darkreign-engine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off;-fsigned-char>)
 endif()

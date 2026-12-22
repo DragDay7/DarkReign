@@ -37,6 +37,8 @@
 #include "core/utils.h"
 #include "render/video.h"
 
+#include <SDL.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -757,6 +759,8 @@ void Shell_Single_Draw_CD(int reason) {
         palette_remaps, nullptr, nullptr);
 }
 
+constexpr int settings_screen = 100;
+
 #ifdef DARKREIGN_PORTMASTER
 bool Shell_IsMainMenuTargetAllowed(int screen_id) noexcept {
     switch (screen_id) {
@@ -768,6 +772,7 @@ bool Shell_IsMainMenuTargetAllowed(int screen_id) noexcept {
 
 std::intptr_t shellProcMain(REDWIN_WINDOW* window, unsigned message, RedwinWord a, RedwinWord b, RedwinWord c, RedwinWord d) {
     auto& cd_reason = cd_error_reason;
+    constexpr RedwinWord open_github = 241, open_settings = 242;
     constexpr RedwinWord select_original = 243, select_expansion = 244;
     static REDWIN_WINDOW* original_edition{};
     static REDWIN_WINDOW* expansion_edition{};
@@ -831,10 +836,8 @@ std::intptr_t shellProcMain(REDWIN_WINDOW* window, unsigned message, RedwinWord 
         redwinInit(0x54455854U, window, 0xA1, shell_layout[18] + 80 - window->width / 2,
                    shell_layout[19] + 36, window->width, 22,
                    word("reconstructed by DragDay7"), 0, 0, 0);
-        const auto* second = lookup_shell_string(original_data::str_0060D700);
-        shellButtonBlue(window, shell_layout[22], shell_layout[23], 160, 30, 242, second);
-        const auto* first = lookup_shell_string(original_data::str_0060D708);
-        shellButtonBlue(window, shell_layout[20], shell_layout[21], 160, 30, 241, first);
+        shellButtonBlue(window, shell_layout[22], shell_layout[23], 160, 30, open_settings, "Settings");
+        shellButtonBlue(window, shell_layout[20], shell_layout[21], 160, 30, open_github, "Github");
         return 0;
     }
     case 0x10: {
@@ -876,11 +879,15 @@ std::intptr_t shellProcMain(REDWIN_WINDOW* window, unsigned message, RedwinWord 
             window->data = 14;
             shell_credits_mode = a == 240;
             return 0;
-        case 241: case 242: {
-            const auto level = static_cast<unsigned>(Video_Get_Brightness_Level());
-            Video_Set_Brightness_Level(static_cast<int>(a == 241 ? level + 1U : level - 1U));
+        case open_settings:
+#ifndef DARKREIGN_PORTMASTER_MOVIES
+            window->data = settings_screen;
+#endif
             return 0;
-        }
+        case open_github:
+            if (SDL_OpenURL("https://github.com/DragDay7/DarkReign") != 0)
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not open Github: %s", SDL_GetError());
+            return 0;
         }
         break;
     }
@@ -2492,7 +2499,7 @@ std::intptr_t Shell_Proc_Credits(REDWIN_WINDOW* window, unsigned message, Redwin
         };
         arrow(6, 94, 104, credits_controls[1]);
         arrow(7, 92, 105, credits_controls[2]);
-        Sound_Effect(sound, -1);
+        Sound_MusicEffect(sound);
         clip = {100, 110, 470, 230};
         y = 110;
         delay = 75;
@@ -2730,10 +2737,19 @@ void shellRun() {
         case 3:
             standalone_startup_stage("Main Menu dispatch");
             Tactics_SelectCampaignRules(Tactics_ExpansionEditionSelected());
-            Sound_Effect(main_music, -1);
+            // Settings leaves the looping main menu theme playing.
+            if (previous != settings_screen) Sound_MusicEffect(main_music);
             window = dialog(original_data::str_0060EF00, shellProcMain);
             redwinPaletteRestoreTemp();
             break;
+#ifndef DARKREIGN_PORTMASTER_MOVIES
+        case settings_screen:
+            standalone_startup_stage("Game Settings dispatch");
+            window = dialog(original_data::str_0060EF00, shellProcSettings);
+            if (!window) shell_progress.screen_next = 3;
+            redwinPaletteRestoreTemp();
+            break;
+#endif
         case 5:
             Sound_StopEffect(main_music);
             redwinPaletteRestoreTemp();
@@ -2785,7 +2801,7 @@ void shellRun() {
             } else {
                 window = dialog(original_data::str_0060EEF8, shellProcDelay, 33, 1);
             }
-            Sound_Effect(campaign_music, -1);
+            Sound_MusicEffect(campaign_music);
             break;
         }
         case 8:
@@ -2842,7 +2858,7 @@ void shellRun() {
             }
             shell_progress.previous_mission = shell_progress.previous_campaign = 0;
             window = dialog(expansion ? original_data::str_0060F00C : original_data::str_0060EF40, shellProcDelay, expansion ? 17 : 25, expansion ? 0 : 1);
-            Sound_Effect(campaign_music, -1);
+            Sound_MusicEffect(campaign_music);
             break;
         }
         case 19: case 20: {
@@ -2862,7 +2878,7 @@ void shellRun() {
             credits_mode = shell_progress.screen_current != 37;
             break;
         case 23:
-            Sound_Effect(main_music, -1);
+            Sound_MusicEffect(main_music);
             window = dialog(original_data::str_0060EF2C, shellProcStats);
             break;
         case 25: case 26: case 27: case 28: case 29: case 30: {

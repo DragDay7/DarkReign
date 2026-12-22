@@ -1452,7 +1452,7 @@ void IGI_SetupZonesMenuMfd() {
         item.value = 0;
         IGI_SliderSetUserValue(zone, value, notify);
     };
-    volume_slider(0x50, &::dk::IGI_ZHandlerMESOUN, &::dk::IGI_ChangeDigitalVolume, 0x69, 0x77, 0x7F, static_cast<std::uint16_t>(::dk::tactics_settings.digital_volume), 1);
+    volume_slider(0x50, &::dk::IGI_ZHandlerMESOUN, &::dk::IGI_ChangeDigitalVolume, 0x69, 0x77, 0x7F, static_cast<std::uint16_t>(::dk::tactics_settings.digital_volume), 0);
     IGI_SetZoneEnabled(0x50, Sound_DigitalOn());
     volume_slider(0x51, &::dk::IGI_ZHandlerMEMUSI, &::dk::IGI_ChangeMusicVolume, 0x81, 0x8F, 0x7F,
                   static_cast<std::uint16_t>(Sound_GetCdVolume()), 0);

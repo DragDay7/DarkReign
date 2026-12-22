@@ -516,6 +516,9 @@ inline TacticsRunOptions tactics_run_options{};
 inline auto& primary_production_queue = tactics_run_options.primary_production_queue;
 inline auto& g_editing_flags = tactics_run_options.editing_flags;
 inline auto& game_rule_flags = tactics_run_options.game_rule_flags;
+inline constexpr int default_digital_volume = 70;
+inline constexpr int default_music_volume = 64;
+
 struct TacticsGameplaySettings {
     std::uint8_t reserved_switch;
     std::byte padding[3];
@@ -524,12 +527,14 @@ struct TacticsGameplaySettings {
     int health_thresholds[2];
     std::uint8_t allow_move, allow_fire;
     std::byte delay_padding[2];
-    std::uint32_t tooltip_delay, digital_volume;
+    std::uint32_t tooltip_delay, digital_volume = default_digital_volume;
     std::uint16_t scroll_speed;
     std::uint8_t scroll_inverted, advanced_panel;
     int sound_effect_radius;
 };
 inline TacticsGameplaySettings tactics_settings{};
+inline bool mouse_edge_scroll = true;
+inline int music_volume = default_music_volume;
 inline auto& g_game_tech_level = tactics_settings.tech_level;
 inline auto& g_game_tech_override = tactics_settings.tech_override;
 inline auto& g_instant_action = tactics_settings.instant_action;

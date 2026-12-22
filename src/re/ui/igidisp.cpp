@@ -2222,10 +2222,11 @@ void IGI_DisplayMainViewDetail() {
 void IGI_DoEdgeScroll(int left, int right, int top, int bottom) {
     if (scroll_latch()) return;
     const int x = view_x(), y = view_y();
+    if (mouse_edge_scroll
 #ifdef DARKREIGN_PORTMASTER
-    if (!Handheld_StickOwnsPointer())
+        && !Handheld_StickOwnsPointer()
 #endif
-    {
+    ) {
         if (left >= mouse_x()) Map_ScrollBy(-scroll_speed(), 0);
         else if (right <= mouse_x()) Map_ScrollBy(scroll_speed(), 0);
         if (top >= mouse_y()) Map_ScrollBy(0, -scroll_speed());

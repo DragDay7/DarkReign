@@ -24,6 +24,7 @@ constexpr std::uint64_t max_conversion_bytes = 16 * 1024 * 1024;
 struct Voice {
     Mix_Chunk* chunk{};
     int volume{max_level};
+    VoiceBus bus = VoiceBus::Effects;
 };
 
 std::filesystem::path asset_root;
@@ -93,7 +94,9 @@ bool enqueue_converted() {
 
 void update_channel(int channel) noexcept {
     constexpr int divisor = max_level * max_level;
-    Mix_Volume(channel, (voices[channel].volume * effects_level * MIX_MAX_VOLUME + divisor / 2) / divisor);
+    const auto& voice = voices[channel];
+    const int gain = voice.bus == VoiceBus::Music ? music_level : effects_level;
+    Mix_Volume(channel, (voice.volume * gain * MIX_MAX_VOLUME + divisor / 2) / divisor);
 }
 
 std::filesystem::path track_path(unsigned track) {
@@ -233,7 +236,7 @@ const char* last_error() noexcept { return error_message; }
 const char* driver_name() noexcept { return audio_open ? SDL_GetCurrentAudioDriver() : nullptr; }
 std::uint32_t milliseconds() noexcept { return SDL_GetTicks(); }
 
-bool start_voice(int channel, const void* wav, std::size_t size, int plays, int volume, int pan) {
+bool start_voice(int channel, const void* wav, std::size_t size, int plays, int volume, int pan, VoiceBus bus) {
     if (!audio_open || channel < 0 || channel >= voice_count || plays < 0)
         return fail("Invalid game audio voice or loop count");
     const auto extent = wave_extent(wav, size);
@@ -248,7 +251,7 @@ bool start_voice(int channel, const void* wav, std::size_t size, int plays, int 
     }
     stop_voice(channel);
     auto& voice = voices[channel];
-    voice = {chunk, level(volume)};
+    voice = {chunk, level(volume), bus};
     update_channel(channel);
     const int p = level(pan);
     const int left = p <= 64 ? 255 : (127 - p) * 255 / 63;
@@ -340,7 +343,11 @@ void stop_music() noexcept {
 
 void set_music_volume(int value) noexcept {
     music_level = level(value);
-    if (audio_open) Mix_VolumeMusic(mixer_level(music_level));
+    if (audio_open) {
+        Mix_VolumeMusic(mixer_level(music_level));
+        for (int channel = 0; channel < voice_count; ++channel)
+            if (voices[channel].bus == VoiceBus::Music) update_channel(channel);
+    }
 }
 
 int music_volume() noexcept { return music_level; }

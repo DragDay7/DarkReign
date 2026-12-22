@@ -22,6 +22,7 @@
 #include "audio/sound.h"
 #include "render/swave.h"
 #include "render/video.h"
+#include "render/video_display.h"
 #include "render/vortex.h"
 
 #include <Windows.h>
@@ -534,12 +535,14 @@ bool CheckPositionalAudio(const std::filesystem::path& sound_dir) {
     const auto saved_settings = tactics_settings;
     const struct Teardown {
         decltype(tactics_settings) settings;
+        int music;
         ~Teardown() {
             Sound_Close();
             PackMan_Done();
             tactics_settings = settings;
+            music_volume = music;
         }
-    } teardown{saved_settings};
+    } teardown{saved_settings, music_volume};
     int sound_class{}, expansion_class{};
     REQUIRE(PackMan_RegisterClass("sounds", &sound_class));
     REQUIRE(PackMan_RegisterClass("soundsEx", &expansion_class));
@@ -598,6 +601,30 @@ bool CheckPositionalAudio(const std::filesystem::path& sound_dir) {
     auto& stock_edge = low_fog_grids[g_viewing_team][18][18];
     stock_edge = 0xFFFF;
     REQUIRE(IGI_PlayEffectAtLocation(&effect, 18, 18, -1) == 0 && !Mix_Playing(-1));
+
+    const auto playing_channel = [] {
+        for (int channel = 0; channel < Mix_AllocateChannels(-1); ++channel)
+            if (Mix_Playing(channel)) return channel;
+        return -1;
+    };
+    SDL_Delay(210);
+    Sound_SetCdVolume(0);
+    REQUIRE(Sound_MusicEffect(&effect) == 1);
+    const int music_channel = playing_channel();
+    REQUIRE(music_channel >= 0 && Mix_Volume(music_channel, -1) == 0);
+    Sound_SetDigitalVolume(0);
+    Sound_SetCdVolume(127);
+    REQUIRE(Mix_Playing(music_channel) && Mix_Volume(music_channel, -1) == MIX_MAX_VOLUME);
+    Sound_StopAllVoices();
+
+    SDL_Delay(210);
+    REQUIRE(Sound_Effect(&effect, -1) == 1);
+    const int effects_channel = playing_channel();
+    REQUIRE(effects_channel >= 0 && Mix_Volume(effects_channel, -1) == 0);
+    Sound_SetCdVolume(0);
+    Sound_SetDigitalVolume(127);
+    REQUIRE(Mix_Playing(effects_channel) && Mix_Volume(effects_channel, -1) == MIX_MAX_VOLUME);
+    Sound_StopAllVoices();
     return true;
 }
 
@@ -1025,6 +1052,138 @@ bool CheckScaledFramebuffer() {
     return true;
 }
 
+bool CheckDisplayBounds() {
+    using namespace dk;
+    using namespace dk::sdl_video;
+    // A move to a smaller monitor on the left, with a work-area offset.
+    constexpr auto small = FitResolution({2560, 1920}, {1280, 1000});
+    static_assert(small == Resolution{1280, 960});
+    static_assert(FitScale(4, small) == 2);
+    static_assert(FitPosition({-400, 900}, {-1280, 40}, {1280, 1000}, small) == Position{-1280, 80});
+    static_assert(FitPosition({-800, 100}, {-1280, 40}, {1280, 1000}, {640, 480}) == Position{-800, 100});
+    static_assert(CenterPosition({-1280, 40}, {1280, 1000}, {640, 480}) == Position{-960, 300});
+
+    struct Teardown { ~Teardown() { Video_DestroyWindow(); } } teardown;
+    const auto hwnd = Video_CreateWindow(nullptr, nullptr, "Dark Reign display bounds test", SW_SHOWNORMAL);
+    REQUIRE(hwnd);
+    const auto initial = GetDisplaySettings();
+    const auto screens = GetScreens();
+    REQUIRE(initial.screen >= 0 && initial.screen < static_cast<int>(screens.size()));
+    REQUIRE(!GetResolutions(initial.screen, DisplayMode::Fullscreen).empty());
+    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    REQUIRE(GetMonitorInfoW(monitor, &info));
+    const auto centered_on = [&](const RECT& work) {
+        RECT rect{};
+        return GetWindowRect(hwnd, &rect) &&
+            std::abs((rect.left + rect.right) - (work.left + work.right)) <= 2 &&
+            std::abs((rect.top + rect.bottom) - (work.top + work.bottom)) <= 2;
+    };
+    const auto move_to_corner = [&] {
+        return SetWindowPos(hwnd, nullptr, info.rcWork.left, info.rcWork.top, 0, 0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+            Video_PumpEvents(false, nullptr);
+    };
+    const auto check_scale_only = [&] {
+        auto scale_only = GetDisplaySettings();
+        if (scale_only.scale == 1) return true;
+        REQUIRE(move_to_corner());
+        REQUIRE(!centered_on(info.rcWork));
+        scale_only.scale = 1;
+        REQUIRE(ApplyDisplaySettings(scale_only) && Video_PumpEvents(false, nullptr));
+        REQUIRE(GetDisplaySettings() == scale_only && centered_on(info.rcWork));
+        return true;
+    };
+
+    RECT outer{};
+    REQUIRE(GetWindowRect(hwnd, &outer));
+    REQUIRE(SetWindowPos(hwnd, nullptr, info.rcWork.right - (outer.right - outer.left),
+                         info.rcWork.bottom - (outer.bottom - outer.top), 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+    auto requested = initial;
+    requested.resolution = {2560, 1920};
+    requested.scale = 4;
+    REQUIRE(ApplyDisplaySettings(requested));
+    REQUIRE(Video_PumpEvents(false, nullptr));
+    REQUIRE(GetWindowRect(hwnd, &outer));
+    REQUIRE(outer.left >= info.rcWork.left && outer.top >= info.rcWork.top &&
+            outer.right <= info.rcWork.right && outer.bottom <= info.rcWork.bottom);
+    REQUIRE(centered_on(info.rcWork));
+    const auto actual = GetDisplaySettings();
+    REQUIRE(actual.screen == initial.screen);
+    REQUIRE(actual.scale == FitScale(requested.scale, actual.resolution));
+    REQUIRE(check_scale_only());
+
+    if (screens.size() > 1) {
+        const int next_screen = (initial.screen + 1) % static_cast<int>(screens.size());
+        SDL_Rect target{};
+        REQUIRE(SDL_GetDisplayUsableBounds(next_screen, &target) == 0);
+        const auto inside_target = [&] {
+            RECT rect{};
+            return GetWindowRect(hwnd, &rect) &&
+                rect.left >= target.x && rect.top >= target.y &&
+                rect.right <= target.x + target.w && rect.bottom <= target.y + target.h;
+        };
+        // A window-manager move carries the old outer size onto the new monitor.
+        REQUIRE(SetWindowPos(hwnd, nullptr, target.x + (target.w - (outer.right - outer.left)) / 2,
+                             target.y + (target.h - (outer.bottom - outer.top)) / 2, 0, 0,
+                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+        REQUIRE(Video_PumpEvents(false, nullptr));
+        REQUIRE(GetDisplaySettings().screen == next_screen && inside_target());
+        REQUIRE(GetDisplaySettings().scale <= FitScale(4, {target.w, target.h}));
+
+        SDL_Event shortcut{};
+        shortcut.type = SDL_KEYDOWN;
+        shortcut.key.windowID = SDL_GetWindowID(SDL_GL_GetCurrentWindow());
+        shortcut.key.keysym.sym = SDLK_LEFT;
+        shortcut.key.keysym.mod = KMOD_ALT | KMOD_SHIFT;
+        REQUIRE(SDL_PushEvent(&shortcut) == 1 && Video_PumpEvents(false, nullptr));
+        REQUIRE(GetDisplaySettings().screen == initial.screen);
+
+        requested.screen = next_screen;
+        REQUIRE(ApplyDisplaySettings(requested) && Video_PumpEvents(false, nullptr));
+        REQUIRE(GetDisplaySettings().screen == next_screen && inside_target());
+        const RECT target_work{target.x, target.y, target.x + target.w, target.y + target.h};
+        REQUIRE(centered_on(target_work));
+    }
+
+    auto borderless = initial;
+    borderless.mode = DisplayMode::Borderless;
+    borderless.resolution = {1280, 960};
+    borderless.scale = 2;
+    REQUIRE(ApplyDisplaySettings(borderless));
+    REQUIRE(GetDisplaySettings().mode == DisplayMode::Borderless);
+    REQUIRE(centered_on(info.rcWork) && check_scale_only());
+    auto smaller = GetDisplaySettings();
+    smaller.resolution = initial.resolution;
+    REQUIRE(move_to_corner());
+    REQUIRE(ApplyDisplaySettings(smaller) && Video_PumpEvents(false, nullptr));
+    REQUIRE(centered_on(info.rcWork));
+    if (screens.size() > 1) {
+        smaller.screen = (initial.screen + 1) % static_cast<int>(screens.size());
+        SDL_Rect target{};
+        REQUIRE(SDL_GetDisplayUsableBounds(smaller.screen, &target) == 0);
+        REQUIRE(ApplyDisplaySettings(smaller) && Video_PumpEvents(false, nullptr));
+        const RECT target_work{target.x, target.y, target.x + target.w, target.y + target.h};
+        REQUIRE(GetDisplaySettings().screen == smaller.screen && centered_on(target_work));
+        REQUIRE(ApplyDisplaySettings(borderless) && Video_PumpEvents(false, nullptr));
+    }
+    Video_ToggleFullscreen();
+    REQUIRE(GetDisplaySettings().mode == DisplayMode::Fullscreen);
+    if (screens.size() > 1) {
+        auto fullscreen = GetDisplaySettings();
+        fullscreen.screen = (initial.screen + 1) % static_cast<int>(screens.size());
+        fullscreen.resolution = screens[fullscreen.screen].desktop;
+        REQUIRE(ApplyDisplaySettings(fullscreen) && Video_PumpEvents(false, nullptr));
+        REQUIRE(GetDisplaySettings().screen == fullscreen.screen);
+        REQUIRE(GetDisplaySettings().resolution == fullscreen.resolution);
+    }
+    Video_ToggleFullscreen();
+    REQUIRE(GetDisplaySettings().mode == DisplayMode::Borderless);
+    return true;
+}
+
 } // namespace
 
 namespace dk {
@@ -1040,5 +1199,6 @@ int main() {
            CheckDirtyGrid(1366, 768, 86, 48) &&
            CheckTerrainRing() &&
            CheckFramebuffer() &&
-           CheckScaledFramebuffer() ? 0 : 1;
+           CheckScaledFramebuffer() &&
+           CheckDisplayBounds() ? 0 : 1;
 }

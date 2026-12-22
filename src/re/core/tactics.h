@@ -68,6 +68,7 @@ std::uint8_t Tactics_IsTime(TACTICS_TIMER* timing, int level);
 void Tactics_TimingReset(std::uint8_t reset_network);
 void Tactics_ChangeMiniMapStatus(int team, int delta);
 void Tactics_ProcessSurrender();
+inline constexpr int default_game_speed = 30;
 void Tactics_SetGameSpeed(int speed);
 TACTICS_ADDRESS_NODE* Tactics_NewAddressNode();
 void Tactics_RemoveAddressBookEntry(TACTICS_ADDRESS_NODE* entry, TACTICS_ADDRESS_NODE** head);

@@ -19,6 +19,7 @@
 #include "net/net.h"
 #include "sim/orders.h"
 #include "core/tactics.h"
+#include "render/video_display.h"
 #include "core/tlog.h"
 
 #include "core/str.h"
@@ -222,10 +223,12 @@ std::int32_t Textfile_ParseINI(const char* filename) {
     move = static_cast<std::int8_t>(read_int(original_data::str_005D6BA8, original_data::str_005D6B9C, move, 0, 1));
     auto& delay = reinterpret_cast<std::int32_t&>(::dk::tactics_settings.tooltip_delay);
     delay = cfg_int(original_data::str_005D6BC4, original_data::str_005D6BB8, delay, 0, 1000);
-    ::dk::Tactics_SetGameSpeed(cfg_int(original_data::str_005D6BE0, original_data::str_005D6BD4, 20, 0, 60));
+    ::dk::Tactics_SetGameSpeed(cfg_int(original_data::str_005D6BE0, original_data::str_005D6BD4, default_game_speed, 0, 60));
     ::dk::tactics_run_options.brightness = static_cast<std::int8_t>(cfg_int(original_data::str_005D6BFC, original_data::str_005D6BF0, 5, 1, 9));
     ::dk::tactics_settings.scroll_speed = static_cast<std::uint16_t>(cfg_int(original_data::str_005D6C18, original_data::str_005D6C0C, 20, 0, 50));
-    reinterpret_cast<std::int32_t&>(::dk::tactics_settings.digital_volume) = cfg_int(original_data::str_005D6C38, original_data::str_005D6C28, 70, 0, 127);
+    mouse_edge_scroll = read_int("Gameplay", "EdgeScroll", 1, 0, 1) != 0;
+    tactics_settings.digital_volume = cfg_int(original_data::str_005D6C38, original_data::str_005D6C28, default_digital_volume, 0, 127);
+    music_volume = read_int("Audio", "MusicVolume", default_music_volume, 0, 127);
     ::dk::tactics_settings.scroll_inverted = static_cast<std::uint8_t>(cfg_int(original_data::str_005D6C58, original_data::str_005D6C48, 0, 0, 1));
     ::dk::tactics_settings.advanced_panel = static_cast<std::uint8_t>(cfg_int(original_data::str_005D6C78, original_data::str_005D6C68, 0, 0, 1));
     auto* player = network_identity.player_name;
@@ -463,12 +466,67 @@ void CFG_ParseMultiModem() {
         || equal(text, original_data::str_005D6D40) || equal(text, original_data::str_005D6D48);
 }
 
+bool Textfile_SaveGameplaySettings() {
+    char text[0x14];
+    const bool speed = write_int(original_data::str_005D6E44, original_data::str_005D6E38, tactics_settings.speed, text);
+    const bool scroll = write_int(original_data::str_005D6E7C, original_data::str_005D6E70, tactics_settings.scroll_speed, text);
+    const bool edge = write_int("Gameplay", "EdgeScroll", mouse_edge_scroll, text);
+    return speed && scroll && edge;
+}
+
+bool Textfile_SaveAudioSettings() {
+    char text[0x14];
+    const bool digital = write_int(original_data::str_005D6E9C, original_data::str_005D6E8C, tactics_settings.digital_volume, text);
+    const bool music = write_int("Audio", "MusicVolume", music_volume, text);
+    return digital && music;
+}
+
+namespace {
+constexpr char display_section[] = "Display";
+}
+
+bool Textfile_LoadDisplaySettings(sdl_video::DisplaySettings& settings) {
+    using sdl_video::DisplayMode;
+    const int width = read_int(display_section, "Width", 0, 0, 32768);
+    const int height = read_int(display_section, "Height", 0, 0, 32768);
+    if (!width || !height) return false;
+    settings.resolution = {width, height};
+    settings.mode = static_cast<DisplayMode>(read_int(display_section, "Mode", 0, 0, static_cast<int>(DisplayMode::Fullscreen)));
+    settings.scale = read_int(display_section, "Scale", 1, 1, 4);
+    settings.screen = profile_int(display_section, "Screen", 0);
+    char filter_name[16];
+    profile_string(display_section, "ScalingFilter", "OFF", filter_name, sizeof filter_name);
+    settings.filter = sdl_video::ScalingFilter::Off;
+    for (const auto filter : sdl_video::scaling_filters) {
+        if (lstrcmpiA(filter_name, sdl_video::ScalingFilterName(filter)) == 0) {
+            settings.filter = filter;
+            break;
+        }
+    }
+    // Previous builds saved the xBRZ factor as a number. The old 1x was unfiltered.
+    if (sdl_video::ScalingFilterAvailable(sdl_video::ScalingFilter::Xbrz2x) &&
+        filter_name[0] >= '2' && filter_name[0] <= '4' && filter_name[1] == '\0')
+        settings.filter = sdl_video::ScalingFilter::Xbrz2x;
+    if (lstrcmpiA(filter_name, "HQ2x") == 0) settings.filter = sdl_video::ScalingFilter::Hq4x;
+    return true;
+}
+
+bool Textfile_SaveDisplaySettings(const sdl_video::DisplaySettings& settings) {
+    char text[0x14];
+    const bool width = write_int(display_section, "Width", settings.resolution.width, text);
+    const bool height = write_int(display_section, "Height", settings.resolution.height, text);
+    const bool mode = write_int(display_section, "Mode", static_cast<int>(settings.mode), text);
+    const bool scale = write_int(display_section, "Scale", settings.scale, text);
+    const bool screen = write_int(display_section, "Screen", settings.screen, text);
+    const bool filter = write_string(display_section, "ScalingFilter", sdl_video::ScalingFilterName(settings.filter));
+    return width && height && mode && scale && screen && filter;
+}
+
 std::int32_t Textfile_SaveUserSettings() {
     char text[0x14];
-    write_int(original_data::str_005D6E44, original_data::str_005D6E38, reinterpret_cast<std::int32_t&>(::dk::tactics_settings.speed), text);
+    const bool gameplay = Textfile_SaveGameplaySettings();
     write_int(original_data::str_005D6E60, original_data::str_005D6E54, ::dk::tactics_run_options.brightness, text);
-    write_int(original_data::str_005D6E7C, original_data::str_005D6E70, ::dk::tactics_settings.scroll_speed, text);
-    return write_int(original_data::str_005D6E9C, original_data::str_005D6E8C, reinterpret_cast<std::int32_t&>(::dk::tactics_settings.digital_volume), text);
+    return Textfile_SaveAudioSettings() && gameplay;
 }
 
 std::int32_t Textfile_ModifyPlayerName(const char* name) {

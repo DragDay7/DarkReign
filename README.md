@@ -2,9 +2,9 @@
 
 Dark Reign Reconstruction is a C++ reconstruction of the *Dark Reign: The Future of War* (and *Rise of the Shadowhand* expansion) v1.4 engine using SDL2 and OpenGL. It targets the official English **GOG v1.4** release for game assets and supports desktop Windows, desktop Linux (x86_64 and aarch64), and ARM64 Linux handhelds (PortMaster).
 
-| Main Menu | Gameplay |
-| :---: | :---: |
-| ![Dark Reign main menu](images/mainmenu.png) | ![Dark Reign gameplay](images/gameplay.png) |
+| Main Menu | Gameplay | Display Settings |
+| :---: | :---: | :---: |
+| ![Dark Reign main menu](images/mainmenu.png) | ![Dark Reign gameplay](images/gameplay.png) | ![Dark Reign display settings](images/displaysettings.png) |
 
 ## Build and play (Windows)
 
@@ -22,8 +22,10 @@ Use `--install` to point to your GOG installation directory. Setup stages only t
 Requires a desktop OpenGL 2.1+ driver.
 
 - **Window & resolution:** Starts in a resizable 640×480 window by default (press `Alt+Enter` to toggle borderless fullscreen). Gameplay resolution follows the drawable size at the selected pixel scale. Menus and movies render at 640×480 and scale to fit (nearest-neighbor by default).
-- **CLI flags:** `--scale=1..4` sets both the initial window size multiplier and the gameplay pixel scale. For example, `--scale=2` starts at 1280×960 and renders gameplay at half the drawable width and height, scaling it back up 2× when the 640×480 minimum does not constrain the framebuffer. Window modes: `--fullscreen` (desktop fullscreen), `--windowed` (bordered and resizable, the default), or `--borderless` (frameless, non-resizable, sized by `--scale`). The last window mode flag wins. Other flags: `--linear`, `--nearest`, `--no-mouse-capture`.
+- **CLI flags:** `--linear` and `--nearest` select display sampling when Scaling Filter is OFF. `--no-mouse-capture` disables pointer capture.
 - **Mouse capture:** In windowed mode, middle-click releases the pointer and clicking inside the window recaptures it.
+- **Game Settings:** Gameplay has game speed, scroll speed, and mouse edge scrolling. Audio has separate Sound Effects and Music sliders; Music also controls the menu themes. Apply saves gameplay and audio preferences, plus any display changes made in the menu, to `TACTICS.CFG`. Resolution selects a client size in Windowed or Borderless mode and a detected display mode in Fullscreen. Increasing Scale (1×–4× gameplay zoom) also increases the resolution if the current size cannot fit the requested scale and a larger size is available. Use Screen or `Alt+Shift+Left/Right` to move between displays. Applying a change to Scale, Resolution, or Screen centers a windowed or borderless window in the target display's work area.
+- **Scaling Filter:** OFF uses the existing display sampling (nearest by default). **2xSaI**, **2xBRZ**, and **HQ4x** use GPU pixel-art shaders when the viewport is larger than the rendered frame. At native size the filter is bypassed. This is separate from gameplay Scale. Previous HQ2x selections load as HQ4x; saved 2×–4× xBRZ settings load as 2xBRZ, and saved 1× xBRZ loads as OFF. PortMaster omits 2xBRZ for performance and loads any saved xBRZ selection as OFF.
 
 ### Package
 

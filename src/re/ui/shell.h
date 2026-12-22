@@ -41,6 +41,7 @@ REDWIN_WINDOW* shellGraphic(REDWIN_WINDOW*, int, int, const char*);
 void shellSetupCubeArrows(REDWIN_WINDOW*, const char*, const char*, const char*, const char*);
 void Shell_Single_Draw_CD(int reason);
 std::intptr_t shellProcMain(REDWIN_WINDOW*, unsigned, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
+std::intptr_t shellProcSettings(REDWIN_WINDOW*, unsigned, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
 std::intptr_t shellProcSingle(REDWIN_WINDOW*, unsigned, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
 int Shell_Is_Fixed_Mission(const char*);
 int Shell_Is_Custom_Mission(const char*);

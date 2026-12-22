@@ -19,6 +19,19 @@ provide runtime assets.
 
 ## Bundled Third-Party Software
 
+### Pixel-art shaders (`src/re/platform/video_gl_filters.cpp`)
+
+- **2xSaI:** Derek Liauw Kie Fa's decision rules, adapted from
+  [VisualBoyAdvance-M v2.1.11](https://github.com/visualboyadvance-m/visualboyadvance-m/blob/ddc93ec6e1d2a22c3b3f09ca5702bf9fcff37e12/src/components/filters/internal/2xSaI.cpp)
+  (GPL-2.0-or-later).
+- **2xBRZ:** Zenju's directional and blend rules from xBRZ 1.8, via the
+  [xbrzscale mirror](https://github.com/atheros/xbrzscale/tree/a2d8dce723e8fab548bf8460b46eeebfc64abca6/xbrz)
+  (GPL-3.0).
+- **HQ4x:** Copyright © Maxim Stepin, Cameron Zemek, and contributors. The
+  [hqx `a1c7d41` decision table](https://github.com/grom358/hqx/tree/a1c7d415f4bb7b947c4c2e47faf220b0148f4bac)
+  is encoded as a GPU rules texture. The upstream table is
+  [LGPL-2.1-or-later](docs/licenses/hqx-LGPL-2.1.txt).
+
 ### OpenLibm v0.8.5 binary64 subset (`src/re/third_party/openlibm/`)
 
 Adapted from JuliaMath/openlibm commit `db24332879c320606c37f77fea165e6ecb49153c`.

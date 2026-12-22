@@ -33,21 +33,6 @@ inline void SetConfig(const Config& config) noexcept { detail::active_config = c
 [[nodiscard]] inline OptionsResult ConsumeOptions(std::string& command, Config& config) {
     const auto separator = [](char c) { return c == ' ' || c == '\t'; };
     const auto apply_token = [&](std::string_view token) -> bool {
-        if (token == "--fullscreen") {
-            config.fullscreen = true;
-            config.borderless = false;
-            return true;
-        }
-        if (token == "--windowed") {
-            config.fullscreen = false;
-            config.borderless = false;
-            return true;
-        }
-        if (token == "--borderless") {
-            config.borderless = true;
-            config.fullscreen = false;
-            return true;
-        }
         if (token == "--linear") {
             config.linear_filter = true;
             return true;
@@ -59,14 +44,6 @@ inline void SetConfig(const Config& config) noexcept { detail::active_config = c
         if (token == "--no-mouse-capture") {
             config.no_mouse_capture = true;
             return true;
-        }
-        constexpr std::string_view scale_prefix = "--scale=";
-        if (token.size() == scale_prefix.size() + 1 && token.starts_with(scale_prefix)) {
-            const char digit = token.back();
-            if (digit >= '1' && digit <= '4') {
-                config.scale = digit - '0';
-                return true;
-            }
         }
         return false;
     };

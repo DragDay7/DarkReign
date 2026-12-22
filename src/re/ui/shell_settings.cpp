@@ -1,0 +1,529 @@
+#include "ui/shell.h"
+
+#include "audio/sound.h"
+#include "core/dk_globals.h"
+#include "core/tactics.h"
+#include "io/tftact.h"
+#include "net/net_zlib.h"
+#include "render/backbuf.h"
+#include "render/graph.h"
+#include "render/video_display.h"
+#include "ui/shell_redwin.h"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
+#include <optional>
+#include <utility>
+
+namespace dk {
+namespace {
+
+#include "shell_settings_art.inc"
+
+using sdl_video::DisplayMode;
+using sdl_video::DisplaySettings;
+using sdl_video::Resolution;
+using sdl_video::ScalingFilter;
+
+constexpr unsigned button = 0x4254544EU;
+constexpr RedwinWord gameplay_tab = 1, display_tab = 2, back = 3, defaults = 4, apply = 5, audio_tab = 6;
+constexpr RedwinWord first_stepper = 10;
+constexpr int gameplay_tab_x = 119, audio_tab_x = 262, display_tab_x = 402, tab_width = 129, tab_y = 67, tab_height = 29;
+constexpr int first_row = 143, row_spacing = 53;
+constexpr int first_display_row = 132, display_row_spacing = 44;
+constexpr int row_height = 33;
+constexpr int control_x = 320, control_width = 207, control_height = 27, control_y_offset = 3;
+constexpr int stepper_width = 26;
+constexpr int slider_x = control_x + stepper_width + 7;
+constexpr int slider_width = control_width - 2 * stepper_width - 14;
+constexpr int max_volume = 127;
+
+enum class Tab { Gameplay, Audio, Display };
+enum DisplayRow { resolution_row, mode_row, screen_row, scale_row, filter_row, display_rows };
+
+struct Bounds { int x, y, width, height; };
+constexpr Bounds footer[]{{67, 413, 123, 35}, {262, 413, 120, 35}, {452, 413, 123, 35}};
+
+struct Settings {
+    int speed = default_game_speed;
+    int scroll = 20;
+    bool edge_scroll = true;
+    int effects = default_digital_volume;
+    int music = default_music_volume;
+    Tab tab = Tab::Gameplay;
+    bool display_dirty = false;
+    bool keyboard_focus = false;
+    int focus_row = 0;
+    int drag_row = -1;
+    DisplaySettings display;
+    const char* status = nullptr;
+    REDWIN_WINDOW* steps[display_rows][2]{};
+    REDWIN_WINDOW* footer_buttons[3]{};
+
+    int row_count() const {
+        switch (tab) {
+        case Tab::Gameplay: return 3;
+        case Tab::Audio: return 2;
+        case Tab::Display: return display_rows;
+        }
+        return 0;
+    }
+
+    int& volume(int row) { return row == 0 ? effects : music; }
+};
+
+Settings settings;
+
+int row_y(int row) {
+    return settings.tab == Tab::Display ? first_display_row + row * display_row_spacing : first_row + row * row_spacing;
+}
+
+constexpr int stepper_x(int side) {
+    return side == 0 ? control_x : control_x + control_width - stepper_width;
+}
+
+void set_tab(Tab tab) {
+    settings.tab = tab;
+    settings.focus_row = 0;
+    settings.drag_row = -1;
+    settings.status = nullptr;
+    for (int row = 0; row < display_rows; ++row) {
+        for (int side = 0; side < 2; ++side) {
+            if (auto* step = settings.steps[row][side]) {
+                step->y = row_y(row) + control_y_offset;
+                step->flags = row < settings.row_count() ? step->flags & ~1U : step->flags | 1U;
+            }
+        }
+    }
+}
+
+void normalize_resolution(bool prefer_desktop) {
+    auto& display = settings.display;
+    const auto choices = sdl_video::GetResolutions(display.screen, display.mode);
+    if (choices.empty()) return;
+    if (prefer_desktop) {
+        const auto screens = sdl_video::GetScreens();
+        if (display.screen >= 0 && display.screen < static_cast<int>(screens.size())) {
+            const auto native = screens[display.screen].desktop;
+            if (std::find(choices.begin(), choices.end(), native) != choices.end()) {
+                display.resolution = native;
+                return;
+            }
+        }
+    }
+    auto closest = choices.front();
+    for (const auto option : choices) {
+        if (option.width <= display.resolution.width && option.height <= display.resolution.height)
+            closest = option;
+    }
+    display.resolution = closest;
+}
+
+void step_row(int row, int direction) {
+    settings.focus_row = row;
+    settings.status = nullptr;
+    if (settings.tab == Tab::Audio) {
+        auto& volume = settings.volume(row);
+        volume = std::clamp(volume + direction * 5, 0, max_volume);
+        return;
+    }
+    if (settings.tab == Tab::Gameplay) {
+        if (row == 0) settings.speed = std::clamp(settings.speed + direction, 1, 60);
+        if (row == 1) settings.scroll = std::clamp(settings.scroll + direction, 0, 50);
+        if (row == 2) settings.edge_scroll = !settings.edge_scroll;
+        return;
+    }
+    auto& display = settings.display;
+    const auto saved = display;
+    switch (row) {
+    case resolution_row: {
+        const auto choices = sdl_video::GetResolutions(display.screen, display.mode);
+        const auto before = [](Resolution a, Resolution b) {
+            return std::pair{a.width, a.height} < std::pair{b.width, b.height};
+        };
+        if (direction > 0) {
+            const auto next = std::upper_bound(choices.begin(), choices.end(), display.resolution, before);
+            if (next != choices.end()) display.resolution = *next;
+        } else {
+            const auto next = std::lower_bound(choices.begin(), choices.end(), display.resolution, before);
+            if (next != choices.begin()) display.resolution = *std::prev(next);
+        }
+        break;
+    }
+    case mode_row:
+        display.mode = static_cast<DisplayMode>((static_cast<int>(display.mode) + direction + 3) % 3);
+        normalize_resolution(display.mode == DisplayMode::Fullscreen);
+        break;
+    case screen_row: {
+        const int count = static_cast<int>(sdl_video::GetScreens().size());
+        if (count > 1) {
+            display.screen = (display.screen + direction + count) % count;
+            normalize_resolution(display.mode == DisplayMode::Fullscreen);
+        }
+        break;
+    }
+    case scale_row: {
+        const int next_scale = std::clamp(display.scale + direction, 1, 4);
+        if (next_scale > sdl_video::FitScale(next_scale, display.resolution)) {
+            const auto choices = sdl_video::GetResolutions(display.screen, display.mode);
+            const auto fitting = std::find_if(choices.begin(), choices.end(), [&](Resolution candidate) {
+                return sdl_video::FitScale(next_scale, candidate) == next_scale;
+            });
+            if (fitting != choices.end()) display.resolution = *fitting;
+        }
+        display.scale = next_scale;
+        break;
+    }
+    case filter_row:
+        display.filter = sdl_video::CycleScalingFilter(display.filter, direction > 0);
+        break;
+    }
+    display.scale = sdl_video::FitScale(display.scale, display.resolution);
+    settings.display_dirty |= display != saved;
+}
+
+void set_slider(int x) {
+    const int row = settings.drag_row;
+    const bool audio = settings.tab == Tab::Audio;
+    const int minimum = !audio && row == 0 ? 1 : 0;
+    const int maximum = audio ? max_volume : row == 0 ? 60 : 50;
+    const int offset = std::clamp(x - slider_x, 0, slider_width - 1);
+    const int value = minimum + (offset * (maximum - minimum) + slider_width / 2) / (slider_width - 1);
+    (audio ? settings.volume(row) : row == 0 ? settings.speed : settings.scroll) = value;
+    settings.status = nullptr;
+}
+
+void apply_settings() {
+    if (settings.display_dirty && !sdl_video::ApplyDisplaySettings(settings.display)) {
+        settings.status = "Could not apply display settings";
+        return;
+    }
+    const bool adjusted = settings.display_dirty && settings.display != sdl_video::GetDisplaySettings();
+    settings.display = sdl_video::GetDisplaySettings();
+    Tactics_SetGameSpeed(settings.speed);
+    tactics_settings.scroll_speed = static_cast<std::uint16_t>(settings.scroll);
+    mouse_edge_scroll = settings.edge_scroll;
+    Sound_SetDigitalVolume(settings.effects);
+    Sound_SetCdVolume(settings.music);
+    const bool gameplay_saved = Textfile_SaveGameplaySettings();
+    const bool audio_saved = Textfile_SaveAudioSettings();
+    if (settings.display_dirty)
+        settings.display_dirty = !Textfile_SaveDisplaySettings(settings.display);
+    if (!gameplay_saved || !audio_saved || settings.display_dirty) {
+        settings.status = "Applied, but could not save";
+        return;
+    }
+    settings.status = adjusted ? "Fitted to current screen and saved" : "Settings saved";
+}
+
+int closest_color(int red, int green, int blue) {
+    int best = 0, best_distance = 3 * 256 * 256;
+    for (int i = 0; i < 256; ++i) {
+        const auto color = saved_video_palette[i];
+        const int r = red - color.red, g = green - color.green, b = blue - color.blue;
+        const int distance = r * r + g * g + b * b;
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void fill(int x, int y, int width, int height, int color) {
+    Graph_BmpFilledBox(Backbuf_GetBackbuffer(), nullptr, nullptr, x, y, width, height, color);
+}
+
+void outline(int x, int y, int width, int height, int color) {
+    Graph_BmpHollowBox(Backbuf_GetBackbuffer(), nullptr, nullptr, x, y, width, height, color);
+}
+
+void centered(int font, int x, int y, const char* text) {
+    int width{}, height{};
+    redwinFontSize(font, text, &width, &height);
+    redwinFontDraw(font, x - width / 2, y - height / 2, text);
+}
+
+constexpr int art_width = 640, backdrop_height = 480, tab_strip_height = 31;
+constexpr int control_skin_y = backdrop_height + 2 * tab_strip_height;
+
+TILE_BITMAP settings_art() {
+    constexpr int height = control_skin_y + control_height;
+    using Pixels = std::array<std::uint8_t, art_width * height>;
+    static const auto decoded = [] {
+        Pixels result{};
+        auto size = static_cast<std::uint32_t>(result.size());
+        const auto status = zlib_uncompress(result.data(), &size, settings_art_pixels, sizeof settings_art_pixels);
+        if (status != 0 || size != result.size()) result.fill(0);
+        return result;
+    }();
+    static Pixels indexed{};
+    static std::array<std::uint8_t, 64> previous{};
+    static bool mapped = false;
+    std::array<std::uint8_t, 64> remap{};
+    for (std::size_t i = 0; i < remap.size(); ++i)
+        remap[i] = static_cast<std::uint8_t>(closest_color(settings_art_palette[i * 3],
+                  settings_art_palette[i * 3 + 1], settings_art_palette[i * 3 + 2]));
+    if (!mapped || remap != previous) {
+        std::transform(decoded.begin(), decoded.end(), indexed.begin(), [&](auto pixel) { return remap[pixel]; });
+        previous = remap;
+        mapped = true;
+    }
+    return {indexed.data(), 0, art_width, height};
+}
+
+void draw_backdrop(const TILE_BITMAP& art) {
+    auto* target = Backbuf_GetBackbuffer();
+    Graph_BmpCopy(target, nullptr, nullptr, 0, 0, &art, 0, 0, art_width, backdrop_height);
+    if (settings.tab != Tab::Gameplay) {
+        const int strip_y = backdrop_height + (settings.tab == Tab::Display ? tab_strip_height : 0);
+        Graph_BmpCopy(target, nullptr, nullptr, 0, 66, &art, 0, strip_y, art_width, tab_strip_height);
+    }
+}
+
+void arrow(int x, int y, bool right, int color) {
+    for (int offset = -3; offset <= 3; ++offset) {
+        const int width = 4 - std::abs(offset);
+        fill(right ? x - 2 : x + 2 - width, y + offset, width, 1, color);
+    }
+}
+
+struct SliderValue { int value, minimum, maximum; };
+struct ControlColors { int well, unfilled, amber, highlight, shadow, metal, lip; };
+
+void draw_control_face(int top, const ControlColors& colors) {
+    // A recessed readout between two short metal mounts. Only the mounts
+    // have a visible rim, so the value isn't boxed in by a bright outline.
+    constexpr int mount_width = stepper_width - 3;
+    constexpr int well_x = control_x + stepper_width;
+    constexpr int well_width = control_width - 2 * stepper_width;
+    fill(well_x, top + 5, well_width, control_height - 10, colors.well);
+    fill(well_x, top + 4, well_width, 1, colors.shadow);
+    fill(well_x, top + control_height - 5, well_width, 1, colors.unfilled);
+
+    for (int side = 0; side < 2; ++side) {
+        const int x = stepper_x(side) + (stepper_width - mount_width) / 2;
+        fill(x, top + 4, mount_width, control_height - 8, colors.shadow);
+        fill(x + 1, top + 3, mount_width - 2, control_height - 7, colors.metal);
+        fill(x + 2, top + 3, mount_width - 4, 1, colors.lip);
+        fill(x + 2, top + control_height - 6, mount_width - 4, 1, colors.unfilled);
+        fill(x + 2, top + control_height - 5, mount_width - 4, 1, colors.shadow);
+    }
+}
+
+void draw_slider(int y, SliderValue range, const ControlColors& colors) {
+    constexpr int segments = 10;
+    const int span = range.maximum - range.minimum;
+    const int filled = ((range.value - range.minimum) * segments + span / 2) / span;
+    fill(slider_x - 2, y - 1, slider_width + 3, 5, colors.well);
+    for (int i = 0; i < segments; ++i) {
+        const int start = i * slider_width / segments;
+        const int end = (i + 1) * slider_width / segments;
+        fill(slider_x + start, y, end - start - 1, 3, i < filled ? colors.amber : colors.unfilled);
+    }
+}
+
+void draw_row(int row, const char* label, const char* value, const ControlColors& colors,
+              std::optional<SliderValue> slider = std::nullopt) {
+    constexpr int left = 103, right = 537;
+    const int y = row_y(row);
+    const int top = y + control_y_offset;
+    if (settings.keyboard_focus && row == settings.focus_row)
+        outline(left, y, right - left, row_height, colors.highlight);
+
+    int height{};
+    redwinFontSize(10, label, nullptr, &height);
+    redwinFontDraw(10, 119, top + (control_height - height) / 2, label);
+
+    draw_control_face(top, colors);
+    for (int side = 0; side < 2; ++side) {
+        const int x = stepper_x(side);
+        const auto* control = settings.steps[row][side];
+        const bool hovered = control && (control->flags & 4);
+        arrow(x + stepper_width / 2, top + control_height / 2, side == 1,
+              hovered ? colors.highlight : colors.amber);
+    }
+    centered(10, control_x + control_width / 2, top + control_height / 2, value);
+    if (slider) draw_slider(top + control_height - 6, *slider, colors);
+}
+
+void draw_settings() {
+    const ControlColors colors{
+        closest_color(6, 4, 3), closest_color(44, 27, 18),
+        closest_color(179, 100, 19), closest_color(249, 172, 20),
+        closest_color(21, 12, 8), closest_color(35, 22, 16), closest_color(79, 51, 35),
+    };
+    const auto art = settings_art();
+    draw_backdrop(art);
+    centered(13, 320, 10, "GAME SETTINGS");
+    centered(settings.tab == Tab::Gameplay ? 11 : 10, 185, 80, "GAMEPLAY");
+    centered(settings.tab == Tab::Audio ? 11 : 10, 326, 80, "AUDIO");
+    centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
+    constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL"};
+    constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
+    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER"};
+    for (int row = 0; row < settings.row_count(); ++row) {
+        char value[64]{};
+        if (settings.tab == Tab::Audio) {
+            const int volume = settings.volume(row);
+            std::snprintf(value, sizeof value, "%d%%", (volume * 100 + max_volume / 2) / max_volume);
+            draw_row(row, audio[row], value, colors, SliderValue{volume, 0, max_volume});
+            continue;
+        }
+        if (settings.tab == Tab::Gameplay) {
+            if (row == 0) {
+                if (settings.speed == default_game_speed) std::snprintf(value, sizeof value, "NORMAL");
+                else std::snprintf(value, sizeof value, "%d", settings.speed);
+                draw_row(row, gameplay[row], value, colors, SliderValue{settings.speed, 1, 60});
+            } else if (row == 1) {
+                std::snprintf(value, sizeof value, "%d%%", settings.scroll * 2);
+                draw_row(row, gameplay[row], value, colors, SliderValue{settings.scroll, 0, 50});
+            } else {
+                draw_row(row, gameplay[row], settings.edge_scroll ? "ON" : "OFF", colors);
+            }
+            continue;
+        }
+        const auto& choice = settings.display;
+        if (row == resolution_row) {
+            std::snprintf(value, sizeof value, "%d x %d", choice.resolution.width, choice.resolution.height);
+        } else if (row == mode_row) {
+            constexpr const char* modes[] = {"Windowed", "Borderless", "Fullscreen"};
+            draw_row(row, display[row], modes[static_cast<int>(choice.mode)], colors);
+            continue;
+        } else if (row == screen_row) {
+            const auto screens = sdl_video::GetScreens();
+            if (choice.screen >= 0 && choice.screen < static_cast<int>(screens.size())) {
+                const auto& screen = screens[choice.screen];
+                std::snprintf(value, sizeof value, "%d: %.18s", choice.screen + 1, screen.name.c_str());
+            } else {
+                std::snprintf(value, sizeof value, "Screen unavailable");
+            }
+        } else if (row == scale_row) {
+            std::snprintf(value, sizeof value, "%dx", choice.scale);
+        } else {
+            draw_row(row, display[row], sdl_video::ScalingFilterName(choice.filter), colors);
+            continue;
+        }
+        draw_row(row, display[row], value, colors);
+    }
+    if (settings.status) centered(13, 320, 363, settings.status);
+    constexpr const char* footer_labels[]{"BACK", "DEFAULTS", "APPLY"};
+    for (int i = 0; i < 3; ++i) {
+        const auto& box = footer[i];
+        const auto* control = settings.footer_buttons[i];
+        const int font = control && (control->flags & 8) ? 12 : i == 2 || (control && (control->flags & 4)) ? 11 : 10;
+        centered(font, box.x + box.width / 2, box.y + box.height / 2, footer_labels[i]);
+    }
+}
+
+REDWIN_WINDOW* hit_button(REDWIN_WINDOW* parent, int x, int y, int width, int height, RedwinWord action) {
+    auto* control = redwinInit(button, parent, 0, x, y, width, height, action, 0, 0, 0);
+    if (control) {
+        control->proc = +[](REDWIN_WINDOW* window, unsigned message, RedwinWord a, RedwinWord b,
+                           RedwinWord c, RedwinWord d) -> std::intptr_t {
+            if ((message & 0xFFFFU) == 0x10) return redwinProcDefault(window, message, a, b, c, d);
+            if ((message & 0xFFFFU) == 0x2A) settings.keyboard_focus = false;
+            return redwinProcBTTN(window, message, a, b, c, d);
+        };
+    }
+    return control;
+}
+
+} // namespace
+
+std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinWord a, RedwinWord b,
+                                RedwinWord c, RedwinWord d) {
+    switch (message & 0xFFFFU) {
+    case 1:
+        settings = {};
+        settings.speed = std::clamp(tactics_settings.speed, 1, 60);
+        settings.scroll = std::clamp<int>(tactics_settings.scroll_speed, 0, 50);
+        settings.edge_scroll = mouse_edge_scroll;
+        settings.effects = static_cast<int>(tactics_settings.digital_volume);
+        settings.music = music_volume;
+        settings.display = sdl_video::GetDisplaySettings();
+        hit_button(window, gameplay_tab_x, tab_y, tab_width, tab_height, gameplay_tab);
+        hit_button(window, audio_tab_x, tab_y, tab_width, tab_height, audio_tab);
+        hit_button(window, display_tab_x, tab_y, tab_width, tab_height, display_tab);
+        for (int row = 0; row < display_rows; ++row)
+            for (int side = 0; side < 2; ++side)
+                settings.steps[row][side] = hit_button(window, stepper_x(side), row_y(row) + control_y_offset,
+                    stepper_width, control_height, first_stepper + row * 2 + side);
+        set_tab(Tab::Gameplay);
+        for (int i = 0; i < 3; ++i)
+            settings.footer_buttons[i] = hit_button(window, footer[i].x, footer[i].y,
+                footer[i].width, footer[i].height, back + i);
+        return 0;
+    case 0x10:
+        if (!settings.display_dirty) settings.display = sdl_video::GetDisplaySettings();
+        draw_settings();
+        return redwinProcDefault(window, message, a, b, c, d);
+    case 0x20:
+        settings.keyboard_focus = false;
+        if (settings.drag_row >= 0 && (c & 1U)) set_slider(static_cast<int>(a));
+        break;
+    case 3:
+        if (!(c & 1U)) settings.drag_row = -1;
+        break;
+    case 0x28:
+        settings.keyboard_focus = false;
+        if (settings.tab != Tab::Display && a >= slider_x && a < slider_x + slider_width) {
+            for (int row = 0; row < 2; ++row) {
+                const int y = row_y(row) + control_y_offset;
+                if (b >= static_cast<RedwinWord>(y) && b < static_cast<RedwinWord>(y + control_height)) {
+                    settings.focus_row = settings.drag_row = row;
+                    set_slider(static_cast<int>(a));
+                    break;
+                }
+            }
+        }
+        return 0;
+    case 0x2C:
+        switch (b) {
+        case 0x0F: // Tab
+            settings.keyboard_focus = true;
+            set_tab(settings.tab == Tab::Gameplay ? Tab::Audio : settings.tab == Tab::Audio ? Tab::Display : Tab::Gameplay);
+            return 0;
+        case 0xC8: settings.keyboard_focus = true; settings.focus_row = std::max(0, settings.focus_row - 1); return 0;
+        case 0xD0: settings.keyboard_focus = true; settings.focus_row = std::min(settings.row_count() - 1, settings.focus_row + 1); return 0;
+        case 0xCB: settings.keyboard_focus = true; step_row(settings.focus_row, -1); return 0;
+        case 0xCD: settings.keyboard_focus = true; step_row(settings.focus_row, 1); return 0;
+        }
+        if (a == 13) apply_settings();
+        else if (a == 27) window->data = 3;
+        return 0;
+    case 0x2A:
+    case 0x31:
+        settings.keyboard_focus = false;
+        return 0;
+    case 0x30:
+        switch (a) {
+        case back: window->data = 3; break;
+        case gameplay_tab: set_tab(Tab::Gameplay); break;
+        case audio_tab: set_tab(Tab::Audio); break;
+        case display_tab: set_tab(Tab::Display); break;
+        case defaults:
+            settings.speed = default_game_speed;
+            settings.scroll = 20;
+            settings.edge_scroll = true;
+            settings.effects = default_digital_volume;
+            settings.music = default_music_volume;
+            settings.display = {};
+            settings.display.screen = sdl_video::GetDisplaySettings().screen;
+            settings.display_dirty = true;
+            settings.status = "Defaults staged - select Apply";
+            break;
+        case apply: apply_settings(); break;
+        default:
+            if (a >= first_stepper && a < first_stepper + 2U * settings.row_count())
+                step_row(static_cast<int>((a - first_stepper) / 2), (a - first_stepper) % 2 ? 1 : -1);
+            break;
+        }
+        return 0;
+    }
+    return shellProcDIAL(window, message, a, b, c, d);
+}
+
+} // namespace dk

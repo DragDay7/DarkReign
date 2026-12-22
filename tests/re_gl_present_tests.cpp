@@ -2,13 +2,16 @@
 #include "platform/sdl_video_options.h"
 #include "render/video.h"
 #include "platform/video_gl.h"
+#include "pixel_filter_fixture.h"
 
 #pragma warning(push, 3)
 #include <SDL.h>
 #include <SDL_opengl.h>
 #pragma warning(pop)
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -48,6 +51,63 @@ bool Pixel(int x, int top_y, int drawable_height, unsigned rgb, int tolerance = 
     return false;
 }
 
+bool ShaderReadback(Context& context, int drawable_height) {
+    using namespace pixel_filter_fixture;
+    using namespace dk::sdl_video;
+    std::string error;
+    constexpr int extent = 2 * size;
+    constexpr dk::video_gl::Viewport native{3, 5, size, size}, doubled{3, 5, extent, extent};
+    constexpr dk::video_gl::Viewport quadrupled{3, 5, 4 * size, 4 * size};
+    using Image = std::array<std::array<GLubyte, 4>, extent * extent>;
+    std::array<Image, std::size(scaling_filters)> results{};
+    std::array<std::uint32_t, size * size> solid{};
+    solid.fill(palette[2]);
+    REQUIRE(context.AllocateFrame(size, size, false, error));
+    for (std::size_t n = 0; n < std::size(scaling_filters); ++n) {
+        if (!context.SetScalingFilter(scaling_filters[n], error)) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return false;
+        }
+        REQUIRE(glGetError() == GL_NO_ERROR);
+        REQUIRE(context.Draw(solid.data(), doubled, drawable_height));
+        glReadPixels(doubled.x, drawable_height - doubled.y - extent, extent, extent,
+                     GL_RGBA, GL_UNSIGNED_BYTE, results[n].data());
+        REQUIRE(glGetError() == GL_NO_ERROR);
+        for (const auto& pixel : results[n])
+            REQUIRE(pixel[0] == 0x38 && pixel[1] == 0x6F && pixel[2] == 0xA0);
+
+        REQUIRE(context.Draw(argb.data(), native, drawable_height));
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                REQUIRE(Pixel(native.x + x, native.y + y, drawable_height, nearest(x, y, 1)));
+
+        REQUIRE(context.Draw(argb.data(), doubled, drawable_height));
+        if (n == 0) {
+            for (int y = 0; y < extent; ++y)
+                for (int x = 0; x < extent; ++x)
+                    REQUIRE(Pixel(doubled.x + x, doubled.y + y, drawable_height, nearest(x, y, 2)));
+        } else if (scaling_filters[n] == ScalingFilter::Hq4x) {
+            REQUIRE(context.Draw(argb.data(), quadrupled, drawable_height));
+            for (const auto& pixel : hq4x_golden)
+                REQUIRE(Pixel(quadrupled.x + pixel.x, quadrupled.y + pixel.y, drawable_height, pixel.rgb, 1));
+            REQUIRE(context.Draw(argb.data(), doubled, drawable_height));
+        } else {
+            for (const auto& pixel : golden[n - 1])
+                REQUIRE(Pixel(doubled.x + pixel.x, doubled.y + pixel.y, drawable_height, pixel.rgb, 1));
+        }
+        GLint texture_width{}, texture_height{};
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texture_width);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texture_height);
+        REQUIRE(texture_width == size && texture_height == size);
+        glReadPixels(doubled.x, drawable_height - doubled.y - extent, extent, extent,
+                     GL_RGBA, GL_UNSIGNED_BYTE, results[n].data());
+        REQUIRE(glGetError() == GL_NO_ERROR);
+        for (std::size_t previous = 0; previous < n; ++previous)
+            REQUIRE(results[n] != results[previous]);
+    }
+    return true;
+}
+
 bool Readback(bool& core_available) {
     std::string info, error;
     const Window window{Presenter::CreateGlWindow("Dark Reign GL readback", 116, 101, SDL_WINDOW_HIDDEN, error)};
@@ -80,6 +140,16 @@ bool Readback(bool& core_available) {
     REQUIRE(Pixel(viewport.x + viewport.w, h / 2, h, 0));
     REQUIRE(context.Swap(&error));
 
+    constexpr std::uint32_t changed[]{0xFFFF0000, 0xFF00FF00, 0xFF00FFFF, 0xFFFF00FF};
+    REQUIRE(context.Draw(changed, viewport, h));
+    REQUIRE(Pixel(viewport.x, viewport.y, h, 0xFF0000));
+    REQUIRE(Pixel(viewport.x + viewport.w - 1, viewport.y, h, 0x00FF00));
+    REQUIRE(Pixel(viewport.x, viewport.y + viewport.h - 1, h, 0x00FFFF));
+    REQUIRE(Pixel(viewport.x + viewport.w - 1, viewport.y + viewport.h - 1, h, 0xFF00FF));
+    REQUIRE(context.Draw(corners, viewport, h));
+    REQUIRE(Pixel(viewport.x, viewport.y + viewport.h - 1, h, 0x0000FF));
+    REQUIRE(Pixel(viewport.x + viewport.w - 1, viewport.y + viewport.h - 1, h, 0xFFFF00));
+
     context.ReleaseFrame();
     REQUIRE(!context.HasFrame() && SDL_GL_GetCurrentContext() == original_context);
     REQUIRE(!context.AllocateFrame(0, 1, true, error));
@@ -97,6 +167,7 @@ bool Readback(bool& core_available) {
     REQUIRE(Pixel(w / 2, viewport.y - 1, h, 0));
     REQUIRE(Pixel(w / 2, viewport.y + viewport.h, h, 0));
     REQUIRE(context.Swap(&error));
+    REQUIRE(ShaderReadback(context, h));
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());
@@ -272,17 +343,131 @@ bool CheckWindowMode(const dk::sdl_video::Config& config) {
     return true;
 }
 
+constexpr int redraw_frames = 84;
+
+unsigned ScrollIndex(int x, int y, int frame) {
+    x += frame * 3;
+    y += frame;
+    return static_cast<unsigned>(((x / 8) * 7 ^ (y / 7) * 3 ^ (x + y) / 5 ^ (x + y * 2) / 13) & 255);
+}
+
+template<class Populate, class Draw>
+bool TimeScrolling(const char* label, dk::sdl_video::ScalingFilter filter, Populate populate, Draw draw) {
+    using Clock = std::chrono::steady_clock;
+    std::array<double, redraw_frames - 12> timings{};
+    for (int frame = 0; frame < redraw_frames; ++frame) {
+        populate(frame);
+        const auto start = Clock::now();
+        REQUIRE(draw());
+        glFinish();
+        const auto end = Clock::now();
+        if (frame >= 12) timings[frame - 12] = std::chrono::duration<double, std::milli>(end - start).count();
+    }
+    REQUIRE(glGetError() == GL_NO_ERROR);
+    std::sort(timings.begin(), timings.end());
+    std::printf("%s %-6s median %.3f ms, p95 %.3f ms\n", label, dk::sdl_video::ScalingFilterName(filter),
+                timings[timings.size() / 2], timings[timings.size() * 95 / 100]);
+    return true;
+}
+
+bool BenchmarkPixelFilters() {
+    using namespace dk::sdl_video;
+    constexpr int width = 640, height = 480;
+    std::array<std::uint32_t, 256> colors{};
+    for (unsigned i = 0; i < colors.size(); ++i)
+        colors[i] = 0xFF000000U | ((i * 13 & 255) << 16) | ((i * 7 & 255) << 8) | (i * 23 & 255);
+
+    {
+        std::string info, error;
+        const Window window{Presenter::CreateGlWindow("Scaling filter benchmark", width * 3, height * 3,
+                                                       SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS, error)};
+        Context context;
+        REQUIRE(window.handle && context.Open(window.handle, info, error));
+        std::puts(info.c_str());
+        int drawable_w{}, drawable_h{};
+        SDL_GL_GetDrawableSize(window.handle, &drawable_w, &drawable_h);
+        REQUIRE(drawable_w >= width * 3 && drawable_h >= height * 3);
+        REQUIRE(context.AllocateFrame(width, height, false, error));
+        std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width) * height);
+        const auto populate = [&](int frame) {
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    pixels[y * width + x] = colors[ScrollIndex(x, y, frame)];
+        };
+        for (const int zoom : {2, 3}) {
+            const dk::video_gl::Viewport viewport{0, 0, width * zoom, height * zoom};
+            for (const auto filter : scaling_filters) {
+                if (!context.SetScalingFilter(filter, error)) {
+                    std::fprintf(stderr, "%s\n", error.c_str());
+                    return false;
+                }
+                REQUIRE(TimeScrolling(zoom == 2 ? "640x480 at 2x" : "640x480 at 3x", filter, populate, [&] {
+                    return context.Draw(pixels.data(), viewport, drawable_h, &error);
+                }));
+            }
+        }
+    }
+
+    const struct Teardown { ~Teardown() { dk::Video_DestroyWindow(); SetConfig({}); } } teardown;
+    SetConfig({.borderless = true, .no_mouse_capture = true});
+    const auto hwnd = dk::Video_CreateWindow(nullptr, nullptr, "Dynamic gameplay filter benchmark", SW_SHOWNORMAL);
+    REQUIRE(hwnd);
+    auto settings = GetDisplaySettings();
+    settings.resolution = {1280, 960};
+    REQUIRE(ApplyDisplaySettings(settings));
+    settings = GetDisplaySettings();
+    REQUIRE(settings.resolution == (Resolution{1280, 960}));
+    REQUIRE(dk::Video_Init(hwnd, width, height, 8, 1));
+    dk::Video_SetDynamicGameplayMode(true);
+    REQUIRE(dk::Video_DynamicGameplayMode());
+    REQUIRE(dk::Video_ResizeFrame(settings.resolution.width, settings.resolution.height));
+    SDL_GL_SetSwapInterval(0);
+    std::printf("Dynamic 1:1 benchmark swap interval: %d\n", SDL_GL_GetSwapInterval());
+    std::array<PALETTEENTRY, 256> palette{};
+    for (std::size_t i = 0; i < colors.size(); ++i) {
+        palette[i].peRed = static_cast<BYTE>(colors[i] >> 16);
+        palette[i].peGreen = static_cast<BYTE>(colors[i] >> 8);
+        palette[i].peBlue = static_cast<BYTE>(colors[i]);
+    }
+    REQUIRE(dk::Video_SetPalette(palette.data(), 0, 256) == 0);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(settings.resolution.width) * settings.resolution.height);
+    const auto populate = [&](int frame) {
+        for (int y = 0; y < settings.resolution.height; ++y)
+            for (int x = 0; x < settings.resolution.width; ++x)
+                pixels[y * settings.resolution.width + x] = static_cast<std::uint8_t>(ScrollIndex(x, y, frame));
+    };
+    for (const auto filter : scaling_filters) {
+        settings.filter = filter;
+        REQUIRE(ApplyDisplaySettings(settings) && GetDisplaySettings().filter == filter);
+        REQUIRE(TimeScrolling("dynamic 1280x960 1:1", filter, populate, [&] {
+            dk::Video_Direct([](void* dst, int pitch, int rows, void* src) {
+                std::memcpy(dst, src, static_cast<std::size_t>(pitch) * rows);
+            }, pixels.data());
+            return true;
+        }));
+        std::array<GLint, 4> viewport{};
+        glGetIntegerv(GL_VIEWPORT, viewport.data());
+        REQUIRE(viewport[2] == settings.resolution.width && viewport[3] == settings.resolution.height);
+    }
+    return true;
+}
+
 } // namespace
 
 namespace dk {
 void standalone_startup_stage(const char*) {}
 }
 
-int main() {
+int main(int argc, char** argv) {
     SDL_SetMainReady();
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         std::fprintf(stderr, "BLOCKED: SDL video initialization: %s\n", SDL_GetError());
         return 1;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--benchmark-filters") == 0) {
+        const bool passed = BenchmarkPixelFilters();
+        SDL_Quit();
+        return passed ? 0 : 1;
     }
     bool core_available = false;
     const bool presenter_passed = Readback(core_available) && Refusal(core_available);

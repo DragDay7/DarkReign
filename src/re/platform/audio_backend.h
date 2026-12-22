@@ -19,8 +19,9 @@ const char* driver_name() noexcept;
 std::uint32_t milliseconds() noexcept;
 
 // plays=0 repeats forever, plays=1 plays once.
+enum class VoiceBus { Effects, Music };
 bool start_voice(int channel, const void* wav, std::size_t size,
-                 int plays, int volume, int pan);
+                 int plays, int volume, int pan, VoiceBus bus = VoiceBus::Effects);
 bool voice_playing(int channel) noexcept;
 void stop_voice(int channel) noexcept;
 void set_effects_volume(int level) noexcept;

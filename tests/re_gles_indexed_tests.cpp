@@ -1,6 +1,9 @@
 #include "core/dk_data.h"
 #include "platform/sdl_video_options.h"
+#include "platform/video_gl.h"
 #include "render/video.h"
+#include "render/video_display.h"
+#include "pixel_filter_fixture.h"
 
 #include <SDL.h>
 #define SDL_USE_BUILTIN_OPENGL_DEFINITIONS
@@ -152,6 +155,179 @@ void test_indexed(HWND__* window) {
     seq = frame.sequence;
     solid_index(127);
     expect(seq, {movie_color, movie_color, movie_color, movie_color}, 1, GL_NEAREST);
+
+    using sdl_video::ScalingFilter;
+    auto settings = sdl_video::GetDisplaySettings();
+    const auto* index_buffer = primary_address();
+    for (const auto filter : {ScalingFilter::Sai2x, ScalingFilter::Xbrz2x, ScalingFilter::Hq4x, ScalingFilter::Off}) {
+        settings.filter = filter;
+        const auto before = frame.sequence;
+        require(sdl_video::ApplyDisplaySettings(settings), "Could not switch scaling filter");
+        require(sdl_video::GetDisplaySettings() == settings, "Scaling filter changed the display geometry");
+        require(primary_address() == index_buffer, "Scaling filter replaced the engine framebuffer");
+        expect(before, {movie_color, movie_color, movie_color, movie_color}, 1, GL_NEAREST);
+        if (filter != ScalingFilter::Off) {
+            const auto upper_band = frame.sequence;
+            Video_Direct([](void* pixels, int pitch, int, void*) {
+                std::fill_n(static_cast<std::uint8_t*>(pixels), pitch * 128, 1);
+            }, nullptr);
+            const auto changed = pack(1, 3);
+            expect(upper_band, {changed, changed, movie_color, movie_color}, 1, GL_NEAREST);
+            const auto unchanged = frame.sequence;
+            primary_address();
+            expect(unchanged, {changed, changed, movie_color, movie_color}, 1, GL_NEAREST);
+            solid_index(127);
+            const auto brightness_change = frame.sequence;
+            Video_Set_Brightness_Level(4);
+            const auto brighter = pack(127, 4);
+            expect(brightness_change, {brighter, brighter, brighter, brighter}, 1, GL_NEAREST);
+            Video_Set_Brightness_Level(3);
+
+            Video_Change_BitDepth(16);
+            const auto rgb565 = frame.sequence;
+            Video_Direct([](void* pixels, int pitch, int rows, void*) {
+                std::fill_n(static_cast<std::uint16_t*>(pixels), static_cast<std::size_t>(pitch / 2) * rows, 0x5D62);
+            }, nullptr);
+            expect(rgb565, {0x5AAE10, 0x5AAE10, 0x5AAE10, 0x5AAE10}, 4, GL_NEAREST);
+            Video_Change_BitDepth(8);
+            require(sdl_video::GetDisplaySettings() == settings, "Movie depth switch changed the scaling filter");
+            solid_index(127);
+        }
+    }
+}
+
+void test_shader_filters() {
+    using namespace pixel_filter_fixture;
+    using namespace dk::video_gl;
+    using namespace dk::sdl_video;
+
+    std::string info, error;
+    struct Context {
+        SDL_Window* window;
+        Presenter presenter;
+        ~Context() { presenter.Close(); SDL_DestroyWindow(window); }
+    } context{Presenter::CreateGlWindow("Pixel filter readback", 64, 64, SDL_WINDOW_HIDDEN, error), {}};
+    if (!context.window || !context.presenter.Open(context.window, info, error)) throw std::runtime_error(error);
+    int w{}, h{};
+    SDL_GL_GetDrawableSize(context.window, &w, &h);
+    constexpr int extent = 2 * size;
+    constexpr Viewport native{3, 5, size, size}, doubled{3, 5, extent, extent};
+    constexpr Viewport quadrupled{3, 5, 4 * size, 4 * size};
+    require(w >= quadrupled.w + quadrupled.x && h >= quadrupled.h + quadrupled.y, "Drawable too small for shader readback");
+    const auto read = reinterpret_cast<decltype(&glReadPixels)>(SDL_GL_GetProcAddress("glReadPixels"));
+    const auto gl_error = reinterpret_cast<decltype(&glGetError)>(SDL_GL_GetProcAddress("glGetError"));
+    require(read && gl_error, "Missing shader readback entry points");
+
+    // Keep each filter selected through an Indexed8 -> RGBA allocation so the
+    // other variant works even though selecting the filter compiles only one.
+    using FullImage = std::array<std::array<std::uint8_t, 4>, quadrupled.w * quadrupled.h>;
+    for (const auto filter : scaling_filters) {
+        require(context.presenter.AllocateFrame(size, size, false, error, FrameFormat::Indexed8), error.c_str());
+        require(context.presenter.SetScalingFilter(filter, error), error.c_str());
+        std::array<FullImage, 5> indexed_reference{};
+        const int fixtures = filter == ScalingFilter::Hq4x ? 5 : 4;
+        for (const auto format : {FrameFormat::Indexed8, FrameFormat::Rgba}) {
+            if (format == FrameFormat::Rgba)
+                require(context.presenter.AllocateFrame(size, size, false, error, format), error.c_str());
+            for (int fixture = 0; fixture < fixtures; ++fixture) {
+                std::array<std::uint8_t, size * size> plane{};
+                std::array<std::uint32_t, 256> lut{};
+                // This second noise seed also exercises HQ4x YUV threshold rounding.
+                std::uint32_t random = fixture == 4 ? 0x2BADFADEu * 22u : 0x2BADFADEu;
+                for (unsigned i = 0; i < plane.size(); ++i) {
+                    random = random * 1664525u + 1013904223u;
+                    plane[i] = static_cast<std::uint8_t>(i);
+                    lut[i] = parity_pixel(fixture, i, random);
+                }
+                const bool drawn = format == FrameFormat::Indexed8
+                    ? context.presenter.DrawIndexed(plane.data(), lut.data(), true, quadrupled, h, &error)
+                    : context.presenter.Draw(lut.data(), quadrupled, h, &error);
+                require(drawn, error.c_str());
+                FullImage pixels{};
+                read(quadrupled.x, h - quadrupled.y - quadrupled.h, quadrupled.w, quadrupled.h,
+                     GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                require(gl_error() == GL_NO_ERROR, "Full-image shader readback failed");
+                std::uint64_t hash = 14695981039346656037ull;
+                for (const auto& pixel : pixels)
+                    for (int channel = 0; channel < 3; ++channel)
+                        hash = (hash ^ pixel[channel]) * 1099511628211ull;
+                const auto expected = fixture == 4 ? hq4x_threshold_golden :
+                    gles_rgb_golden[static_cast<std::size_t>(filter)][fixture];
+                if (hash != expected) {
+                    std::fprintf(stderr, "%s fixture %d (%s)\n", ScalingFilterName(filter), fixture,
+                                 format == FrameFormat::Indexed8 ? "Indexed8" : "RGBA");
+                    throw std::runtime_error("Full-image shader output changed");
+                }
+                if (format == FrameFormat::Indexed8) indexed_reference[fixture] = pixels;
+                else require(indexed_reference[fixture] == pixels, "Indexed8 and RGBA readback differ");
+            }
+        }
+    }
+
+    std::array<std::uint32_t, 256> lookup{};
+    std::copy(palette.begin(), palette.end(), lookup.begin());
+    std::array<std::uint32_t, size * size> solid{};
+    solid.fill(palette[2]);
+    std::array<std::uint8_t, size * size> solid_indices{};
+    solid_indices.fill(2);
+    using Image = std::array<std::array<std::uint8_t, 4>, extent * extent>;
+    for (const auto format : {FrameFormat::Indexed8, FrameFormat::Rgba}) {
+        require(context.presenter.AllocateFrame(size, size, false, error, format), error.c_str());
+        std::array<Image, std::size(scaling_filters)> results{};
+        for (std::size_t n = 0; n < std::size(scaling_filters); ++n) {
+            if (!context.presenter.SetScalingFilter(scaling_filters[n], error)) throw std::runtime_error(error);
+            require(gl_error() == GL_NO_ERROR, "Shader setup produced a GL error");
+            const auto render = [&](Viewport view, bool flat) {
+                const bool drawn = format == FrameFormat::Indexed8
+                    ? context.presenter.DrawIndexed(flat ? solid_indices.data() : indices.data(), lookup.data(),
+                                                     true, view, h, &error)
+                    : context.presenter.Draw(flat ? solid.data() : argb.data(), view, h, &error);
+                if (!drawn) throw std::runtime_error(error);
+            };
+            const auto check = [&](Viewport view, int x, int y, std::uint32_t expected, int tolerance) {
+                std::array<std::uint8_t, 4> p{};
+                read(view.x + x, h - 1 - view.y - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p.data());
+                require(gl_error() == GL_NO_ERROR, "Shader readback produced a GL error");
+                for (int component = 0; component < 3; ++component) {
+                    if (std::abs(p[component] - static_cast<int>((expected >> (16 - 8 * component)) & 255U)) > tolerance) {
+                        std::fprintf(stderr, "%s at %d,%d: got #%02x%02x%02x; expected #%06x\n",
+                                     ScalingFilterName(scaling_filters[n]), x, y, p[0], p[1], p[2], expected);
+                        throw std::runtime_error("Shader RGB readback mismatch");
+                    }
+                }
+            };
+
+            render(doubled, true);
+            read(doubled.x, h - doubled.y - extent, extent, extent, GL_RGBA, GL_UNSIGNED_BYTE, results[n].data());
+            require(gl_error() == GL_NO_ERROR, "Solid color readback produced a GL error");
+            for (const auto& pixel : results[n])
+                require(pixel[0] == 0x38 && pixel[1] == 0x6F && pixel[2] == 0xA0, "Shader changed a solid color");
+
+            render(native, false);
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x)
+                    check(native, x, y, nearest(x, y, 1), 0);
+
+            render(doubled, false);
+            if (n == 0) {
+                for (int y = 0; y < extent; ++y)
+                    for (int x = 0; x < extent; ++x)
+                        check(doubled, x, y, nearest(x, y, 2), 0);
+            } else if (scaling_filters[n] == ScalingFilter::Hq4x) {
+                render(quadrupled, false);
+                for (const auto& pixel : hq4x_golden)
+                    check(quadrupled, pixel.x, pixel.y, pixel.rgb, 1);
+                render(doubled, false);
+            } else {
+                for (const auto& pixel : golden[n - 1])
+                    check(doubled, pixel.x, pixel.y, pixel.rgb, 1);
+            }
+            read(doubled.x, h - doubled.y - extent, extent, extent, GL_RGBA, GL_UNSIGNED_BYTE, results[n].data());
+            require(gl_error() == GL_NO_ERROR, "Diagonal readback produced a GL error");
+            for (std::size_t previous = 0; previous < n; ++previous)
+                require(results[n] != results[previous], "Two modes produced the same diagonal");
+        }
+    }
 }
 
 void test_index_only_scaling() {
@@ -216,6 +392,9 @@ int main(int argc, char** argv) {
         require(frame.read && frame.error && frame.integer && frame.tex_parameter, "Missing GLES readback entry points");
         require(Video_Initialize(window, 640, 480, 8, 1) == 0, "Cannot initialize video");
         test_indexed(window);
+        Video_DestroyWindow();
+        require(SDL_InitSubSystem(SDL_INIT_VIDEO) == 0, "Could not initialize video for the shader-only probe");
+        test_shader_filters();
         std::puts("PASS indexed GLES readback, palette/brightness, page flip, scaling and fallbacks");
         return 0;
     } catch (const std::exception& e) {

@@ -46,7 +46,6 @@ void free_global_info() {
 }
 
 void save_user_settings() {
-    if (Sound_DigitalOn()) ::dk::tactics_settings.digital_volume = 1U + static_cast<unsigned>(Sound_GetDigitalVolume());
     ::dk::tactics_settings.scroll_speed = static_cast<std::uint16_t>(::dk::igi_shared.scroll_speed + 1U);
 }
 

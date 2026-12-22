@@ -292,8 +292,8 @@ bool Sound_IsClearedEffect(const SOUND_EFFECT* effect) {
     return !effect->asset;
 }
 
-std::int32_t Sound_StartCacheEffect(std::int32_t slot, SoundVoice* voice, std::int32_t volume,
-    std::int32_t owner, std::int32_t priority, std::int32_t id, std::int32_t loops, std::int32_t pan) {
+static std::int32_t start_cache_effect(std::int32_t slot, SoundVoice* voice, std::int32_t volume,
+    std::int32_t owner, std::int32_t priority, std::int32_t id, std::int32_t loops, std::int32_t pan, audio::VoiceBus bus) {
     assert_sound(slot >= 0, 0x326, original_data::str_005D1BF0, original_data::str_005D1BE0);
     assert_sound(slot < kCacheSlots, 0x327, original_data::str_005D1C34, original_data::str_005D1C14);
     auto* asset = cache()[slot].asset;
@@ -303,7 +303,7 @@ std::int32_t Sound_StartCacheEffect(std::int32_t slot, SoundVoice* voice, std::i
     asset->last_play_ms = now;
     asset->last_volume = volume_word;
     if (!audio::start_voice(voice->channel, cache()[slot].buffer,
-                            static_cast<std::size_t>(asset->bytes), loops, volume, pan)) {
+                            static_cast<std::size_t>(asset->bytes), loops, volume, pan, bus)) {
         log(2, 0x344, original_data::str_005D1C58, original_data::str_005D1C7C, asset->name);
         asset->failed = 1;
         return 0;
@@ -315,12 +315,17 @@ std::int32_t Sound_StartCacheEffect(std::int32_t slot, SoundVoice* voice, std::i
     return 1;
 }
 
+std::int32_t Sound_StartCacheEffect(std::int32_t slot, SoundVoice* voice, std::int32_t volume,
+    std::int32_t owner, std::int32_t priority, std::int32_t id, std::int32_t loops, std::int32_t pan) {
+    return start_cache_effect(slot, voice, volume, owner, priority, id, loops, pan, audio::VoiceBus::Effects);
+}
+
 std::int32_t Sound_GetFreeVoice(std::int32_t priority) {
     return get_free_voice(priority);
 }
 
-std::int32_t Sound_PlaySoundEffect(const SOUND_EFFECT* effect, std::int32_t owner,
-    std::int32_t volume, std::int32_t priority, std::int32_t pan) {
+static std::int32_t play_sound_effect(const SOUND_EFFECT* effect, std::int32_t owner,
+    std::int32_t volume, std::int32_t priority, std::int32_t pan, audio::VoiceBus bus) {
     assert_sound(effect != nullptr, 0x3BB, original_data::str_005D1CA8, original_data::str_005D1CA4);
     if (!digital_on() || !effect->asset) return 1;
     if (owner < -1) {
@@ -337,8 +342,17 @@ std::int32_t Sound_PlaySoundEffect(const SOUND_EFFECT* effect, std::int32_t owne
     if (voice == -1) return 0;
     const auto slot = Sound_HitCache(effect->asset);
     if (slot == -1) return 0;
-    return Sound_StartCacheEffect(slot, &voices()[voice], clamp_level(volume == -1 ? effect->volume : volume),
-        owner, priority, effect->id, effect->loops, clamp_level(pan));
+    return start_cache_effect(slot, &voices()[voice], clamp_level(volume == -1 ? effect->volume : volume),
+        owner, priority, effect->id, effect->loops, clamp_level(pan), bus);
+}
+
+std::int32_t Sound_PlaySoundEffect(const SOUND_EFFECT* effect, std::int32_t owner,
+    std::int32_t volume, std::int32_t priority, std::int32_t pan) {
+    return play_sound_effect(effect, owner, volume, priority, pan, audio::VoiceBus::Effects);
+}
+
+std::int32_t Sound_MusicEffect(const SOUND_EFFECT* effect) {
+    return play_sound_effect(effect, -1, -1, -1, 64, audio::VoiceBus::Music);
 }
 
 std::int32_t Sound_HitCache(SOUND_ASSET* asset) {
@@ -456,7 +470,8 @@ std::int32_t Sound_UpdateReserved(RESERVED_VOICE* reserved) {
 }
 
 void Sound_SetDigitalVolume(std::int32_t volume) {
-    if (digital_on()) audio::set_effects_volume(volume);
+    tactics_settings.digital_volume = clamp_level(volume);
+    audio::set_effects_volume(tactics_settings.digital_volume);
 }
 
 std::int32_t Sound_GetDigitalVolume() {
@@ -477,7 +492,8 @@ std::uint32_t Sound_GetCDTrackCount() {
 }
 
 void Sound_SetCdVolume(std::int32_t volume) {
-    if (cd_enabled()) audio::set_music_volume(volume);
+    music_volume = clamp_level(volume);
+    audio::set_music_volume(music_volume);
 }
 
 std::int32_t Sound_GetCdVolume() {
@@ -591,6 +607,8 @@ std::int32_t Sound_Init(std::int32_t digital, std::int32_t cd) {
     if (digital || cd) {
         if (audio::open(cd != 0)) {
             standalone_startup_stage("SDL2_mixer audio device opened");
+            Sound_SetDigitalVolume(tactics_settings.digital_volume);
+            Sound_SetCdVolume(music_volume);
             if (digital) {
                 digital_on() = 1;
                 voice_count() = kVoiceSlots;

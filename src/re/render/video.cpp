@@ -1,4 +1,5 @@
 #include "render/video.h"
+#include "render/video_display.h"
 #ifdef DARKREIGN_PORTMASTER
 #include "platform/handheld_input.h"
 #include "platform/handheld_options.h"
@@ -100,6 +101,7 @@ struct SdlState {
     POINT title_drag_origin{};
     HMONITOR move_monitor = nullptr;
     bool move_pending = false;
+    bool title_drag_finished = false;
 #endif
     RECT cursor_viewport{};
     video_gl::Viewport viewport{};
@@ -113,6 +115,11 @@ struct SdlState {
     bool sdl_video_initialized = false;
     bool app_registered = false;
     bool borderless_fullscreen = false;
+    int display_index = -1;
+    int preferred_scale = 1;
+    int display_scale = 1;
+    sdl_video::ScalingFilter scaling_filter = sdl_video::ScalingFilter::Off;
+    sdl_video::DisplaySettings windowed_settings;
     std::atomic<bool> mouse_released{false};
     Uint8 recapture_button = 0;
     int offscreen_depth = 8;
@@ -395,7 +402,7 @@ bool pointer_inside_client() {
 }
 
 std::pair<int, int> gameplay_frame_size_for_drawable(int drawable_w, int drawable_h) noexcept {
-    const int scale = std::clamp(sdl_video::GetConfig().scale, 1, 4);
+    const int scale = g_sdl.display_scale;
     return {
         (std::max)(640, drawable_w / scale),
         (std::max)(480, drawable_h / scale),
@@ -520,12 +527,28 @@ BOOL WINAPI get_uncaptured_cursor_position(POINT* point) {
     return TRUE;
 }
 
-bool use_gpu_indexed_locked() noexcept {
+using sdl_video::ScalingFilter;
+
+bool linear_filter(ScalingFilter filter) noexcept {
+    return filter == ScalingFilter::Off && sdl_video::GetConfig().linear_filter;
+}
+
+bool use_gpu_indexed_locked(ScalingFilter filter) noexcept {
 #ifdef _WIN32
+    (void)filter;
     return false;
 #else
-    return g_sdl.offscreen_depth == 8 && !sdl_video::GetConfig().linear_filter;
+    return g_sdl.offscreen_depth == 8 && !linear_filter(filter);
 #endif
+}
+
+bool use_gpu_indexed_locked() noexcept { return use_gpu_indexed_locked(g_sdl.scaling_filter); }
+
+bool allocate_output_texture(int w, int h, ScalingFilter filter, std::string& error) {
+    const auto format = use_gpu_indexed_locked(filter) ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
+    if (!g_sdl.presenter.AllocateFrame(w, h, linear_filter(filter), error, format)) return false;
+    g_sdl.palette_dirty = true;
+    return true;
 }
 
 bool present_locked(bool pace_flip, std::string* error = nullptr) {
@@ -560,9 +583,93 @@ bool present_locked(bool pace_flip, std::string* error = nullptr) {
     return true;
 }
 
+using sdl_video::DisplayMode;
+using sdl_video::DisplaySettings;
+using sdl_video::Resolution;
+
+DisplayMode window_mode() {
+    const auto flags = SDL_GetWindowFlags(g_sdl.window);
+    if (flags & SDL_WINDOW_FULLSCREEN) return DisplayMode::Fullscreen;
+    return (flags & SDL_WINDOW_BORDERLESS) ? DisplayMode::Borderless : DisplayMode::Windowed;
+}
+
+int window_display() {
+    return std::max(0, SDL_GetWindowDisplayIndex(g_sdl.window));
+}
+
+SDL_Rect client_area(int screen, DisplayMode mode) {
+    SDL_Rect area{};
+    if (mode == DisplayMode::Fullscreen || SDL_GetDisplayUsableBounds(screen, &area) != 0) {
+        if (SDL_GetDisplayBounds(screen, &area) != 0) return {};
+    }
+    if (mode == DisplayMode::Windowed && g_sdl.window && window_mode() == DisplayMode::Windowed) {
+        int top{}, left{}, bottom{}, right{};
+        if (SDL_GetWindowBordersSize(g_sdl.window, &top, &left, &bottom, &right) == 0) {
+            area.x += left;
+            area.y += top;
+            area.w -= left + right;
+            area.h -= top + bottom;
+        }
+    }
+    return area;
+}
+
+DisplaySettings current_display_settings() {
+    DisplaySettings result;
+    SDL_GetWindowSize(g_sdl.window, &result.resolution.width, &result.resolution.height);
+    result.screen = window_display();
+    result.mode = window_mode();
+    result.scale = g_sdl.display_scale;
+    result.filter = g_sdl.scaling_filter;
+    return result;
+}
+
+void fit_window_to_display(bool contain_position, bool center_position = false) {
+    const auto actual = current_display_settings();
+    const auto area = client_area(actual.screen, actual.mode);
+    if (area.w <= 0 || area.h <= 0) return;
+    const bool screen_changed = actual.screen != g_sdl.display_index;
+    g_sdl.display_index = actual.screen;
+    const Resolution limit{area.w, area.h};
+    auto fitted = sdl_video::FitResolution(actual.resolution, limit);
+    if (actual.mode != DisplayMode::Fullscreen &&
+        !(SDL_GetWindowFlags(g_sdl.window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED))) {
+        int min_width{}, min_height{};
+        SDL_GetWindowMinimumSize(g_sdl.window, &min_width, &min_height);
+        const Resolution minimum{std::min(640, area.w), std::min(480, area.h)};
+        if (minimum != Resolution{min_width, min_height})
+            SDL_SetWindowMinimumSize(g_sdl.window, minimum.width, minimum.height);
+        fitted.width = std::max(fitted.width, minimum.width);
+        fitted.height = std::max(fitted.height, minimum.height);
+        if (fitted != actual.resolution)
+            SDL_SetWindowSize(g_sdl.window, fitted.width, fitted.height);
+        if (center_position || contain_position || screen_changed || fitted != actual.resolution) {
+            sdl_video::Position position{};
+            SDL_GetWindowPosition(g_sdl.window, &position.x, &position.y);
+            const auto inside = center_position
+                ? sdl_video::CenterPosition({area.x, area.y}, limit, fitted)
+                : sdl_video::FitPosition(position, {area.x, area.y}, limit, fitted);
+            if (inside != position) SDL_SetWindowPosition(g_sdl.window, inside.x, inside.y);
+        }
+    }
+    const auto capacity = actual.mode == DisplayMode::Fullscreen ? fitted : limit;
+    g_sdl.display_scale = sdl_video::FitScale(g_sdl.preferred_scale, capacity);
+}
+
+void queue_gameplay_resize() {
+    if (!g_sdl.dynamic_gameplay_mode) return;
+    int dw{}, dh{};
+    SDL_GL_GetDrawableSize(g_sdl.window, &dw, &dh);
+    const auto [target_w, target_h] = gameplay_frame_size_for_drawable(dw, dh);
+    g_sdl.pending_gameplay_width = target_w;
+    g_sdl.pending_gameplay_height = target_h;
+    g_sdl.gameplay_resize_pending = target_w != g_sdl.frame_width || target_h != g_sdl.frame_height;
+}
+
 #ifdef _WIN32
 void finish_title_drag(HWND window) {
     g_sdl.title_drag_active = false;
+    g_sdl.title_drag_finished = true;
     g_sdl.move_monitor = nullptr;
     if (GetCapture() == window) ReleaseCapture();
     if (g_sdl.move_pending) {
@@ -697,6 +804,42 @@ void convert_primary_to_rgba_locked() {
             }
         }
     }
+}
+
+bool set_scaling_filter_locked(ScalingFilter filter, std::string& error) {
+    const auto previous = g_sdl.scaling_filter;
+    if (filter == previous) return true;
+    const auto restore_previous = [&] {
+        std::string ignored;
+        g_sdl.presenter.SetScalingFilter(previous, ignored);
+        return false;
+    };
+    if (!g_sdl.presenter.SetScalingFilter(filter, error)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "%s unavailable; using OFF: %s", sdl_video::ScalingFilterName(filter), error.c_str());
+        filter = ScalingFilter::Off;
+        std::string ignored;
+        if (!g_sdl.presenter.SetScalingFilter(filter, ignored)) return restore_previous();
+    }
+    const bool indexed = use_gpu_indexed_locked(filter);
+    if (g_sdl.presenter.HasFrame() &&
+        (indexed != use_gpu_indexed_locked(previous) || linear_filter(filter) != linear_filter(previous))) {
+        std::vector<std::uint32_t> rgba;
+        if (!indexed && g_sdl.rgba_buffer.empty()) {
+            try {
+                rgba.resize(static_cast<std::size_t>(g_sdl.frame_width) * g_sdl.frame_height);
+            } catch (const std::bad_alloc&) {
+                error = "Could not allocate the RGBA frame buffer";
+                return restore_previous();
+            }
+        }
+        if (!allocate_output_texture(g_sdl.frame_width, g_sdl.frame_height, filter, error)) {
+            return restore_previous();
+        }
+        if (!rgba.empty() || indexed) g_sdl.rgba_buffer.swap(rgba);
+    }
+    g_sdl.scaling_filter = filter;
+    convert_primary_to_rgba_locked();
+    return true;
 }
 
 void rebuild_palette_lut_locked(int first, int count) {
@@ -932,9 +1075,13 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
         if (cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
 
+    const Resolution requested{640 * scale, 480 * scale};
+    const auto area = client_area(0, cfg.borderless ? DisplayMode::Borderless : DisplayMode::Windowed);
+    const auto initial = area.w > 0 && area.h > 0
+        ? sdl_video::FitResolution(requested, {area.w, area.h}) : requested;
     std::string info, error;
     g_sdl.window = video_gl::Presenter::CreateGlWindow(
-        (title && *title) ? title : "Dark Reign", 640 * scale, 480 * scale, flags, error);
+        (title && *title) ? title : "Dark Reign", initial.width, initial.height, flags, error);
     if (!g_sdl.window || !g_sdl.presenter.Open(g_sdl.window, info, error)) return fail(error);
     standalone_startup_stage(info.c_str());
 #ifdef DARKREIGN_PORTMASTER
@@ -948,7 +1095,11 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
 #endif
 
     g_sdl.borderless_fullscreen = cfg.fullscreen;
-    SDL_SetWindowMinimumSize(g_sdl.window, 640, 480);
+    g_sdl.display_index = -1;
+    g_sdl.preferred_scale = scale;
+    g_sdl.scaling_filter = ScalingFilter::Off;
+    g_sdl.windowed_settings = {initial, cfg.borderless ? DisplayMode::Borderless : DisplayMode::Windowed,
+                              scale, window_display()};
 
 #ifdef _WIN32
     SDL_SysWMinfo wm{};
@@ -979,6 +1130,7 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
     SDL_ShowCursor(SDL_DISABLE);
     g_sdl.uncaptured_cursor.store(cfg.no_mouse_capture, std::memory_order_release);
 #endif
+    fit_window_to_display(true);
     update_window_rect_locked();
     g_sdl.has_window.store(true, std::memory_order_release);
     return g_sdl.hwnd;
@@ -1084,23 +1236,148 @@ bool Video_ReleaseMouse() {
     return true;
 }
 
-void Video_ToggleFullscreen() {
+namespace sdl_video {
+
+std::vector<Screen> GetScreens() {
+    std::vector<Screen> screens;
+    for (int i = 0, count = SDL_GetNumVideoDisplays(); i < count; ++i) {
+        SDL_DisplayMode desktop{};
+        const char* name = SDL_GetDisplayName(i);
+        SDL_GetDesktopDisplayMode(i, &desktop);
+        screens.push_back({name ? name : "", {desktop.w, desktop.h}});
+    }
+    return screens;
+}
+
+std::vector<Resolution> GetResolutions(int screen, DisplayMode mode) {
+    const auto area = client_area(screen, mode);
+    SDL_DisplayMode desktop{};
+    const bool native_mode = mode == DisplayMode::Fullscreen && SDL_GetDesktopDisplayMode(screen, &desktop) == 0;
+    const Resolution limit = native_mode ? Resolution{desktop.w, desktop.h} : Resolution{area.w, area.h};
+    const Resolution minimum = mode == DisplayMode::Fullscreen
+        ? Resolution{1, 1} : Resolution{std::min(640, limit.width), std::min(480, limit.height)};
+    std::vector<Resolution> sizes;
+    const auto add = [&](Resolution resolution) {
+        if (resolution.width >= minimum.width && resolution.height >= minimum.height &&
+            FitResolution(resolution, limit) == resolution) sizes.push_back(resolution);
+    };
+    for (int i = 0, count = SDL_GetNumDisplayModes(screen); i < count; ++i) {
+        SDL_DisplayMode available{};
+        if (SDL_GetDisplayMode(screen, i, &available) == 0) add({available.w, available.h});
+    }
+    if (mode == DisplayMode::Fullscreen) {
+        if (native_mode) add({desktop.w, desktop.h});
+    } else {
+        for (int scale = 1; scale <= 4; ++scale) add({640 * scale, 480 * scale});
+        add(limit);
+    }
+    std::sort(sizes.begin(), sizes.end(), [](auto a, auto b) {
+        return std::pair{a.width, a.height} < std::pair{b.width, b.height};
+    });
+    sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+    return sizes;
+}
+
+DisplaySettings GetDisplaySettings() {
+    if (!is_main_thread() || !g_sdl.window) return {};
+    return current_display_settings();
+}
+
+namespace {
+
+bool set_display(DisplaySettings settings, DisplaySettings previous) {
+    auto* window = g_sdl.window;
+    const bool fullscreen = settings.mode == DisplayMode::Fullscreen;
+    const bool windowed = settings.mode == DisplayMode::Windowed;
+    SDL_DisplayMode desktop{}, selected{};
+    Uint32 fullscreen_flag{};
+    if (fullscreen) {
+        if (SDL_GetDesktopDisplayMode(settings.screen, &desktop) != 0) return false;
+        fullscreen_flag = SDL_WINDOW_FULLSCREEN_DESKTOP;
+        const Resolution native{desktop.w, desktop.h};
+        if (settings.resolution != native && FitResolution(settings.resolution, native) == settings.resolution) {
+            for (int i = 0, count = SDL_GetNumDisplayModes(settings.screen); i < count; ++i) {
+                SDL_DisplayMode available{};
+                if (SDL_GetDisplayMode(settings.screen, i, &available) == 0 &&
+                    settings.resolution == Resolution{available.w, available.h}) {
+                    selected = available;
+                    fullscreen_flag = SDL_WINDOW_FULLSCREEN;
+                    break;
+                }
+            }
+        }
+    }
+    if (previous.mode == DisplayMode::Fullscreen && SDL_SetWindowFullscreen(window, 0) != 0) return false;
+    if (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(window);
+    SDL_SetWindowBordered(window, windowed ? SDL_TRUE : SDL_FALSE);
+    SDL_SetWindowResizable(window, windowed ? SDL_TRUE : SDL_FALSE);
+    if (!fullscreen || settings.screen != previous.screen) {
+        const auto area = client_area(settings.screen, fullscreen ? DisplayMode::Borderless : settings.mode);
+        const auto fitted = FitResolution(settings.resolution, {area.w, area.h});
+        if (fitted.width <= 0 || fitted.height <= 0) return false;
+        Position position{};
+        SDL_GetWindowPosition(window, &position.x, &position.y);
+        const auto inside = settings.screen != previous.screen || settings.resolution != previous.resolution
+            ? CenterPosition({area.x, area.y}, {area.w, area.h}, fitted)
+            : FitPosition(position, {area.x, area.y}, {area.w, area.h}, fitted);
+        SDL_SetWindowMinimumSize(window, std::min(640, fitted.width), std::min(480, fitted.height));
+        SDL_SetWindowSize(window, fitted.width, fitted.height);
+        if (inside != position) SDL_SetWindowPosition(window, inside.x, inside.y);
+    }
+    if (fullscreen && (SDL_SetWindowDisplayMode(window, selected.w ? &selected : nullptr) != 0 ||
+                       SDL_SetWindowFullscreen(window, fullscreen_flag) != 0)) return false;
+    return true;
+}
+
+} // namespace
+
+bool ApplyDisplaySettings(DisplaySettings settings) {
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
-    if (!g_sdl.window || !is_main_thread()) return;
-    // SDL can send WM_SIZE synchronously while the video mutex is held.
-    const LiveResizeGuard guard;
-    g_sdl.borderless_fullscreen = !g_sdl.borderless_fullscreen;
-    const Uint32 flag = g_sdl.borderless_fullscreen ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0U;
-    if (SDL_SetWindowFullscreen(g_sdl.window, flag) != 0) {
-        g_sdl.borderless_fullscreen = !g_sdl.borderless_fullscreen;
-        return;
+    if (!g_sdl.window || !is_main_thread()) return false;
+    const int count = SDL_GetNumVideoDisplays();
+    if (settings.screen < 0 || settings.screen >= count || !ScalingFilterAvailable(settings.filter)) return false;
+    const LiveResizeGuard guard; // SDL can synchronously send WM_SIZE.
+    const auto previous = current_display_settings();
+    const bool geometry_changed = previous.screen != settings.screen || previous.resolution != settings.resolution;
+    const bool changed = previous.mode != settings.mode || geometry_changed;
+    std::string error;
+    const bool applied = (!changed || set_display(settings, previous)) && set_scaling_filter_locked(settings.filter, error);
+    if (applied) {
+        if (previous.mode != DisplayMode::Fullscreen && settings.mode == DisplayMode::Fullscreen)
+            g_sdl.windowed_settings = previous;
+        const auto actual = current_display_settings();
+        g_sdl.preferred_scale = FitScale(settings.scale, actual.resolution);
+    } else {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Could not apply display settings: %s",
+                    error.empty() ? SDL_GetError() : error.c_str());
+        if (changed) set_display(previous, current_display_settings());
     }
-    if (g_sdl.borderless_fullscreen) {
-        recapture_mouse();
-    } else if (sdl_video::GetConfig().borderless) {
-        SDL_SetWindowBordered(g_sdl.window, SDL_FALSE);
-    }
+    g_sdl.borderless_fullscreen = window_mode() == DisplayMode::Fullscreen;
+    const bool center = applied && (geometry_changed || previous.scale != g_sdl.preferred_scale);
+    fit_window_to_display(true, center);
+    if (g_sdl.borderless_fullscreen) recapture_mouse();
+    queue_gameplay_resize();
     present_locked(false);
+    return applied;
+}
+
+} // namespace sdl_video
+
+void Video_ToggleFullscreen() {
+    if (!is_main_thread() || !g_sdl.window) return;
+    const auto current = current_display_settings();
+    auto next = current;
+    if (current.mode == DisplayMode::Fullscreen) {
+        next = g_sdl.windowed_settings;
+        next.screen = current.screen;
+        next.filter = current.filter;
+    } else {
+        SDL_DisplayMode desktop{};
+        if (SDL_GetDesktopDisplayMode(current.screen, &desktop) != 0) return;
+        next.mode = DisplayMode::Fullscreen;
+        next.resolution = {desktop.w, desktop.h};
+    }
+    sdl_video::ApplyDisplaySettings(next);
 }
 
 void Video_ServicePendingPresent() {
@@ -1123,7 +1400,9 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
     bool quit_requested = false;
     bool need_present = false;
     bool geometry_changed = false;
+    bool contain_window = false;
     bool toggle_fullscreen = false;
+    int move_screen = 0;
     const auto window_id = SDL_GetWindowID(g_sdl.window);
     const auto route_button = [&](const SDL_Event& event) {
         int x = event.button.x;
@@ -1148,6 +1427,9 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
         switch (event.type) {
         case SDL_QUIT:
             quit_requested = true;
+            break;
+        case SDL_DISPLAYEVENT:
+            geometry_changed = need_present = contain_window = true;
             break;
         case SDL_WINDOWEVENT:
             if (event.window.windowID != window_id) break;
@@ -1176,6 +1458,7 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
             case SDL_WINDOWEVENT_RESIZED:
             case SDL_WINDOWEVENT_SIZE_CHANGED:
             case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+                contain_window = true;
                 geometry_changed = true;
                 need_present = true;
                 break;
@@ -1189,6 +1472,12 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
         case SDL_KEYDOWN:
         case SDL_KEYUP:
             if (event.key.windowID != window_id) break;
+            if ((event.key.keysym.mod & KMOD_ALT) && (event.key.keysym.mod & KMOD_SHIFT) &&
+                (event.key.keysym.sym == SDLK_LEFT || event.key.keysym.sym == SDLK_RIGHT)) {
+                if (!event.key.repeat && event.type == SDL_KEYDOWN)
+                    move_screen = event.key.keysym.sym == SDLK_LEFT ? -1 : 1;
+                break;
+            }
             if (!event.key.repeat &&
                 event.type == SDL_KEYDOWN &&
                 (event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_KP_ENTER) &&
@@ -1271,6 +1560,10 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
         while (SDL_PollEvent(&event)) handle_event(event);
     }
 
+#ifdef _WIN32
+    if (std::exchange(g_sdl.title_drag_finished, false))
+        geometry_changed = contain_window = true;
+#endif
 #ifdef DARKREIGN_PORTMASTER
     if (!quit_requested) AdvanceController();
 #endif
@@ -1278,19 +1571,22 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
         Video_ToggleFullscreen();
         geometry_changed = true;
     }
+    if (move_screen && !quit_requested) {
+        const int count = SDL_GetNumVideoDisplays();
+        if (count > 1) {
+            auto next = sdl_video::GetDisplaySettings();
+            next.screen = (next.screen + move_screen + count) % count;
+            sdl_video::ApplyDisplaySettings(next);
+            geometry_changed = true;
+        }
+    }
     if (!quit_requested && (need_present || geometry_changed)) {
         std::lock_guard<std::mutex> lock(g_sdl.mutex);
         if (geometry_changed) {
+            const LiveResizeGuard guard;
+            fit_window_to_display(contain_window);
             update_window_rect_locked();
-            if (g_sdl.dynamic_gameplay_mode) {
-                int dw{}, dh{};
-                SDL_GL_GetDrawableSize(g_sdl.window, &dw, &dh);
-                const auto [target_w, target_h] = gameplay_frame_size_for_drawable(dw, dh);
-                g_sdl.pending_gameplay_width = target_w;
-                g_sdl.pending_gameplay_height = target_h;
-                g_sdl.gameplay_resize_pending = target_w != g_sdl.frame_width ||
-                                                target_h != g_sdl.frame_height;
-            }
+            queue_gameplay_resize();
         }
         if (need_present || g_sdl.present_dirty) present_locked(false);
     } else if (!quit_requested) {
@@ -1401,17 +1697,7 @@ bool Video_ResizeFrame(int w, int h) {
     }
 
     std::string error;
-    const bool linear = sdl_video::GetConfig().linear_filter;
-    const auto format = indexed ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
-    if (!g_sdl.presenter.AllocateFrame(w, h, linear, error, format)) {
-        // AllocateFrame releases the old texture even if allocation fails.
-        if (!g_sdl.presenter.AllocateFrame(g_sdl.frame_width, g_sdl.frame_height, linear, error, format)) {
-            lock.unlock();
-            Error_ReportAt(__FILE__, __LINE__, 4, "Could not restore the frame texture: %s", error.c_str());
-        }
-        present_locked(false);
-        return false;
-    }
+    if (!allocate_output_texture(w, h, g_sdl.scaling_filter, error)) return false;
 
     g_sdl.offscreen_buffer.swap(offscreen);
     g_sdl.back_buffer.swap(back);
@@ -1471,8 +1757,7 @@ int Video_Initialize(HWND window, int w, int h, int depth, int mode) {
     const int effective_depth = mode ? depth : 8;
     g_sdl.offscreen_depth = effective_depth;
     const bool indexed = use_gpu_indexed_locked();
-    const auto format = indexed ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
-    if (!g_sdl.presenter.AllocateFrame(w, h, sdl_video::GetConfig().linear_filter, error, format)) {
+    if (!allocate_output_texture(w, h, g_sdl.scaling_filter, error)) {
         return fail(E_FAIL);
     }
 

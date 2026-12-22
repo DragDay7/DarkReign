@@ -21,6 +21,7 @@ std::int32_t Sound_PlaySoundEffect(const SOUND_EFFECT* effect, std::int32_t owne
     std::int32_t volume, std::int32_t priority, std::int32_t pan);
 std::int32_t Sound_HitCache(SOUND_ASSET* asset);
 std::int32_t Sound_Effect(const SOUND_EFFECT* effect, std::int32_t owner);
+std::int32_t Sound_MusicEffect(const SOUND_EFFECT* effect);
 std::int32_t Sound_GetReserved(RESERVED_VOICE* reserved);
 void Sound_ReleaseReserved(RESERVED_VOICE* reserved);
 std::int32_t Sound_PlayReserved(const RESERVED_VOICE* reserved, const SOUND_EFFECT* effect);

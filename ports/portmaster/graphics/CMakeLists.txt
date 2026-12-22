@@ -27,7 +27,10 @@ endif()
 set(engine_source "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/re")
 add_library(darkreign-portmaster-sdl INTERFACE)
 target_link_libraries(darkreign-portmaster-sdl INTERFACE "${present_sdl}")
-add_library(darkreign-portmaster-video STATIC "${engine_source}/render/video.cpp" "${engine_source}/platform/video_gl.cpp")
+add_library(darkreign-portmaster-video STATIC
+    "${engine_source}/render/video.cpp"
+    "${engine_source}/platform/video_gl.cpp"
+    "${engine_source}/platform/video_gl_filters.cpp")
 target_compile_features(darkreign-portmaster-video PUBLIC cxx_std_20)
 target_include_directories(darkreign-portmaster-video PUBLIC "${engine_source}")
 target_link_libraries(darkreign-portmaster-video PUBLIC darkreign-portmaster-sdl)

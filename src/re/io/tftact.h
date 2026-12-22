@@ -4,6 +4,8 @@
 
 namespace dk {
 
+namespace sdl_video { struct DisplaySettings; }
+
 std::int32_t Textfile_ParseINI(const char* filename);
 std::int32_t CFG_GetString(const char* section, const char* key, const char* fallback,
                                       char* output, std::uint32_t capacity);
@@ -15,6 +17,10 @@ void CFG_ParseLoggingVerbosity();
 void CFG_ParseMultiSerial();
 void CFG_ParseMultiModem();
 std::int32_t Textfile_SaveUserSettings();
+bool Textfile_SaveGameplaySettings();
+bool Textfile_SaveAudioSettings();
+bool Textfile_LoadDisplaySettings(sdl_video::DisplaySettings& settings);
+bool Textfile_SaveDisplaySettings(const sdl_video::DisplaySettings& settings);
 std::int32_t Textfile_ModifyPlayerName(const char* name);
 std::int32_t Textfile_ModifyActiveNetServer(const char* server);
 std::int32_t Textfile_ClearActiveNetServerScan();

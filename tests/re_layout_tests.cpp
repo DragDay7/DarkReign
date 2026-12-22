@@ -278,54 +278,30 @@ int main() {
         dk::sdl_video::Config config;
         CHECK(!config.fullscreen && !config.borderless && config.scale == 1 && !config.linear_filter &&
               !config.no_mouse_capture);
-        const std::string quoted = R"(-map="a --fullscreen b" -sound=0)";
-        std::string command = "--fullscreen --scale=2 --linear " + quoted;
+        const std::string quoted = R"(-map="a --linear b" -sound=0)";
+        std::string command = "--linear " + quoted;
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command == quoted);
-        CHECK(config.fullscreen && config.scale == 2 && config.linear_filter);
-        const std::string invalid = "--scale=0 --scale=5 --fullscreen-extra";
-        command = invalid;
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::None &&
-              command == invalid && config.scale == 2);
-        command = "--fullscreen --windowed --nearest";
+        CHECK(config.linear_filter);
+        command = "--nearest";
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command.empty());
-        CHECK(!config.fullscreen && !config.linear_filter);
+        CHECK(!config.linear_filter);
 
-        command = "--borderless";
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command.empty());
-        CHECK(config.borderless && !config.fullscreen);
-        for (int scale = 1; scale <= 4; ++scale) {
-            config = {};
-            command = "--borderless --scale=" + std::to_string(scale);
-            CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command.empty());
-            CHECK(config.borderless && !config.fullscreen && config.scale == scale);
-        }
-        command = "--fullscreen --borderless";
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command.empty());
-        CHECK(config.borderless && !config.fullscreen);
-        command = "--borderless --windowed";
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command.empty());
-        CHECK(!config.borderless && !config.fullscreen);
-        command = "--borderless --fullscreen";
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command.empty());
-        CHECK(!config.borderless && config.fullscreen);
-        const std::string borderless_lookalikes = R"(-map="a --borderless b" --borderless-extra)";
-        command = borderless_lookalikes;
+        const std::string former_overrides = "--fullscreen --windowed --borderless --scale=2";
+        command = former_overrides;
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::None &&
-              command == borderless_lookalikes && !config.borderless && config.fullscreen);
+              command == former_overrides && !config.fullscreen && !config.borderless && config.scale == 1);
 
         command = R"(-map="a --no-mouse-capture b" --no-mouse-capture)";
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && config.no_mouse_capture);
         CHECK(command == R"(-map="a --no-mouse-capture b")");
 
-        for (const auto* retired : {"--software-renderer", R"(--windowed "--software-renderer" -sound=0)"}) {
+        for (const auto* retired : {"--software-renderer", R"(--nearest "--software-renderer" -sound=0)"}) {
             command = retired;
             CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::RetiredSoftwareRenderer);
         }
         const std::string lookalikes =
             R"(-map="a --software-renderer b" -path="--software-renderer" --software-renderer-extra)";
-        command = "--scale=4 " + lookalikes;
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured &&
-              command == lookalikes && config.scale == 4);
+        command = lookalikes;
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::None && command == lookalikes);
     }
 

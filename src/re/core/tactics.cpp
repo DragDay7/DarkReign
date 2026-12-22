@@ -79,6 +79,7 @@
 #include "sim/prereq.h"
 #include "core/random.h"
 #include "platform/sdl_video_options.h"
+#include "render/video_display.h"
 #include "world/region.h"
 #include "save/save.h"
 #include "world/seemap.h"
@@ -1372,6 +1373,19 @@ StartupSettings load_startup_settings(const char* command) {
     return StartupSettings::ready;
 }
 
+void restore_display_settings() {
+    using namespace sdl_video;
+    DisplaySettings saved;
+    if (!Textfile_LoadDisplaySettings(saved)) return;
+
+    const auto screens = GetScreens();
+    if (screens.empty()) return;
+    const auto initial = GetDisplaySettings();
+    if (saved.screen < 0 || saved.screen >= static_cast<int>(screens.size())) saved.screen = initial.screen;
+
+    ApplyDisplaySettings(saved);
+}
+
 } // namespace
 
 int WINAPI Tactics_WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int show) {
@@ -1394,6 +1408,7 @@ int WINAPI Tactics_WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command
     // Video_CreateWindow uses the icon name at 0x005C63D8U; the PE extractor pins it here.
     const HWND window = Video_CreateWindow(instance, window_class_name, nullptr, show);
     if (!window) return 1;
+    restore_display_settings();
     Font_DisableJapaneseFontPalette();
     if (!Tactics_CheckExpansionCredentials(window)) {
         Video_DestroyWindow();
