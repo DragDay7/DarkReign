@@ -37,9 +37,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <string_view>
 
 namespace dk {
@@ -291,12 +293,10 @@ bool Window()
         for (unsigned cycle = 1; cycle <= 4; ++cycle) {
             timer_cycles() = cycle;
             teams()[0].credits = transient && cycle == 2 ? 10 : 0;
-            Observe(Stage::act);
         }
         Observe(Stage::dispatch);
         const auto empty = Seal();
         timer_cycles() = timer_cycles() + 1u;
-        Observe(Stage::act);
         ORDER move{};
         move.type = 3;
         move.command = 6;
@@ -317,14 +317,14 @@ bool Window()
     const auto base_samples = samples;
     bool ok = check(Healthy() && base[0].round == 2 && base[0].cycle == 0 &&
         base[1].round == 3 && base[1].cycle == 4 && base[2].round == 4 &&
-        base[2].cycle == 5 && base_samples.size() == 8, "window boundaries");
-    ok &= check(base_samples[0].stage == Stage::initial && base_samples[5].stage == Stage::dispatch &&
-        base_samples[5].commands == Writer{}.Value() && base_samples[7].commands != Writer{}.Value(),
+        base[2].cycle == 5 && base_samples.size() == 3, "window boundaries");
+    ok &= check(base_samples.size() == 3 && base_samples[0].stage == Stage::initial &&
+        base_samples[1].stage == Stage::dispatch && base_samples[2].stage == Stage::dispatch &&
+        base_samples[1].commands == Writer{}.Value() && base_samples[2].commands != Writer{}.Value(),
         "initial, empty and multi-order samples");
     const auto transient = run(true, false, 0);
-    ok &= check(base[0].hash == transient[0].hash && base[1].hash != transient[1].hash &&
-        base[2].hash == transient[2].hash && Same(base_samples[5].snapshot, samples[5].snapshot),
-        "lost transient divergence");
+    ok &= check(base[0].hash == transient[0].hash && base[1].hash == transient[1].hash &&
+        base[2].hash == transient[2].hash, "transient state changed a round boundary hash");
     const auto holes = run(false, false, 0xff);
     const auto changed = run(false, true, 0);
     ok &= check(base[2].hash == holes[2].hash && base[2].hash != changed[2].hash,
@@ -335,15 +335,14 @@ bool Window()
     Begin(UINT32_MAX);
     ok &= check(Seal().round == UINT32_MAX, "initial near wrap");
     const auto before_wait = samples.size();
-    ok &= check(Active() && samples.size() == before_wait, "waiting adds no samples");
     timer_cycles() = timer_cycles() + 1u;
-    Observe(Stage::act);
+    ok &= check(Active() && samples.size() == before_wait, "advancing a cycle adds no samples");
     Observe(Stage::dispatch);
     const auto wrapped = Seal();
     ok &= check(Healthy() && wrapped.round == 0 && wrapped.cycle == 0, "round/cycle wrap");
     End();
     const auto after_end = samples.size();
-    Observe(Stage::act);
+    Observe(Stage::dispatch);
     RecordOrder(ORDER{});
     ok &= check(!Active() && samples.size() == after_end, "ended observer still active");
 
@@ -353,16 +352,50 @@ bool Window()
     ok &= check(!Healthy(), "invalid snapshot did not fail");
     teams()[0].unit_head = nullptr;
     End();
+    timer_cycles() = 0;
     Begin(2);
     ok &= check(Healthy() && Seal().round == 2, "begin did not clear failed session");
-    for (unsigned round = 3; round < 11; ++round) {
-        for (unsigned act = 0; act < 180; ++act) {
-            timer_cycles() = timer_cycles() + 1u;
-            Observe(Stage::act);
-        }
+    Observe(Stage::dispatch);
+    const auto zero_acts = Seal();
+    ok &= check(Healthy() && zero_acts.round == 3 && zero_acts.cycle == 0, "zero-cycle dispatch");
+    for (unsigned round = 4; round < 1030; ++round) {
+        timer_cycles() = timer_cycles() + 180u;
         Observe(Stage::dispatch);
-        ok &= check(Seal().round == round && Healthy(), "bounded ring wrap");
+        const auto sealed = Seal();
+        if (!check(Healthy() && sealed.round == round && sealed.cycle == timer_cycles(),
+                   "180-cycle dispatch and bounded ring wrap")) {
+            ok = false;
+            break;
+        }
     }
+    End();
+
+    timer_cycles() = 0;
+    Begin(2);
+    Seal();
+    timer_cycles() = 181;
+    Observe(Stage::dispatch);
+    ok &= check(!Healthy(), "accepted a 181-cycle jump");
+    End();
+
+    Begin(2);
+    Seal();
+    Observe(Stage::dispatch);
+    ok &= check(Healthy(), "first dispatch rejected");
+    Observe(Stage::dispatch);
+    ok &= check(!Healthy(), "accepted duplicate dispatch");
+    End();
+
+    Begin(2);
+    Seal();
+    ok &= check(Seal().hash == 0 && !Healthy(), "sealed an empty window");
+    End();
+
+    Begin(2);
+    Seal();
+    Observe(Stage::dispatch);
+    timer_cycles() = timer_cycles() + 1u;
+    ok &= check(Seal().hash == 0 && !Healthy(), "sealed a stale window");
     End();
     return ok;
 }
@@ -785,11 +818,13 @@ bool Sync(const char* packed)
     NET_ROUND_set_interval(200);
     NET_SLOT_init();
     SyncStr_Init();
-    const auto capture = [](bool transient, Summary& sealed) {
+    const auto capture = [](bool divergent, Summary& sealed) {
         Orders_Init();
         timer_cycles() = 0;
         Tactics_SetGameSpeed(20);
         teams()[0].credits = 0;
+        samples.clear();
+        SetSink(Receive);
         Begin(2, true);
         net_round_number() = 2;
         if (!NET_ROUND_pack_orders()) {
@@ -805,10 +840,13 @@ bool Sync(const char* packed)
         }
         for (unsigned cycle = 1; cycle <= 4; ++cycle) {
             timer_cycles() = cycle;
-            teams()[0].credits = transient && cycle == 2 ? 10 : 0;
+            if (divergent && cycle == 2) teams()[0].credits = 10;
             if (cycle == 3) Tactics_SetGameSpeed(30);
-            Observe(Stage::act);
         }
+        ORDER move{};
+        move.type = 3;
+        move.command = 6;
+        RecordOrder(move);
         Observe(Stage::dispatch);
         net_round_number() = 3;
         if (!NET_ROUND_pack_orders()) {
@@ -817,7 +855,7 @@ bool Sync(const char* packed)
         }
         sealed = LastSealed();
         timer_cycles() = 5;
-        Observe(Stage::act);
+        Observe(Stage::dispatch);
         return Healthy() && Compare(sealed, sealed, 1, 1) && !Orders_HasSyncMismatch() &&
                sealed.cycle == 4 && round_wire::Read<std::uint32_t>(payload + round_wire::cycle) == 4 &&
                round_wire::Read<std::uint64_t>(payload + round_wire::hash) == sealed.hash;
@@ -830,28 +868,48 @@ bool Sync(const char* packed)
         fs::remove(path);
         fs::rename("mp-sync.jsonl", path);
     };
-    Summary clean{}, transient{}, repeat{};
+    Summary clean{}, divergent{}, repeat{};
     if (!capture(false, clean)) return false;
     End();
     Orders_Close();
-    if (!capture(true, transient) || clean.hash == transient.hash ||
-        Compare(transient, clean, 1, 1) || !Orders_HasSyncMismatch()) return false;
+    if (!capture(true, divergent) || clean.hash == divergent.hash ||
+        Compare(divergent, clean, 1, 1) || !Orders_HasSyncMismatch()) return false;
     const auto first = read("mp-sync.jsonl");
+    if (samples.size() != 3 || samples[1].commands == Writer{}.Value()) return false;
+    std::ostringstream expected;
+    // The dump lists the failing sealed window before its predecessor.
+    for (const auto& sample : {samples[1], samples[0]}) {
+        expected << "{\"kind\":\"sample\",\"round\":" << sample.round << ",\"cycle\":" << sample.cycle
+                 << ",\"stage\":\"" << (sample.stage == Stage::initial ? "initial" : "dispatch")
+                 << "\",\"world\":\"" << std::hex << std::setfill('0') << std::setw(16) << sample.snapshot.world
+                 << "\",\"commands\":\"" << std::setw(16) << sample.commands << "\",\"domains\":[";
+        const char* separator = "";
+        for (const auto hash : sample.snapshot.domains) {
+            expected << separator << '"' << std::setw(16) << hash << '"';
+            separator = ",";
+        }
+        expected << "]}\n" << std::dec;
+    }
+    expected << "{\"kind\":\"end\",\"samples\":2}\n";
+    const auto header_end = first.find('\n');
+    if (!first.starts_with("{\"kind\":\"mismatch\",\"schema\":1,\"slot\":1,\"team\":1,"
+                           "\"round\":3,\"local_cycle\":4,\"remote_cycle\":4,") ||
+        header_end == std::string::npos || first.substr(header_end + 1) != expected.str()) return false;
     ORDER crc_order{};
     crc_order.type = 0x17;
     crc_order.command = 4;
     round_wire::Write(crc_order.payload, SyncStr_CRC() ^ 1U);
     Orders_InterpretCheckSync(&crc_order);
-    if (Compare(transient, clean, 2, 2) || g_primary_orders.count != 1 || first.empty() ||
+    if (Compare(divergent, clean, 2, 2) || g_primary_orders.count != 1 ||
         read("mp-sync.jsonl") != first) {
         std::fprintf(stderr, "sync supplemental latch: dump bytes=%zu queued=%d\n", first.size(), g_primary_orders.count);
         return false;
     }
-    save("transient.jsonl");
+    save("divergent.jsonl");
     End();
     Orders_Close();
     if (!capture(false, repeat) || clean.hash != repeat.hash ||
-        Compare(repeat, transient, 0, 0) || !Orders_HasSyncMismatch()) return false;
+        Compare(repeat, divergent, 0, 0) || !Orders_HasSyncMismatch()) return false;
     save("clean.jsonl");
     End();
     Orders_Close();
@@ -860,7 +918,7 @@ bool Sync(const char* packed)
     if (!Orders_HasSyncMismatch() || g_primary_orders.count != 1 ||
         read("mp-sync.jsonl").find("\"remote_cycle\":null") == std::string::npos) return false;
     const auto legacy = read("mp-sync.jsonl");
-    Compare(repeat, transient, 1, 1);
+    Compare(repeat, divergent, 1, 1);
     if (g_primary_orders.count != 1 || read("mp-sync.jsonl") != legacy) return false;
     save("legacy.jsonl");
     End();
@@ -1069,7 +1127,8 @@ bool Lobby(const char* packed)
         NET_CRC_request();
         if (!NET_CRC_generate()) return false;
         const auto local = network_player_checksums[host_slot];
-        if (local[32] != 0x7bf05d33u || local[2] == 0 || local[11] == 0 || local[2] == local[11]) return false;
+        if (local[32] != net_compat::Current().combined || local[2] == 0 || local[11] == 0 ||
+            local[2] == local[11]) return false;
         NET_handler_crc(0x5678, local.data()); // Unassigned peer cannot satisfy the wait.
         if (network_crc_received[client_slot] || NET_CRC_wait()) return false;
 

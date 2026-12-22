@@ -738,7 +738,7 @@ void network_checksums(const std::filesystem::path& scratch) {
         write(scenario / name, 'S', index++);
 
     // Raw forward file CRCs start at zero. Word 32 pins the stock
-    // compatibility CRC over DRMP, revision 1 and decoded tables a0a41be9.
+    // compatibility CRC over DRMP, LE32(2) and LE32(0xa0a41be9).
     constexpr Checksums expected{
         0x7A422302U, 0x1A35916CU, 0xC6580BDBU, 0xDADAF5B0U, 0x06B76F07U,
         0x66C0DD69U, 0xBAAD47DEU, 0x5FC521BFU, 0x83A8BB08U,
@@ -747,7 +747,7 @@ void network_checksums(const std::filesystem::path& scratch) {
         0xA1558B95U, 0xC12239FBU, 0x1D4FA34CU,
         0xB09D4A83U, 0xD0EAF8EDU, 0x0C87625AU, 0x10059C31U, 0xCC680686U,
         0xAC1FB4E8U, 0x70722E5FU, 0x951A483EU, 0x4977D289U, 0x290060E7U,
-        0, 0x7BF05D33U,
+        0, 0x9712386DU,
     };
     check(NET_SLOT_init() == 1);
     net_console_is_host() = 1;

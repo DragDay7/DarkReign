@@ -24,7 +24,7 @@ struct Snapshot {
 
 bool Capture(Snapshot& out, std::string& error);
 
-enum class Stage : std::uint8_t { initial, act, dispatch };
+enum class Stage : std::uint8_t { initial = 0, dispatch = 2 };
 struct Summary { std::uint32_t round, cycle; Digest hash; };
 struct Sample {
     Stage stage;

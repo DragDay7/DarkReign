@@ -5,7 +5,7 @@
 
 namespace dk::net_compat {
 
-inline constexpr std::uint32_t kRevision = 1;
+inline constexpr std::uint32_t kRevision = 2;
 struct Fingerprint { std::uint32_t tables, combined; };
 Fingerprint Compute(std::uint32_t revision);
 void Initialize();

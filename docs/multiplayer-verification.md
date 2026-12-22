@@ -16,9 +16,9 @@ The ANet patch keeps primary-address matching first. A host record that matches 
 
 The lobby exchanges the usual content checksums plus the decoded-table fingerprint, which includes the compatibility revision. `NET_CRC_diff_default` distinguishes differences in shared game data or compatibility from differences confined to transferable scenario files. Only a scenario-only mismatch may enter the normal scenario transfer path; changing a base or expansion damage table is not a scenario transfer. Bump the compatibility revision when changing simulation math, decoded-table serialization, order semantics, or the wire format.
 
-The live observer compares sealed round windows, not the current state when a packet happens to arrive. A warning identifies the divergent exchange; compare the two captures to locate the first sampled cycle, stage, and state domain. The supplemental fingerprint covers selected authoritative clock, teams, units, buildings, projectiles, AI and effects state, plus a separate digest of interpreted commands. It is not a complete memory comparison. Replay metadata includes SHA-256 identities for the staged gameplay inputs and recorded commands. The private stage additionally verifies executable, library and asset hashes.
+With compatibility revision `2`, production builds take one initial hash at cycle 0 (`Stage::initial`) and then hash once per network round after interpreting orders (`Stage::dispatch`). At the qualification cadence of four acts per round, this cuts world captures from five per round to one, an expected ~5× reduction in multiplayer observer hashing overhead, not a measured frame-time speedup. The live observer compares sealed round windows, not the current state when a packet happens to arrive. A warning identifies the divergent exchange; compare the captures to locate the first divergent sampled round, cycle, and state domain. The supplemental fingerprint covers selected authoritative clock, teams, units, buildings, projectiles, AI and effects state, plus a separate digest of interpreted commands. It is not a complete memory comparison. Replay metadata includes SHA-256 identities for the staged gameplay inputs and recorded commands. The private stage additionally verifies executable, library and asset hashes.
 
-The live negative control changed only the sampled AI account state at act 37. The first different exchange was round 9, sealed at act 42; the two captures localized the first difference to the AI domain at act 37, with matching legacy CRC.
+In the per-act qualification sweep, the live negative control changed only the sampled AI account state at act 37. The first different exchange was round 9, sealed at act 42; the two captures localized the first difference to the AI domain at act 37, with matching legacy CRC. Revision `2` can identify a difference present at the round boundary, but cannot pinpoint the exact act or detect a transient state difference that resolves before dispatch.
 
 ## Offline regression verification
 
@@ -34,7 +34,7 @@ These cover canonical world-state encoding, IEEE-754 floating-point and AI arith
 
 ## Endurance hashing cost (measured during qualification)
 
-These are observer measurements only, not whole-frame or network timings. Each edition had 125,001 hash samples, 908 peak actors, and about 34.6 MB of trace. No hash sample exceeded the 50 ms budget. Values are ranges across the two editions.
+These are historical observer measurements from the per-act qualification sweep, not revision `2` measurements or whole-frame or network timings. Each edition had 125,001 hash samples, 908 peak actors, and about 34.6 MB of trace. No hash sample exceeded the 50 ms budget. Values are ranges across the two editions.
 
 | Target and compiler | Median (ms) | p95 (ms) | Max (ms) | Total (s) |
 |---|---:|---:|---:|---:|

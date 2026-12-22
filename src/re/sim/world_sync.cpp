@@ -502,8 +502,6 @@ struct Window {
     Summary summary{};
     Writer digest;
     std::size_t first = 0, count = 0;
-    unsigned acts = 0;
-    Stage last{};
     bool sealed = false;
 };
 
@@ -609,9 +607,7 @@ void Observe(Stage stage)
     const auto cycle = static_cast<std::uint32_t>(timer_cycles());
     const bool valid =
         (stage == Stage::initial && observer.initial) ||
-        (stage == Stage::act && (!w.count || w.last == Stage::act) &&
-         cycle == w.summary.cycle + 1u && ++w.acts <= 180) ||
-        (stage == Stage::dispatch && (!w.count || w.last == Stage::act) && cycle == w.summary.cycle);
+        (stage == Stage::dispatch && !w.count && cycle - w.summary.cycle <= 180u);
     if (!valid) { observer.error = "invalid simulation window timing"; return; }
     if (std::ranges::any_of(observer.windows, [](const Window& window) {
             return window.count != 0 && window.first == observer.next;
@@ -629,7 +625,6 @@ void Observe(Stage stage)
     w.digest.U64(sample.snapshot.world);
     w.digest.U64(sample.commands);
     w.summary.cycle = cycle;
-    w.last = stage;
     ++w.count;
     observer.samples[observer.next] = sample;
     observer.next = (observer.next + 1) % observer.samples.size();
@@ -735,12 +730,12 @@ bool DumpMismatch(int slot, int team, Summary local, Summary remote,
     std::size_t count = 0;
     for (std::size_t distance = observer.windows.size(); distance != 0; --distance) {
         const auto& window = observer.windows[(observer.current + distance) % observer.windows.size()];
-        // The current window and any acts after the failing send are not
-        // evidence for that sealed comparison.
+        // Only sealed samples from the failing round and its predecessor
+        // are evidence for this comparison.
         if (!window.sealed || local.round - window.summary.round > 1u) continue;
         for (std::size_t i = 0; i < window.count; ++i) {
             const auto& s = observer.samples[(window.first + i) % observer.samples.size()];
-            const char* stage = s.stage == Stage::initial ? "initial" : s.stage == Stage::act ? "act" : "dispatch";
+            const char* stage = s.stage == Stage::initial ? "initial" : "dispatch";
             out << "{\"kind\":\"sample\",\"round\":" << s.round << ",\"cycle\":" << s.cycle
                 << ",\"stage\":\"" << stage << "\",\"world\":\"" << std::hex << std::setw(16)
                 << s.snapshot.world << "\",\"commands\":\"" << std::setw(16) << s.commands

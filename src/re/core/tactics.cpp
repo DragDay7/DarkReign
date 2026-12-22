@@ -1796,7 +1796,6 @@ void Tactics_Act() {
     Sound_CheckCD();
     report(6, original_data::str_005C69A8, elapsed + now() - start);
     timer_cycles() = timer_cycles() + 1;
-    ::dk::world_sync::Observe(::dk::world_sync::Stage::act);
 }
 
 std::uint8_t Tactics_IsTime(TACTICS_TIMER* timer, int level) {
