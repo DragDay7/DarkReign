@@ -71,6 +71,26 @@ class AssembleTest(unittest.TestCase):
             assemble.make_package(self.inputs, self.output, "testing")
         self.assertFalse(self.output.exists())
 
+    def test_metadata_uses_reconstruction_version(self):
+        project_file = assemble.ROOT / "CMakeLists.txt"
+        read_file = assemble.read_file
+
+        def read_with_test_version(path, *args):
+            if path == project_file:
+                return b"project(DarkReign VERSION 9.8.7 LANGUAGES C CXX)\n"
+            return read_file(path, *args)
+
+        with patch.object(assemble, "read_file", side_effect=read_with_test_version):
+            for layout, prefix in (("testing", "darkreign/"), ("pr", "")):
+                with self.subTest(layout=layout):
+                    assemble.make_package(self.inputs, self.output, layout)
+                    with ZipFile(self.output) as zipped:
+                        port = json.loads(zipped.read(prefix + "port.json"))
+                        self.assertTrue(port["attr"]["desc"].startswith("Based on Dark Reign Reconstruction v9.8.7."))
+                        readme = zipped.read(prefix + "README.md").decode()
+                        self.assertIn("Dark Reign Reconstruction](https://github.com/DragDay7/DarkReign) v9.8.7.",
+                                      readme.split("## Install", 1)[0])
+
     def test_anet_linkage_required(self):
         self.elf[assemble.GAME][0].remove("libanet.so.1")
         with self.assertRaisesRegex(ValueError, r"missing DT_NEEDED: libanet\.so\.1"):

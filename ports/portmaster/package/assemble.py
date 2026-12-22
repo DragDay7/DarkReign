@@ -157,6 +157,15 @@ def make_package(inputs, output, layout):
     files = read_inputs(inputs)
     metadata = {name: read_file(HERE / f"{name}.in").replace(b"\r\n", b"\n")
                 for name in ("port.json", "README.md")}
+    version = re.search(rb"(?im)^project\(DarkReign[ \t]+VERSION[ \t]+([0-9]+(?:\.[0-9]+){1,3})[ \t]",
+                        read_file(ROOT / "CMakeLists.txt"))
+    if version is None:
+        raise ValueError("Missing Dark Reign Reconstruction version in CMakeLists.txt")
+    for name in metadata:
+        token = b"@RECONSTRUCTION_VERSION@"
+        if metadata[name].count(token) != 1:
+            raise ValueError(f"{name}: missing or invalid reconstruction version template token")
+        metadata[name] = metadata[name].replace(token, version[1])
     metadata["gameinfo.xml"] = read_file(HERE / "gameinfo.xml").replace(b"\r\n", b"\n")
     metadata.update({name: files.pop(name) for name in PNG_FILES if name in files})
     for name in PNG_FILES:

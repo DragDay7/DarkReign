@@ -1,6 +1,11 @@
-## Notes
+# Dark Reign
 
-Thanks to [Auran](https://www.auran.com/games/darkreign/drgame.htm) for making an RTS where elevation changes what your units can see.
+**Port based on [Dark Reign Reconstruction](https://github.com/DragDay7/DarkReign) v@RECONSTRUCTION_VERSION@.**
+
+Dark Reign: The Future of War is Auran's 1997 science-fiction strategy game.
+Command the Imperium or the Freedom Guard in real time: gather resources,
+build bases, and direct your forces across the battlefield. This port also
+supports the Rise of the Shadowhand expansion.
 
 ## Install
 
