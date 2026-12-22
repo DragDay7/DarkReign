@@ -766,9 +766,12 @@ void Build_SetHitpoints(BUILDING* building, int hp) {
     building->hp = hp;
 }
 
-void Build_CompleteConstruction(BUILDING* building) {
+static void complete_construction(BUILDING* building, bool replacement) {
     auto* type = building->type;
     int id = add(building->id, 1);
+    // A replacement keeps its building handle, but has no reservation for
+    // units after that historical ID. Allocate those units as new actors.
+    const auto spawn_id = [&] { return replacement ? -1 : id++; };
     building->operational_flags |= 1U;
     for (int i = 0; i < 5; ++i) {
         const auto& resource = resources(type)[i];
@@ -796,9 +799,9 @@ void Build_CompleteConstruction(BUILDING* building) {
     if (auto* unit_type = type->associated_unit) {
         UNIT* unit{};
         if (Units_CanCreateNewAt(unit_type, bx(), by())) {
-            unit = Units_NewAt(unit_type, building->team, id++, bx(), by());
+            unit = Units_NewAt(unit_type, building->team, spawn_id(), bx(), by());
         } else {
-            unit = Units_New(unit_type, building->team, id++);
+            unit = Units_New(unit_type, building->team, spawn_id());
             int x{}, y{};
             if (::dk::Units_ClosestLocation(
                 unit, bx(), by(), &x, &y, 30)) {
@@ -827,7 +830,7 @@ void Build_CompleteConstruction(BUILDING* building) {
         const auto& active = actives[i];
         if (!active.type ||
             !Units_CanCreateNewAt(active.type, add(building->tile_x, active.x / 24), add(building->tile_y, active.y / 24))) continue;
-        if (auto* unit = Units_NewAt(active.type, building->team, id++,
+        if (auto* unit = Units_NewAt(active.type, building->team, spawn_id(),
             add(building->tile_x, active.x / 24), add(building->tile_y, active.y / 24))) {
             unit->pixel_x = subtract(add(multiply(building->tile_x, 24), active.x), 12);
             unit->pixel_y = subtract(add(multiply(building->tile_y, 24), active.y), 12);
@@ -860,6 +863,10 @@ void Build_CompleteConstruction(BUILDING* building) {
     Build_SetFrame(building);
 }
 
+void Build_CompleteConstruction(BUILDING* building) {
+    complete_construction(building, false);
+}
+
 BUILDING* Build_NewAt(BUILDING_TYPE* type, int team, int x, int y) {
     require(type != nullptr, 0x69E, original_data::str_005FAEC4, original_data::str_005FAEC0);
     require(type != nullptr, 0x687, original_data::str_005FAE9C, original_data::str_005FAE98);
@@ -868,7 +875,8 @@ BUILDING* Build_NewAt(BUILDING_TYPE* type, int team, int x, int y) {
     return building;
 }
 
-void Build_NewPtr(BUILDING* building, BUILDING_TYPE* type, int team, int id, int x, int y, int completed) {
+static void new_building(BUILDING* building, BUILDING_TYPE* type, int team, int id,
+                         int x, int y, int completed, bool replacement) {
     const auto extent = type->sprite_extent;
     const int sprite_width = signed_bits(extent, 12), sprite_height = signed_bits(extent >> 12, 12);
     const auto sight = !completed && (type->flags & 0x1000U) ?
@@ -934,12 +942,16 @@ void Build_NewPtr(BUILDING* building, BUILDING_TYPE* type, int team, int id, int
     Fog_SweepBuilding(building);
     building->minimap = Build_AddMiniBuilding(building);
     ++native_building_count();
-    Id_Claim(add(building->id, Build_CountActives(building->type)));
-    if (completed) Build_CompleteConstruction(building);
+    if (!replacement) Id_Claim(add(building->id, Build_CountActives(building->type)));
+    if (completed) complete_construction(building, replacement);
     else {
         Build_SetupTimer(building, type->construction_time);
         play_animation(building, 0, 1);
     }
+}
+
+void Build_NewPtr(BUILDING* building, BUILDING_TYPE* type, int team, int id, int x, int y, int completed) {
+    new_building(building, type, team, id, x, y, completed, false);
 }
 
 BUILDING* Build_NewAtCompleted(BUILDING_TYPE* type, int team, int id, int x, int y) {
@@ -1373,7 +1385,7 @@ void Build_Business() {
         Build_ActuallyDelete(building, 0);
         auto* type = cancel ? saved.type->upgrade_base : saved.type;
         require(type != nullptr, 0x6CA, original_data::str_005FAF14, original_data::str_005FAF10);
-        Build_NewPtr(building, type, saved.team, saved.id, saved.x, saved.y, 1);
+        new_building(building, type, saved.team, saved.id, saved.x, saved.y, 1, true);
         require(building != nullptr, cancel ? 0xD25 : 0xC4F,
             cancel ? original_data::str_005FB338 : original_data::str_005FB30C, cancel ? original_data::str_005FB330 : original_data::str_005FB304);
         if (ap_active() && saved.primary) {
