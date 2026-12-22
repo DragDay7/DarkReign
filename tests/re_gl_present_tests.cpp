@@ -408,8 +408,11 @@ bool BenchmarkPixelFilters() {
         }
     }
 
-    const struct Teardown { ~Teardown() { dk::Video_DestroyWindow(); SetConfig({}); } } teardown;
-    SetConfig({.borderless = true, .no_mouse_capture = true});
+    const struct Teardown {
+        ~Teardown() { dk::Video_DestroyWindow(); dk::Video_SetMouseCapture(true); SetConfig({}); }
+    } teardown;
+    SetConfig({.borderless = true});
+    dk::Video_SetMouseCapture(false);
     const auto hwnd = dk::Video_CreateWindow(nullptr, nullptr, "Dynamic gameplay filter benchmark", SW_SHOWNORMAL);
     REQUIRE(hwnd);
     auto settings = GetDisplaySettings();

@@ -10,7 +10,6 @@ struct Config {
     bool borderless = false;
     int scale = 1;                  // Initial window size multiplier and gameplay resolution divisor (1..4)
     bool linear_filter = false;     // Default: crisp nearest-neighbor scaling
-    bool no_mouse_capture = false;
 };
 
 enum class OptionsResult {
@@ -39,10 +38,6 @@ inline void SetConfig(const Config& config) noexcept { detail::active_config = c
         }
         if (token == "--nearest") {
             config.linear_filter = false;
-            return true;
-        }
-        if (token == "--no-mouse-capture") {
-            config.no_mouse_capture = true;
             return true;
         }
         return false;

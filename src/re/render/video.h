@@ -26,6 +26,8 @@ std::uint32_t Video_MainThreadId() noexcept;
 bool Video_WindowHasFocus() noexcept;
 bool Video_StartupPresentFailed();
 bool Video_MouseReleased() noexcept;
+bool Video_MouseCaptureEnabled() noexcept;
+void Video_SetMouseCapture(bool enabled);
 void Video_SetRelativeMouse(bool enabled);
 bool Video_GetMouseCursor(tagPOINT* point);
 void Video_SetMouseCursor(int x, int y);

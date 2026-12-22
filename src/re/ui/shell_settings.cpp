@@ -7,6 +7,7 @@
 #include "net/net_zlib.h"
 #include "render/backbuf.h"
 #include "render/graph.h"
+#include "render/video.h"
 #include "render/video_display.h"
 #include "ui/shell_redwin.h"
 
@@ -41,6 +42,7 @@ constexpr int slider_width = control_width - 2 * stepper_width - 14;
 constexpr int max_volume = 127;
 
 enum class Tab { Gameplay, Audio, Display };
+enum GameplayRow { speed_row, scroll_row, edge_scroll_row, mouse_capture_row, gameplay_rows };
 enum DisplayRow { resolution_row, mode_row, screen_row, scale_row, filter_row, display_rows };
 
 struct Bounds { int x, y, width, height; };
@@ -50,6 +52,7 @@ struct Settings {
     int speed = default_game_speed;
     int scroll = 20;
     bool edge_scroll = true;
+    bool mouse_capture = true;
     int effects = default_digital_volume;
     int music = default_music_volume;
     Tab tab = Tab::Gameplay;
@@ -64,7 +67,7 @@ struct Settings {
 
     int row_count() const {
         switch (tab) {
-        case Tab::Gameplay: return 3;
+        case Tab::Gameplay: return gameplay_rows;
         case Tab::Audio: return 2;
         case Tab::Display: return display_rows;
         }
@@ -130,9 +133,10 @@ void step_row(int row, int direction) {
         return;
     }
     if (settings.tab == Tab::Gameplay) {
-        if (row == 0) settings.speed = std::clamp(settings.speed + direction, 1, 60);
-        if (row == 1) settings.scroll = std::clamp(settings.scroll + direction, 0, 50);
-        if (row == 2) settings.edge_scroll = !settings.edge_scroll;
+        if (row == speed_row) settings.speed = std::clamp(settings.speed + direction, 1, 60);
+        if (row == scroll_row) settings.scroll = std::clamp(settings.scroll + direction, 0, 50);
+        if (row == edge_scroll_row) settings.edge_scroll = !settings.edge_scroll;
+        if (row == mouse_capture_row) settings.mouse_capture = !settings.mouse_capture;
         return;
     }
     auto& display = settings.display;
@@ -205,6 +209,7 @@ void apply_settings() {
     Tactics_SetGameSpeed(settings.speed);
     tactics_settings.scroll_speed = static_cast<std::uint16_t>(settings.scroll);
     mouse_edge_scroll = settings.edge_scroll;
+    Video_SetMouseCapture(settings.mouse_capture);
     Sound_SetDigitalVolume(settings.effects);
     Sound_SetCdVolume(settings.music);
     const bool gameplay_saved = Textfile_SaveGameplaySettings();
@@ -361,7 +366,7 @@ void draw_settings() {
     centered(settings.tab == Tab::Gameplay ? 11 : 10, 185, 80, "GAMEPLAY");
     centered(settings.tab == Tab::Audio ? 11 : 10, 326, 80, "AUDIO");
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
-    constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL"};
+    constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
     constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER"};
     for (int row = 0; row < settings.row_count(); ++row) {
@@ -373,15 +378,16 @@ void draw_settings() {
             continue;
         }
         if (settings.tab == Tab::Gameplay) {
-            if (row == 0) {
+            if (row == speed_row) {
                 if (settings.speed == default_game_speed) std::snprintf(value, sizeof value, "NORMAL");
                 else std::snprintf(value, sizeof value, "%d", settings.speed);
                 draw_row(row, gameplay[row], value, colors, SliderValue{settings.speed, 1, 60});
-            } else if (row == 1) {
+            } else if (row == scroll_row) {
                 std::snprintf(value, sizeof value, "%d%%", settings.scroll * 2);
                 draw_row(row, gameplay[row], value, colors, SliderValue{settings.scroll, 0, 50});
             } else {
-                draw_row(row, gameplay[row], settings.edge_scroll ? "ON" : "OFF", colors);
+                const bool enabled = row == edge_scroll_row ? settings.edge_scroll : settings.mouse_capture;
+                draw_row(row, gameplay[row], enabled ? "ON" : "OFF", colors);
             }
             continue;
         }
@@ -441,6 +447,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         settings.speed = std::clamp(tactics_settings.speed, 1, 60);
         settings.scroll = std::clamp<int>(tactics_settings.scroll_speed, 0, 50);
         settings.edge_scroll = mouse_edge_scroll;
+        settings.mouse_capture = Video_MouseCaptureEnabled();
         settings.effects = static_cast<int>(tactics_settings.digital_volume);
         settings.music = music_volume;
         settings.display = sdl_video::GetDisplaySettings();
@@ -508,6 +515,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
             settings.speed = default_game_speed;
             settings.scroll = 20;
             settings.edge_scroll = true;
+            settings.mouse_capture = true;
             settings.effects = default_digital_volume;
             settings.music = default_music_volume;
             settings.display = {};

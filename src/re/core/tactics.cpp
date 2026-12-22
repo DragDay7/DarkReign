@@ -743,7 +743,7 @@ void Tactics_InitBaseSystem() {
     trace(4, 0x371, original_data::str_005C5CB4, original_data::str_005C5CD8, ::dk::tactics_save_state.installation_directory);
     trace(4, 0x372, original_data::str_005C5CF4, original_data::str_005C5D18, ::dk::tactics_save_state.data_directory);
     ::dk::Debug_Init();
-    const bool capture_mouse = exclusive && !sdl_video::GetConfig().no_mouse_capture;
+    const bool capture_mouse = exclusive && Video_MouseCaptureEnabled();
     if (!Input_Init(game_window(), static_cast<HINSTANCE>(tactics_application_instance),
                     static_cast<unsigned>(capture_mouse))) {
         report_invalid_state(0x37A, original_data::str_005C5D34, original_data::str_005C5D58);

@@ -922,16 +922,33 @@ bool CheckFramebuffer() {
             Backbuf_UngetBackbuffer();
             Backbuf_Done();
             Video_DestroyWindow();
+            Video_SetMouseCapture(true);
         }
     } teardown;
 
-    sdl_video::Config config{};
-    config.no_mouse_capture = true;
-    sdl_video::SetConfig(config);
+    sdl_video::SetConfig({});
+    Video_SetMouseCapture(false);
     const auto hwnd = Video_CreateWindow(nullptr, nullptr, "Dark Reign dynamic viewport test", SW_SHOWNORMAL);
     REQUIRE(hwnd && Video_Init(hwnd, 640, 480, 8, 1));
+    REQUIRE(!Video_MouseCaptureEnabled() && !Video_FullScreen() && !SDL_GetRelativeMouseMode());
+    Video_SetMouseCapture(true);
+    REQUIRE(Video_MouseCaptureEnabled() && Video_FullScreen());
+    Video_SetMouseCapture(false);
+    REQUIRE(!Video_MouseCaptureEnabled() && !Video_FullScreen() && !SDL_GetRelativeMouseMode());
     auto* const window = SDL_GL_GetCurrentWindow();
     REQUIRE(window);
+    const auto set_focus = [&](Uint8 state, int expected_cursor) {
+        SDL_Event event{};
+        event.type = SDL_WINDOWEVENT;
+        event.window.windowID = SDL_GetWindowID(window);
+        event.window.event = state;
+        REQUIRE(SDL_PushEvent(&event) == 1 && Video_PumpEvents(false, nullptr));
+        REQUIRE(SDL_ShowCursor(SDL_QUERY) == expected_cursor);
+        REQUIRE(!Video_MouseReleased() && !SDL_GetRelativeMouseMode());
+        return true;
+    };
+    REQUIRE(set_focus(SDL_WINDOWEVENT_FOCUS_LOST, SDL_ENABLE));
+    REQUIRE(set_focus(SDL_WINDOWEVENT_FOCUS_GAINED, SDL_DISABLE));
     Backbuf_Init();
     auto* const bitmap = Backbuf_GetBackbuffer();
     REQUIRE(bitmap && bitmap->width == 640 && bitmap->height == 480);
@@ -989,14 +1006,15 @@ bool CheckScaledFramebuffer() {
             Backbuf_UngetBackbuffer();
             Backbuf_Done();
             Video_DestroyWindow();
+            Video_SetMouseCapture(true);
             sdl_video::SetConfig({});
         }
     } teardown;
 
     sdl_video::Config config{};
     config.scale = 2;
-    config.no_mouse_capture = true;
     sdl_video::SetConfig(config);
+    Video_SetMouseCapture(false);
     const auto hwnd = Video_CreateWindow(nullptr, nullptr, "Dark Reign scaled viewport test", SW_SHOWNORMAL);
     REQUIRE(hwnd && Video_Init(hwnd, 640, 480, 8, 1));
     auto* const window = SDL_GL_GetCurrentWindow();

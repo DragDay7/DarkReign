@@ -104,12 +104,15 @@ struct SdlState {
     bool title_drag_finished = false;
 #endif
     RECT cursor_viewport{};
+#ifdef DARKREIGN_PORTMASTER
+    std::optional<PadPoint> uncaptured_handheld_pointer;
+#endif
     video_gl::Viewport viewport{};
     int drawable_width = 0;
     int drawable_height = 0;
     int client_width = 0;
     int client_height = 0;
-    std::atomic<bool> uncaptured_cursor{false};
+    std::atomic<bool> mouse_capture_enabled{true};
     std::atomic<std::uint32_t> main_thread_id{0};
     std::atomic<bool> has_window{false};
     bool sdl_video_initialized = false;
@@ -162,7 +165,10 @@ VideoTouch touch;
 bool stick_owns_pointer{};
 
 void MoveHandheldPointer(PadPoint point) {
-    if (Video_FullScreen()) {
+    if (!Video_MouseCaptureEnabled()) {
+        std::lock_guard<std::mutex> lock(g_sdl.mutex);
+        g_sdl.uncaptured_handheld_pointer = point;
+    } else if (Video_FullScreen()) {
         int x{}, y{};
         unsigned buttons{};
         Mouse_Current(&x, &y, &buttons);
@@ -401,6 +407,11 @@ bool pointer_inside_client() {
 #endif
 }
 
+void update_cursor_visibility(bool focused) {
+    const bool show_system_cursor = Video_MouseReleased() || (!focused && !Video_MouseCaptureEnabled());
+    SDL_ShowCursor(show_system_cursor ? SDL_ENABLE : SDL_DISABLE);
+}
+
 std::pair<int, int> gameplay_frame_size_for_drawable(int drawable_w, int drawable_h) noexcept {
     const int scale = g_sdl.display_scale;
     return {
@@ -437,7 +448,7 @@ bool update_window_rect_locked() {
     g_sdl.client_height = client.bottom;
     g_sdl.viewport = viewport;
 
-    if (sdl_video::GetConfig().no_mouse_capture) {
+    if (!Video_MouseCaptureEnabled()) {
         // The uncaptured desktop cursor is projected onto the game frame.
         const auto map = [&](int x, int y) {
             return video_gl::LogicalToClient(viewport, x, y, frame_w, frame_h,
@@ -509,15 +520,21 @@ void recapture_mouse() {
     }
 
     g_sdl.mouse_released.store(false, std::memory_order_relaxed);
-    SDL_ShowCursor(SDL_DISABLE);
+    update_cursor_visibility(Video_WindowHasFocus());
     if (Video_WindowHasFocus()) Mouse_Acquire();
     if (have_position) Mouse_SetPosition(point.x, point.y);
     standalone_startup_stage("SDL2 mouse recaptured");
 }
 
 BOOL WINAPI get_uncaptured_cursor_position(POINT* point) {
-    if (!cursor_position(point)) return FALSE;
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
+#ifdef DARKREIGN_PORTMASTER
+    if (const auto& pointer = g_sdl.uncaptured_handheld_pointer) {
+        *point = {pointer->x, pointer->y};
+        return TRUE;
+    }
+#endif
+    if (!cursor_position(point)) return FALSE;
     const auto& viewport = g_sdl.cursor_viewport;
     if (g_sdl.frame_width > 0 && g_sdl.frame_height > 0 &&
         viewport.right > viewport.left && viewport.bottom > viewport.top) {
@@ -908,7 +925,6 @@ void destroy_window_locked() {
     g_sdl.presenter.Close();
     release_frame_locked();
     g_sdl.startup_present_failed = false;
-    g_sdl.uncaptured_cursor.store(false, std::memory_order_release);
     if (g_sdl.window) {
 #ifdef _WIN32
         if (g_sdl.window_proc) {
@@ -923,6 +939,9 @@ void destroy_window_locked() {
     g_sdl.mouse_released.store(false, std::memory_order_relaxed);
     g_sdl.recapture_button = 0;
     g_sdl.cursor_viewport = {};
+#ifdef DARKREIGN_PORTMASTER
+    g_sdl.uncaptured_handheld_pointer.reset();
+#endif
     g_sdl.viewport = {};
     g_sdl.drawable_width = g_sdl.drawable_height = g_sdl.client_width = g_sdl.client_height = 0;
     if (g_sdl.sdl_video_initialized) {
@@ -1066,7 +1085,7 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
 
     const auto& cfg = sdl_video::GetConfig();
     const int scale = std::clamp(cfg.scale, 1, 4);
-    if (cfg.no_mouse_capture) SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, Video_MouseCaptureEnabled() ? "1" : "0", SDL_HINT_OVERRIDE);
     Uint32 flags = SDL_WINDOW_SHOWN;
     if (cfg.borderless && !cfg.fullscreen) {
         flags |= SDL_WINDOW_BORDERLESS;
@@ -1114,8 +1133,6 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
     if (!g_sdl.window_proc) {
         return fail("SetWindowLongPtrW: Win32 error " + std::to_string(GetLastError()));
     }
-    SDL_ShowCursor(SDL_DISABLE);
-    g_sdl.uncaptured_cursor.store(cfg.no_mouse_capture, std::memory_order_release);
     if (instance && g_sdl.hwnd) {
         if (HICON icon = LoadIconA(instance, original_data::str_005C63D8)) {
             SendMessageA(g_sdl.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
@@ -1127,9 +1144,8 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
     }
 #else
     g_sdl.hwnd = reinterpret_cast<HWND>(g_sdl.window);
-    SDL_ShowCursor(SDL_DISABLE);
-    g_sdl.uncaptured_cursor.store(cfg.no_mouse_capture, std::memory_order_release);
 #endif
+    update_cursor_visibility(Video_WindowHasFocus());
     fit_window_to_display(true);
     update_window_rect_locked();
     g_sdl.has_window.store(true, std::memory_order_release);
@@ -1157,6 +1173,60 @@ bool Video_WindowHasFocus() noexcept {
 
 bool Video_MouseReleased() noexcept {
     return g_sdl.mouse_released.load(std::memory_order_relaxed);
+}
+
+bool Video_MouseCaptureEnabled() noexcept {
+    return g_sdl.mouse_capture_enabled.load(std::memory_order_acquire);
+}
+
+void Video_SetMouseCapture(bool enabled) {
+    if (g_sdl.window && !is_main_thread()) return;
+    if (Video_MouseCaptureEnabled() == enabled) return;
+    if (!g_sdl.window) {
+        g_sdl.mouse_capture_enabled.store(enabled, std::memory_order_release);
+        return;
+    }
+
+    // Keep the game cursor at the same point when switching between
+    // relative movement and the projected desktop pointer.
+    const bool preserve_position = Video_WindowHasFocus() && full_screen() &&
+                                   Mouse_Installed() && !Video_MouseReleased();
+    int x{}, y{};
+    unsigned buttons{};
+    if (preserve_position) Mouse_Current(&x, &y, &buttons);
+
+    POINT desktop{};
+    bool warp = false;
+    {
+        std::lock_guard<std::mutex> lock(g_sdl.mutex);
+        g_sdl.mouse_capture_enabled.store(enabled, std::memory_order_release);
+        g_sdl.mouse_released.store(false, std::memory_order_relaxed);
+        g_sdl.recapture_button = 0;
+#ifdef DARKREIGN_PORTMASTER
+        g_sdl.uncaptured_handheld_pointer.reset();
+#endif
+        if (update_window_rect_locked() && !enabled && preserve_position && g_sdl.presenter.HasFrame()) {
+            const auto client = video_gl::LogicalToClient(
+                g_sdl.viewport, std::clamp(x, 0, g_sdl.frame_width - 1),
+                std::clamp(y, 0, g_sdl.frame_height - 1), g_sdl.frame_width, g_sdl.frame_height,
+                g_sdl.drawable_width, g_sdl.drawable_height, g_sdl.client_width, g_sdl.client_height);
+            desktop = {client.x, client.y};
+            warp = to_desktop(&desktop);
+        }
+    }
+
+    SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, enabled ? "1" : "0", SDL_HINT_OVERRIDE);
+    if (!enabled) {
+        Video_SetRelativeMouse(false);
+        SDL_SetWindowMouseGrab(g_sdl.window, SDL_FALSE);
+        SDL_CaptureMouse(SDL_FALSE);
+        if (warp) warp_cursor(desktop.x, desktop.y);
+    } else if (preserve_position) {
+        Mouse_SetPosition(x, y);
+    }
+    const bool focused = Video_WindowHasFocus();
+    update_cursor_visibility(focused);
+    if (focused) Mouse_Acquire();
 }
 
 void set_palette_locked(const PALETTEENTRY* entries, int first, int count) {
@@ -1191,17 +1261,17 @@ void Video_SetRelativeMouse(bool enabled) {
 }
 
 bool Video_GetMouseCursor(POINT* point) {
-    if (g_sdl.uncaptured_cursor.load(std::memory_order_acquire)) return get_uncaptured_cursor_position(point) != FALSE;
+    if (!Video_MouseCaptureEnabled()) return get_uncaptured_cursor_position(point) != FALSE;
     return cursor_position(point);
 }
 
 void Video_SetMouseCursor(int x, int y) {
-    if (!g_sdl.uncaptured_cursor.load(std::memory_order_acquire)) warp_cursor(x, y);
+    if (Video_MouseCaptureEnabled()) warp_cursor(x, y);
 }
 
 bool Video_ReleaseMouse() {
     if (!is_main_thread() || !g_sdl.window || g_sdl.borderless_fullscreen ||
-        sdl_video::GetConfig().no_mouse_capture || !full_screen() || Video_MouseReleased()) return false;
+        !Video_MouseCaptureEnabled() || !full_screen() || Video_MouseReleased()) return false;
 
     // Read the logical cursor before handing the pointer back to the desktop.
     POINT desktop_cursor{};
@@ -1231,7 +1301,7 @@ bool Video_ReleaseMouse() {
     SDL_SetWindowMouseGrab(g_sdl.window, SDL_FALSE);
     SDL_CaptureMouse(SDL_FALSE);
     if (move_pointer) warp_cursor(desktop_cursor.x, desktop_cursor.y);
-    SDL_ShowCursor(SDL_ENABLE);
+    update_cursor_visibility(Video_WindowHasFocus());
     standalone_startup_stage("SDL2 mouse released");
     return true;
 }
@@ -1407,8 +1477,11 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
     const auto route_button = [&](const SDL_Event& event) {
         int x = event.button.x;
         int y = event.button.y;
-        if (sdl_video::GetConfig().no_mouse_capture) {
+        if (!Video_MouseCaptureEnabled()) {
             std::lock_guard<std::mutex> lock(g_sdl.mutex);
+#ifdef DARKREIGN_PORTMASTER
+            g_sdl.uncaptured_handheld_pointer.reset();
+#endif
             if (!update_window_rect_locked()) return;
             const auto& viewport = g_sdl.viewport;
             const int dx = MulDiv(x, g_sdl.drawable_width, g_sdl.client_width) - viewport.x;
@@ -1439,6 +1512,7 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
             case SDL_WINDOWEVENT_RESTORED:
+                update_cursor_visibility(event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || Video_WindowHasFocus());
                 if (on_focus_change) on_focus_change(true);
                 need_present = true;
                 geometry_changed = true;
@@ -1446,6 +1520,7 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
             case SDL_WINDOWEVENT_FOCUS_LOST:
             case SDL_WINDOWEVENT_MINIMIZED:
                 g_sdl.recapture_button = 0;
+                update_cursor_visibility(false);
 #ifdef DARKREIGN_PORTMASTER
                 controller_mapping.reset();
                 camera_intent = {};
@@ -1493,7 +1568,15 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
 #endif
         case SDL_MOUSEMOTION:
             if (event.motion.windowID == window_id && event.motion.which != SDL_TOUCH_MOUSEID &&
-                !Video_MouseReleased()) Input_HandleSdlEvent(event);
+                !Video_MouseReleased()) {
+#ifdef DARKREIGN_PORTMASTER
+                if (!Video_MouseCaptureEnabled()) {
+                    std::lock_guard<std::mutex> lock(g_sdl.mutex);
+                    g_sdl.uncaptured_handheld_pointer.reset();
+                }
+#endif
+                Input_HandleSdlEvent(event);
+            }
             break;
         case SDL_MOUSEBUTTONDOWN:
             if (event.button.windowID != window_id || event.button.which == SDL_TOUCH_MOUSEID) break;
@@ -1887,11 +1970,11 @@ int Video_OffScreenPitch() { return pitch(); }
 std::uint8_t* Video_OffScreenPtr() { return pixels(); }
 bool Video_UsesFullscreenMovieMode() noexcept { return full_screen() != 0; }
 int Video_FullScreen() {
-    return sdl_video::GetConfig().no_mouse_capture ? 0 : full_screen();
+    return Video_MouseCaptureEnabled() ? full_screen() : 0;
 }
 void Video_WindowRect(RECT* rect) {
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
-    *rect = sdl_video::GetConfig().no_mouse_capture
+    *rect = !Video_MouseCaptureEnabled()
         ? RECT{0, 0, g_sdl.frame_width > 0 ? g_sdl.frame_width : 640,
                      g_sdl.frame_height > 0 ? g_sdl.frame_height : 480}
         : window_rect();

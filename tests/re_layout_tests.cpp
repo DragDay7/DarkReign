@@ -276,8 +276,7 @@ int main() {
     {
         using dk::sdl_video::OptionsResult;
         dk::sdl_video::Config config;
-        CHECK(!config.fullscreen && !config.borderless && config.scale == 1 && !config.linear_filter &&
-              !config.no_mouse_capture);
+        CHECK(!config.fullscreen && !config.borderless && config.scale == 1 && !config.linear_filter);
         const std::string quoted = R"(-map="a --linear b" -sound=0)";
         std::string command = "--linear " + quoted;
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && command == quoted);
@@ -291,9 +290,9 @@ int main() {
         CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::None &&
               command == former_overrides && !config.fullscreen && !config.borderless && config.scale == 1);
 
-        command = R"(-map="a --no-mouse-capture b" --no-mouse-capture)";
-        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::Configured && config.no_mouse_capture);
-        CHECK(command == R"(-map="a --no-mouse-capture b")");
+        const std::string former_mouse_option = R"(-map="a --no-mouse-capture b" --no-mouse-capture)";
+        command = former_mouse_option;
+        CHECK(dk::sdl_video::ConsumeOptions(command, config) == OptionsResult::None && command == former_mouse_option);
 
         for (const auto* retired : {"--software-renderer", R"(--nearest "--software-renderer" -sound=0)"}) {
             command = retired;
