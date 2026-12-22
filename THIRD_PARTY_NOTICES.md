@@ -19,6 +19,13 @@ provide runtime assets.
 
 ## Bundled Third-Party Software
 
+### OpenLibm v0.8.5 binary64 subset (`src/re/third_party/openlibm/`)
+
+Adapted from JuliaMath/openlibm commit `db24332879c320606c37f77fea165e6ecb49153c`.
+The selected Sun Microsystems FDLIBM kernels retain their copyright and
+permission notices. See the [complete upstream license](src/re/third_party/openlibm/LICENSE.md)
+and [source provenance](src/re/third_party/openlibm/ORIGIN.md).
+
 ### zlib 1.0.4 (`src/re/third_party/zlib-1.0.4/`)
 
 Licensed under the zlib License:

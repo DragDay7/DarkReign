@@ -251,8 +251,10 @@ set(DARKREIGN_NATIVE_SOURCES
 list(TRANSFORM DARKREIGN_NATIVE_SOURCES PREPEND "src/re/")
 if(WIN32)
 set_source_files_properties(src/re/core/expressn.cpp src/re/io/parse_it.cpp src/re/world/pathsrch.cpp src/re/world/pathsrch_astar.cpp src/re/core/sortlist.cpp src/re/world/terrain.cpp src/re/render/palstuff.cpp src/re/sim/schedule.cpp
+    src/re/ai/aibuild.cpp src/re/core/geom.cpp src/re/sim/weapon.cpp src/re/render/swave.cpp src/re/render/vortex.cpp
+    src/re/third_party/openlibm/sim_math.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict")
-set_source_files_properties(src/re/render/swave.cpp src/re/render/vortex.cpp src/re/render/phaseeff.cpp src/re/render/plasma.cpp
+set_source_files_properties(src/re/render/phaseeff.cpp src/re/render/plasma.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:fast;/Oi")
 set_source_files_properties(src/re/sim/unitproc.cpp src/re/sim/unitmove.cpp src/re/sim/unitact.cpp
     PROPERTIES COMPILE_OPTIONS "/fp:strict")
@@ -299,11 +301,15 @@ endif()
 
 add_library(darkreign-engine OBJECT
     ${DARKREIGN_NATIVE_SOURCES} ${darkreign_platform_sources} ${darkreign_data_sources} src/re/core/dk_imports.cpp
+    src/re/third_party/openlibm/sim_math.cpp
     src/re/editor/me_font.cpp
     src/re/core/activlink_list.cpp src/re/net/net.cpp src/re/net/net_round.cpp src/re/net/net_server.cpp
     src/re/net/net_session.cpp src/re/net/net_slot.cpp src/re/net/net_trans.cpp src/re/net/net_update.cpp
     src/re/net/net_zlib.cpp)
 target_include_directories(darkreign-engine PUBLIC src/re)
+if(UNIX AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_options(darkreign-engine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off;-fsigned-char>)
+endif()
 if(WIN32)
 # Keep the legacy CRT copy/format contracts in the two pinned protocol translations.
 set_source_files_properties(src/re/net/net_session.cpp src/re/net/net_trans.cpp

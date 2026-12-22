@@ -1,6 +1,7 @@
 #include "core/geom.h"
 
 #include "core/dk_globals.h"
+#include "core/sim_math.h"
 
 #include <bit>
 #include <cmath>
@@ -33,7 +34,7 @@ double Geom_VectorMagnitude(const VECTOR2* vector) {
 // 0x004558A0
 std::uint32_t Geom_VectorToAngle(const VECTOR2* vector) {
     static constexpr double angle_scale = 0x1.45F306DBE5BCDp+21;
-    const auto angle = std::atan2(-static_cast<double>(vector->y), static_cast<double>(vector->x));
+    const auto angle = sim_math::Atan2(-static_cast<double>(vector->y), static_cast<double>(vector->x));
     // The native x87 conversion's indefinite integer has zero low bits.
     if (std::isnan(angle)) return 0;
     const auto scaled = static_cast<std::int32_t>(angle * angle_scale);

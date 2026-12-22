@@ -1,5 +1,6 @@
 #include "ai/aibuild.h"
 #include "core/dk_data.h"
+#include "core/dk_numeric.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
@@ -116,14 +117,6 @@ int signed_nibble(unsigned value) { return static_cast<int>((value & 0xFU) ^ 8U)
 int add(int a, int b) { return std::bit_cast<int>(static_cast<unsigned>(a) + static_cast<unsigned>(b)); }
 int sub(int a, int b) { return std::bit_cast<int>(static_cast<unsigned>(a) - static_cast<unsigned>(b)); }
 
-int ftol(long double value) {
-    // The pinned _ftol thunk yields a signed 64-bit truncation; these callers use EAX only.
-    constexpr long double lower = -9223372036854775808.0L;
-    constexpr long double upper = 9223372036854775808.0L;
-    if (!(value >= lower && value < upper)) return 0;
-    return std::bit_cast<int>(static_cast<unsigned>(static_cast<std::int64_t>(value)));
-}
-
 int credits(int team) { return teams()[team].credits; }
 
 bool area_in_bounds(int x, int y, int width, int height) {
@@ -159,7 +152,7 @@ int redistribute(AI_TEAM* team, int amount) {
     auto& weights = team->budget_weights;
     const float distribution = static_cast<float>(amount);
     for (int i = 1; i < 32; ++i) {
-        const int share = ftol(static_cast<long double>(weights[i]) * distribution / team->budget_total);
+        const int share = ftol_low_word(static_cast<double>(weights[i]) * distribution / team->budget_total);
         amount = sub(amount, share);
         balances[i] = add(balances[i], share);
     }
@@ -278,7 +271,7 @@ int generate_ratio(AI_TEAM* team, PriorityLevel* level, int account, bool to_bui
         allowed[index] = true;
         const auto& node = level->nodes[index];
         const int current = to_build ? node.third : number_owned(team->index, id);
-        const auto ratio = static_cast<float>(static_cast<long double>(current) / node.count);
+        const auto ratio = static_cast<float>(static_cast<double>(current) / node.count);
         if (!eligible || ratio > maximum) {
             maximum = ratio;
             worst = index;
@@ -685,7 +678,7 @@ void AIBuild_BuildListGenerateUnitMatching(AI_TEAM* team) {
     if (!team->profile) return;
     for (int index = 0; index < 200; ++index) {
         const auto* aip = team->profile;
-        const int wanted = ftol(static_cast<long double>(aip->enemy_weight[index]) + 0.5L);
+        const int wanted = ftol_low_word(static_cast<double>(aip->enemy_weight[index]) + 0.5);
         if (wanted <= 0) continue;
         const auto* type = Units_GetTypePtr(index);
         if (!type) continue;
@@ -1146,7 +1139,7 @@ void AIBuild_CreditSubtract(int team, int amount) {
         require(total != 0, 0x11B2, original_data::str_005D88F8, original_data::str_005D88E4);
         const float distribution = static_cast<float>(amount);
         for (int i = 1; i < 32 && amount > 0; ++i) {
-            int take = (std::max)(1, ftol(static_cast<long double>(weights[i]) / denominator * distribution));
+            int take = (std::max)(1, ftol_low_word(static_cast<double>(weights[i]) / denominator * distribution));
             take = (std::min)(amount, (std::min)(balances[i], take));
             amount = sub(amount, take);
             balances[i] = sub(balances[i], take);
