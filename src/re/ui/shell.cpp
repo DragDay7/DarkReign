@@ -2410,77 +2410,44 @@ int credits_font(char command, int current) {
     }
 }
 
-const void* credits_bitmap_font(int font) {
-    return &shell_fonts[font];
+bool read_credits_line(const char*& source, char (&line)[256], int& font, bool bitmap_text) {
+    if (*source == '~' && source[1]) {
+        font = credits_font(source[1], font);
+        source += 2;
+    }
+    std::size_t length = 0;
+    while (*source && *source != '\n' && length < sizeof(line) - 2) {
+        const auto ch = static_cast<std::uint8_t>(*source);
+        line[length++] = *source++;
+        if (!bitmap_text && ch > 0x7F && (ch < 0xA0 || ch > 0xDF) && *source && *source != '\n') {
+            line[length++] = *source++;
+        }
+    }
+    if (*source == '\n') {
+        if (length && line[length - 1] == '\r') --length;
+        ++source;
+    }
+    line[length] = '\0';
+    return *source != '\0';
 }
 
 } // namespace
 
-int Shell_Make_One_Line(const char** input, char* output, int* width, const void** bitmap, int* font) {
-    auto* cursor = *input;
-    auto ch = static_cast<std::uint8_t>(*cursor++);
-    *width = 0;
-    if (ch == '~') {
-        const char command = *cursor++;
-        if (command == 'N' || command == 'n' || command == 'S' || command == 's' || command == 'T' || command == 't') {
-            *font = credits_font(command, 0);
-            *bitmap = credits_bitmap_font(*font);
-        }
-        ch = static_cast<std::uint8_t>(*cursor++);
-    }
-    int length = 0;
-    while (ch && ch != '\n' && length < 254) {
-        output[length++] = static_cast<char>(ch);
-        *width += pixl_dimension(*bitmap, 0xC + ch * 2);
-        ch = static_cast<std::uint8_t>(*cursor++);
-    }
-    output[length] = '\0';
-    *input = cursor;
-    return ch != 0;
-}
-
-int Shell_Make_One_Line_J(const char** input, char* output, int* width, int* font) {
-    auto* cursor = *input;
-    auto ch = static_cast<std::uint8_t>(*cursor++);
-    *width = 0;
-    if (ch == '~') {
-        const char command = *cursor++;
-        if (command == 'N' || command == 'n' || command == 'S' || command == 's' || command == 'T' || command == 't') {
-            *font = credits_font(command, 0);
-        }
-        ch = static_cast<std::uint8_t>(*cursor++);
-    }
-    int length = 0;
-    while (ch && ch != '\n' && length < 254) {
-        char glyph[]{static_cast<char>(ch), '\0', '\0'};
-        output[length++] = glyph[0];
-        if (ch > 0x7F && (ch < 0xA0 || ch > 0xDF)) {
-            glyph[1] = *cursor++;
-            output[length++] = glyph[1];
-        }
-        *width += Font_Width(glyph, *font);
-        ch = static_cast<std::uint8_t>(*cursor++);
-    }
-    output[length] = '\0';
-    *input = cursor;
-    return ch != 0;
-}
-
 int Shell_Display_Credits(const GRAPH_CLIP_RECT* clip, int y) {
     const bool bitmap_text = single_byte_text() != 0;
     int font = shell_layout[1];
-    const void* bitmap = bitmap_text ? credits_bitmap_font(font) : nullptr;
     char line[256]{};
+    const auto draw_line = [&](const char*& source, int& baseline, int center) {
+        const bool more = read_credits_line(source, line, font, bitmap_text);
+        int width{}, height{};
+        redwinFontSize(font, line, &width, &height);
+        redwinFontDrawClip(font, center - width / 2, baseline, line, clip);
+        baseline += height;
+        return more;
+    };
     const auto draw = [&](const char* source, int baseline, int center) {
         if (!source) return baseline;
-        int more;
-        do {
-            int width{};
-            more = bitmap_text ? Shell_Make_One_Line(&source, line, &width, &bitmap, &font)
-                               : Shell_Make_One_Line_J(&source, line, &width, &font);
-            redwinFontDrawClip(font, center - width / 2, baseline, line, clip);
-            baseline += bitmap_text ? pixl_dimension(bitmap, 0xA) : Font_Height(font);
-        } while (more);
+        while (draw_line(source, baseline, center)) {}
         return baseline;
     };
     const int center = clip->x + clip->width / 2;
@@ -2491,13 +2458,7 @@ int Shell_Display_Credits(const GRAPH_CLIP_RECT* clip, int y) {
     int baselines[]{y, y};
     while (columns[0] || columns[1]) {
         for (unsigned i = 0; i < 2; ++i) {
-            if (!columns[i]) continue;
-            int width{};
-            const int more = bitmap_text ? Shell_Make_One_Line(&columns[i], line, &width, &bitmap, &font)
-                                         : Shell_Make_One_Line_J(&columns[i], line, &width, &font);
-            redwinFontDrawClip(font, centers[i] - width / 2, baselines[i], line, clip);
-            baselines[i] += bitmap_text ? pixl_dimension(bitmap, 0xA) : Font_Height(font);
-            if (!more) columns[i] = nullptr;
+            if (columns[i] && !draw_line(columns[i], baselines[i], centers[i])) columns[i] = nullptr;
         }
     }
     return draw(static_cast<const char*>(credits()[0]), (std::max)(baselines[0], baselines[1]), center) - y;

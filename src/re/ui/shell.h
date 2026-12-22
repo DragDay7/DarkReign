@@ -76,8 +76,6 @@ void shellTextParse(const char*, REDWIN_WINDOW*, int, int);
 void Shell_Load_A_Credits_File(const char* name, void** buffer);
 void Shell_Load_Credits();
 void Shell_Trash_Credits();
-int Shell_Make_One_Line(const char**, char*, int*, const void**, int*);
-int Shell_Make_One_Line_J(const char**, char*, int*, int*);
 int Shell_Display_Credits(const GRAPH_CLIP_RECT*, int);
 std::intptr_t Shell_Proc_Credits(REDWIN_WINDOW*, unsigned, std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
 void shellCubeRotate();
