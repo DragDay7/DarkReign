@@ -503,11 +503,6 @@ bool Textfile_LoadDisplaySettings(sdl_video::DisplaySettings& settings) {
             break;
         }
     }
-    // Previous builds saved the xBRZ factor as a number. The old 1x was unfiltered.
-    if (sdl_video::ScalingFilterAvailable(sdl_video::ScalingFilter::Xbrz2x) &&
-        filter_name[0] >= '2' && filter_name[0] <= '4' && filter_name[1] == '\0')
-        settings.filter = sdl_video::ScalingFilter::Xbrz2x;
-    if (lstrcmpiA(filter_name, "HQ2x") == 0) settings.filter = sdl_video::ScalingFilter::Hq4x;
     return true;
 }
 
