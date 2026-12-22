@@ -179,6 +179,7 @@ void IGI_ZHandlerAPTRAI(int event);
 void IGI_ZHandlerTRGLOB(int event);
 void IGI_ProcessOneEvent(const INPUT_EVENT* event);
 void IGI_ProcessEvents();
+void IGI_CancelCameraDrag();
 void IGI_FlagMap(int team, int flag, int x, int y);
 void IGI_ZHandlerAPBARS(int event);
 void IGI_DoForcedWaterSale();

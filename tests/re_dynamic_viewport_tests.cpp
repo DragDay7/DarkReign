@@ -2,6 +2,7 @@
 #include "sim/build.h"
 #include "render/display.h"
 #include "core/dk_globals.h"
+#include "core/tactics.h"
 #include "world/fog.h"
 #include "render/font.h"
 #include "sim/gameplay_layout.h"
@@ -16,6 +17,7 @@
 #include "sim/orders.h"
 #include "render/ovl.h"
 #include "io/packman.h"
+#include "platform/mouse.h"
 #include "render/phaseeff.h"
 #include "platform/sdl_video_options.h"
 #include "core/slist.h"
@@ -40,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -916,6 +919,87 @@ bool CheckLiveResize(HWND hwnd, SDL_Window* window, TILE_BITMAP* bitmap) {
     return true;
 }
 
+bool CheckGameViewDrag() {
+    auto& zone = igi_zones()[0x25];
+    const struct Teardown {
+        decltype(igi_input) input = igi_input;
+        decltype(igi_shared) shared = igi_shared;
+        decltype(igi_drag_velocity_x) velocity_x = igi_drag_velocity_x;
+        decltype(igi_drag_velocity_y) velocity_y = igi_drag_velocity_y;
+        IGI_ZONE saved_zone = igi_zones()[0x25];
+        bool capture = Video_MouseCaptureEnabled();
+        ~Teardown() {
+            Mouse_Done();
+            igi_input = input;
+            igi_shared = shared;
+            igi_drag_velocity_x = velocity_x;
+            igi_drag_velocity_y = velocity_y;
+            igi_zones()[0x25] = saved_zone;
+            Video_SetMouseCapture(capture);
+            map_width() = map_height() = 0;
+            Map_ScrollTo(0, 0);
+            Display_ShutdownTerrainBuffer();
+        }
+    } teardown;
+
+    zone.left = 0;
+    zone.right = 447;
+    zone.top = 32;
+    zone.bottom = 479;
+    constexpr int center_x = 224, center_y = 256;
+    constexpr std::array movements{
+        std::pair{12, -12}, std::pair{12, -12}, std::pair{0, 0}, std::pair{0, 0}, std::pair{-6, 6}, std::pair{0, 0},
+    };
+    constexpr int expected_velocity[]{14, 21, 10, 5, -7, -3};
+    Mouse_Init();
+    Display_InitTerrainBuffer();
+    map_width() = map_height() = 96;
+
+    for (const bool capture : {true, false}) {
+        Video_SetMouseCapture(capture);
+        Map_ScrollTo(550, 550);
+        igi_shared.current_operation = 2;
+        igi_shared.hover_zone = 0x25;
+        igi_input.dragging = 0;
+        igi_input.drag_x = 100;
+        igi_input.drag_y = 100;
+        int pointer_x = 106, pointer_y = 100;
+        igi_input.mouse_x = pointer_x;
+        igi_input.mouse_y = pointer_y;
+        IGI_ZHandlerAPGAME(1);
+        REQUIRE(igi_input.dragging && !igi_drag_velocity_x && !igi_drag_velocity_y);
+
+        int offset = 0;
+        for (std::size_t i = 0; i < movements.size(); ++i) {
+            const auto [dx, dy] = movements[i];
+            pointer_x = (capture ? center_x : pointer_x) + dx;
+            pointer_y = (capture ? center_y : pointer_y) + dy;
+            igi_input.mouse_x = pointer_x;
+            igi_input.mouse_y = pointer_y;
+            IGI_ZHandlerAPGAME(1);
+            offset += expected_velocity[i];
+            REQUIRE(view_pixel_origin.x == 550 + offset && view_pixel_origin.y == 550 - offset);
+        }
+        // Alt-Tab away mid-drag, then return without sending a button-up.
+        Mouse_RButtonEvent(0, 0x80, SDL_GetTicks(), 0);
+        const auto queue_focus = [](Uint8 state) {
+            SDL_Event event{};
+            event.type = SDL_WINDOWEVENT;
+            event.window.windowID = SDL_GetWindowID(SDL_GL_GetCurrentWindow());
+            event.window.event = state;
+            return SDL_PushEvent(&event) == 1;
+        };
+        REQUIRE(queue_focus(SDL_WINDOWEVENT_FOCUS_LOST) && queue_focus(SDL_WINDOWEVENT_FOCUS_GAINED));
+        REQUIRE(Tactics_ProcessWinMessages());
+        REQUIRE(igi_shared.current_operation == 0 && !igi_input.dragging && Mouse_Shown());
+        REQUIRE(!igi_drag_velocity_x && !igi_drag_velocity_y);
+        igi_input.mouse_x = pointer_x + 20;
+        IGI_ZHandlerAPGAME(1);
+        REQUIRE(view_pixel_origin.x == 550 + offset && view_pixel_origin.y == 550 - offset);
+    }
+    return true;
+}
+
 bool CheckFramebuffer() {
     const struct Teardown {
         ~Teardown() {
@@ -949,6 +1033,7 @@ bool CheckFramebuffer() {
     };
     REQUIRE(set_focus(SDL_WINDOWEVENT_FOCUS_LOST, SDL_ENABLE));
     REQUIRE(set_focus(SDL_WINDOWEVENT_FOCUS_GAINED, SDL_DISABLE));
+    REQUIRE(CheckGameViewDrag());
     Backbuf_Init();
     auto* const bitmap = Backbuf_GetBackbuffer();
     REQUIRE(bitmap && bitmap->width == 640 && bitmap->height == 480);

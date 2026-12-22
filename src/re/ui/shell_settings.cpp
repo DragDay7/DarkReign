@@ -388,6 +388,8 @@ void draw_settings() {
             } else {
                 const bool enabled = row == edge_scroll_row ? settings.edge_scroll : settings.mouse_capture;
                 draw_row(row, gameplay[row], enabled ? "ON" : "OFF", colors);
+                if (row == mouse_capture_row && enabled)
+                    centered(10, 320, row_y(row) + row_height + 12, "Middle-click releases the mouse in windowed mode.");
             }
             continue;
         }

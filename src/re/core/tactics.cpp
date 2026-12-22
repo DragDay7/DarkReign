@@ -493,6 +493,7 @@ void Game_SyncAcquire() {
     } else {
         Key_Unacquire();
         Mouse_Unacquire();
+        IGI_CancelCameraDrag();
     }
 }
 

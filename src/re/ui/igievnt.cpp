@@ -2548,6 +2548,10 @@ void IGI_ZHandlerAPMINI(int event) {
 
 namespace {
 
+int game_drag_previous_x{};
+int game_drag_previous_y{};
+constexpr int camera_drag_operation = 2;
+
 void game_view_drag() {
     auto& operation = current_operation();
     auto& dragging = ::dk::igi_input.dragging;
@@ -2555,7 +2559,7 @@ void game_view_drag() {
     const auto& zone = igi_zones()[0x25];
     const int cx = zone.left + (zone.right - zone.left + 1) / 2;
     const int cy = zone.top + (zone.bottom - zone.top + 1) / 2;
-    if (operation == 2) {
+    if (operation == camera_drag_operation) {
         if (!in_view) {
             IGI_SetFullScreenMouseBounds();
             operation = 0;
@@ -2566,6 +2570,7 @@ void game_view_drag() {
         auto& vy = ::dk::igi_drag_velocity_y;
         const int mx = ::dk::igi_input.mouse_x;
         const int my = ::dk::igi_input.mouse_y;
+        const bool recenter = Video_MouseCaptureEnabled();
         if (dragging) {
             const auto accelerate = [](std::int16_t& velocity, int displacement) {
                 auto speed = static_cast<std::int16_t>(displacement);
@@ -2574,16 +2579,22 @@ void game_view_drag() {
                 if ((velocity > 0 && speed < 0) || (velocity < 0 && speed > 0)) velocity = 0;
                 velocity = static_cast<std::int16_t>(velocity + speed);
             };
-            accelerate(vx, wrapped_difference(mx, cx));
-            accelerate(vy, wrapped_difference(my, cy));
+            // With a free pointer, measure travel since the last update
+            // instead of repeatedly scrolling for the same displacement.
+            accelerate(vx, wrapped_difference(mx, recenter ? cx : game_drag_previous_x));
+            accelerate(vy, wrapped_difference(my, recenter ? cy : game_drag_previous_y));
+            game_drag_previous_x = mx;
+            game_drag_previous_y = my;
             Map_ScrollBy(vx, vy);
-            Mouse_SetPosition(cx, cy);
+            if (recenter) Mouse_SetPosition(cx, cy);
             constrain_minimap_frame();
         } else if (mouse_moved_from_origin(4)) {
             ::dk::igi_input.drag_x = static_cast<std::uint16_t>(mx);
             ::dk::igi_input.drag_y = static_cast<std::uint16_t>(my);
+            game_drag_previous_x = mx;
+            game_drag_previous_y = my;
             Mouse_Hide();
-            Mouse_SetPosition(cx, cy);
+            if (recenter) Mouse_SetPosition(cx, cy);
             vx = vy = 0;
             dragging = 1;
         }
@@ -2636,6 +2647,15 @@ void game_view_start_left_drag() {
 
 } // namespace
 
+void IGI_CancelCameraDrag() {
+    if (current_operation() != camera_drag_operation) return;
+    current_operation() = 0;
+    IGI_SetFullScreenMouseBounds();
+    if (igi_input.dragging) Mouse_Show();
+    igi_input.dragging = 0;
+    igi_drag_velocity_x = igi_drag_velocity_y = 0;
+}
+
 void IGI_ZHandlerAPGAME(int event) {
     if (event == 0) IGI_UpdateGameView();
     else if (event == 1) game_view_drag();
@@ -2644,7 +2664,7 @@ void IGI_ZHandlerAPGAME(int event) {
         auto& dragging = ::dk::igi_input.dragging;
         switch (mouse_event_flags()) {
         case 0x20:
-            if (idle()) start_scroll_drag(0x25, operation, 2);
+            if (idle()) start_scroll_drag(0x25, operation, camera_drag_operation);
             break;
         case 0x40:
             if (idle()) game_view_start_left_drag();
@@ -2670,7 +2690,7 @@ void IGI_ZHandlerAPGAME(int event) {
             }
             break;
         case 0x400:
-            if (operation == 2) {
+            if (operation == camera_drag_operation) {
                 IGI_SetFullScreenMouseBounds();
                 operation = 0;
                 if (!scroll_drag_moved()) IGI_RightClickDeselect();
