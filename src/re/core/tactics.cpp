@@ -9,8 +9,8 @@
 #else
 #include "platform/dk_platform_posix.h"
 #include <unistd.h>
-#include <SDL.h>
 #endif
+#include <SDL.h>
 #include <cstdlib>
 #ifdef _WIN32
 #include <io.h>
@@ -144,6 +144,8 @@ inline auto& progress_x() noexcept { return progress_x_storage; }
 int progress_y_storage{};
 inline auto& progress_y() noexcept { return progress_y_storage; }
 int progress_active_storage{};
+bool progress_presented_storage{false};
+std::uint64_t progress_last_present_ms_storage{0};
 inline auto& progress_active() noexcept { return progress_active_storage; }
 TILE_BITMAP progress_bitmap_storage{};
 inline auto& progress_bitmap() noexcept { return progress_bitmap_storage; }
@@ -433,6 +435,8 @@ void Progress_Open(int steps, int x, int y, const char* name) {
     progress_count() = 0;
     progress_y() = y;
     progress_active() = 0;
+    progress_presented_storage = false;
+    progress_last_present_ms_storage = 0;
 
     char path[0x104]{};
     Utils_MakeFN(path, ::dk::tactics_save_state.interface_directory, name, original_data::str_005C5508,
@@ -458,18 +462,27 @@ void Progress_Open(int steps, int x, int y, const char* name) {
 
 void Progress_Close() {
     if (progress_active()) Graph_BmpDispose(&progress_bitmap());
+    progress_active() = 0;
+    progress_presented_storage = false;
+    progress_last_present_ms_storage = 0;
 }
 
 void Progress_Update(const char* message) {
     trace(0x1000, 0x108, original_data::str_005C55D4, original_data::str_005C55F8, message);
     if (!progress_active()) return;
-    auto& bitmap = progress_bitmap();
     const auto count = static_cast<std::uint32_t>(progress_count()) + 1U;
     progress_count() = std::bit_cast<int>(count);
+    const auto now = SDL_GetTicks64();
+    const bool final_step = progress_steps() > 0 && progress_count() >= progress_steps();
+    if (progress_presented_storage && !final_step && now - progress_last_present_ms_storage < 16ULL) return;
+
+    auto& bitmap = progress_bitmap();
     const auto width = std::bit_cast<int>(static_cast<std::uint32_t>(bitmap.width) * count) / progress_steps();
     auto* backbuffer = Backbuf_GetBackbuffer();
     Graph_BmpCopy(backbuffer, nullptr, nullptr, progress_x(), progress_y(), &bitmap, 0, 0, width, bitmap.height);
     Graph_PageUpdate();
+    progress_presented_storage = true;
+    progress_last_present_ms_storage = SDL_GetTicks64();
 }
 
 void Game_SyncAcquire() {
