@@ -234,7 +234,7 @@ void Presenter::Close() {
     swap_interval_ = 0;
 }
 
-bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& error) {
+bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& error, FrameFormat) {
     ReleaseFrame();
     if (!context_ || SDL_GL_GetCurrentContext() != context_) {
         error = "frame texture allocation: desktop OpenGL context is not current";
@@ -304,6 +304,11 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     return false;
 }
 
+bool Presenter::DrawIndexed(const std::uint8_t*, const std::uint32_t*, bool, Viewport, int, std::string* error) {
+    if (error) *error = "Indexed presentation requires GLES";
+    return false;
+}
+
 bool Presenter::Swap(std::string* error) {
     if (!context_ || SDL_GL_GetCurrentContext() != context_) {
         if (error) *error = "frame swap: desktop OpenGL context is not current";
@@ -324,7 +329,7 @@ bool Presenter::Swap(std::string* error) {
     X(glCompileShader) X(glGetShaderiv) X(glGetShaderInfoLog) X(glCreateProgram) X(glAttachShader) \
     X(glLinkProgram) X(glGetProgramiv) X(glGetProgramInfoLog) X(glDeleteShader) X(glDeleteProgram) \
     X(glUseProgram) X(glGetAttribLocation) X(glGetUniformLocation) X(glUniform1i) \
-    X(glEnableVertexAttribArray) X(glVertexAttribPointer) X(glDrawArrays)
+    X(glEnableVertexAttribArray) X(glDisableVertexAttribArray) X(glVertexAttribPointer) X(glDrawArrays)
 
 struct GlesFunctions {
 #define MEMBER(name) decltype(&::name) name = nullptr;
@@ -405,6 +410,25 @@ std::string GlesError(const char* operation, GLenum code) {
     return std::string(operation) + " failed with GLES error " + value;
 }
 
+bool LinkProgram(const GlesFunctions& api, GLuint vertex, const char* source, GLuint& program, std::string& error) {
+    const auto fragment = CompileShader(api, GL_FRAGMENT_SHADER, source, error);
+    if (!fragment) return false;
+    program = api.glCreateProgram();
+    GLint linked{};
+    if (program) {
+        api.glAttachShader(program, vertex);
+        api.glAttachShader(program, fragment);
+        api.glLinkProgram(program);
+        api.glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    }
+    api.glDeleteShader(fragment);
+    if (linked) return true;
+    char log[1024]{};
+    if (program) api.glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+    error = std::string("GLES program link failed: ") + log;
+    return false;
+}
+
 } // namespace
 
 const char* GlesVertexShaderSource() noexcept {
@@ -425,6 +449,19 @@ const char* GlesFragmentShaderSource() noexcept {
            "uniform sampler2D u_tex;\n"
            "void main() {\n"
            "    vec4 c = texture2D(u_tex, v_uv);\n"
+           "    gl_FragColor = vec4(c.b, c.g, c.r, 1.0);\n"
+           "}\n";
+}
+
+const char* GlesIndexedFragmentShaderSource() noexcept {
+    return "#version 100\n"
+           "precision mediump float;\n"
+           "varying vec2 v_uv;\n"
+           "uniform sampler2D u_index;\n"
+           "uniform sampler2D u_palette;\n"
+           "void main() {\n"
+           "    float idx = texture2D(u_index, v_uv).r;\n"
+           "    vec4 c = texture2D(u_palette, vec2((idx * 255.0 + 0.5) / 256.0, 0.5));\n"
            "    gl_FragColor = vec4(c.b, c.g, c.r, 1.0);\n"
            "}\n";
 }
@@ -474,35 +511,37 @@ bool Presenter::Open(SDL_Window* window, std::string& info, std::string& error) 
 
     const auto vertex = CompileShader(api, GL_VERTEX_SHADER, GlesVertexShaderSource(), error);
     if (!vertex) return fail();
-    const auto fragment = CompileShader(api, GL_FRAGMENT_SHADER, GlesFragmentShaderSource(), error);
-    if (!fragment) {
-        api.glDeleteShader(vertex);
-        return fail();
-    }
-    program_ = api.glCreateProgram();
-    GLint linked{};
-    if (program_) {
-        api.glAttachShader(program_, vertex);
-        api.glAttachShader(program_, fragment);
-        api.glLinkProgram(program_);
-        api.glGetProgramiv(program_, GL_LINK_STATUS, &linked);
-    }
+    const bool linked = LinkProgram(api, vertex, GlesFragmentShaderSource(), program_, error) &&
+                        LinkProgram(api, vertex, GlesIndexedFragmentShaderSource(), indexed_program_, error);
     api.glDeleteShader(vertex);
-    api.glDeleteShader(fragment);
-    if (!linked) {
-        char log[1024]{};
-        if (program_) api.glGetProgramInfoLog(program_, sizeof(log), nullptr, log);
-        error = std::string("GLES program link failed: ") + log;
-        return fail();
-    }
+    if (!linked) return fail();
 
     position_location_ = api.glGetAttribLocation(program_, "a_position");
     uv_location_ = api.glGetAttribLocation(program_, "a_uv");
     const auto sampler = api.glGetUniformLocation(program_, "u_tex");
-    if (position_location_ < 0 || uv_location_ < 0 || sampler < 0) {
+    indexed_position_location_ = api.glGetAttribLocation(indexed_program_, "a_position");
+    indexed_uv_location_ = api.glGetAttribLocation(indexed_program_, "a_uv");
+    const auto index_sampler = api.glGetUniformLocation(indexed_program_, "u_index");
+    const auto palette_sampler = api.glGetUniformLocation(indexed_program_, "u_palette");
+    if (position_location_ < 0 || uv_location_ < 0 || sampler < 0 ||
+        indexed_position_location_ < 0 || indexed_uv_location_ < 0 || index_sampler < 0 || palette_sampler < 0) {
         error = "GLES shader program inputs are unavailable";
         return fail();
     }
+    api.glUseProgram(indexed_program_);
+    api.glUniform1i(index_sampler, 0);
+    api.glUniform1i(palette_sampler, 1);
+    api.glActiveTexture(GL_TEXTURE1);
+    api.glGenTextures(1, &palette_texture_);
+    api.glBindTexture(GL_TEXTURE_2D, palette_texture_);
+    api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    api.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    palette_uploaded_ = false;
+    api.glActiveTexture(GL_TEXTURE0);
     api.glUseProgram(program_);
     api.glUniform1i(sampler, 0);
     api.glDisable(GL_DEPTH_TEST);
@@ -511,7 +550,7 @@ bool Presenter::Open(SDL_Window* window, std::string& info, std::string& error) 
     api.glDisable(GL_SCISSOR_TEST);
     api.glDisable(GL_CULL_FACE);
     const auto code = api.glGetError();
-    if (code != GL_NO_ERROR) {
+    if (!palette_texture_ || code != GL_NO_ERROR) {
         error = GlesError("GLES program setup", code);
         return fail();
     }
@@ -534,19 +573,24 @@ void Presenter::Close() {
         if (gles_ && (SDL_GL_GetCurrentContext() == context_ || SDL_GL_MakeCurrent(window_, context_) == 0)) {
             ReleaseFrame();
             if (program_) gles_->glDeleteProgram(program_);
+            if (indexed_program_) gles_->glDeleteProgram(indexed_program_);
+            if (palette_texture_) gles_->glDeleteTextures(1, &palette_texture_);
         }
         SDL_GL_DeleteContext(context_);
     }
     delete gles_;
     gles_ = nullptr;
-    texture_ = program_ = 0;
+    texture_ = program_ = indexed_program_ = palette_texture_ = 0;
     width_ = height_ = swap_interval_ = 0;
     position_location_ = uv_location_ = -1;
+    indexed_position_location_ = indexed_uv_location_ = -1;
+    palette_uploaded_ = false;
+    frame_format_ = FrameFormat::Rgba;
     context_ = nullptr;
     window_ = nullptr;
 }
 
-bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& error) {
+bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& error, FrameFormat format) {
     ReleaseFrame();
     if (!gles_ || SDL_GL_GetCurrentContext() != context_) {
         error = "frame texture allocation: GLES context is not current";
@@ -559,7 +603,9 @@ bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& e
         error = "Unsupported GLES frame texture size";
         return false;
     }
-    const GLint filter = linear ? GL_LINEAR : GL_NEAREST;
+    const bool indexed = format == FrameFormat::Indexed8;
+    const GLint filter = linear && !indexed ? GL_LINEAR : GL_NEAREST;
+    const GLenum pixel_format = indexed ? GL_LUMINANCE : GL_RGBA;
     api.glActiveTexture(GL_TEXTURE0);
     api.glGenTextures(1, &texture_);
     api.glBindTexture(GL_TEXTURE_2D, texture_);
@@ -567,8 +613,8 @@ bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& e
     api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    api.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    api.glPixelStorei(GL_UNPACK_ALIGNMENT, indexed ? 1 : 4);
+    api.glTexImage2D(GL_TEXTURE_2D, 0, pixel_format, width, height, 0, pixel_format, GL_UNSIGNED_BYTE, nullptr);
     const auto code = api.glGetError();
     if (!texture_ || code != GL_NO_ERROR) {
         error = GlesError("GLES frame texture setup", code);
@@ -577,6 +623,7 @@ bool Presenter::AllocateFrame(int width, int height, bool linear, std::string& e
     }
     width_ = width;
     height_ = height;
+    frame_format_ = format;
     return true;
 }
 
@@ -587,7 +634,8 @@ void Presenter::ReleaseFrame() {
 }
 
 bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error) {
-    if (!gles_ || !texture_ || !argb || SDL_GL_GetCurrentContext() != context_) {
+    if (!gles_ || !texture_ || !argb || frame_format_ != FrameFormat::Rgba ||
+        SDL_GL_GetCurrentContext() != context_) {
         if (error) *error = "GLES frame or current context is unavailable";
         return false;
     }
@@ -597,6 +645,7 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     api.glUseProgram(program_);
     api.glActiveTexture(GL_TEXTURE0);
     api.glBindTexture(GL_TEXTURE_2D, texture_);
+    api.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, argb);
     api.glClearColor(0, 0, 0, 1);
     api.glClear(GL_COLOR_BUFFER_BIT);
@@ -606,9 +655,53 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     api.glVertexAttribPointer(position_location_, 2, GL_FLOAT, GL_FALSE, 0, positions);
     api.glVertexAttribPointer(uv_location_, 2, GL_FLOAT, GL_FALSE, 0, uvs);
     api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    api.glDisableVertexAttribArray(position_location_);
+    api.glDisableVertexAttribArray(uv_location_);
     const auto code = api.glGetError();
     if (code == GL_NO_ERROR) return true;
     if (error) *error = GlesError("GLES frame upload/draw", code);
+    return false;
+}
+
+bool Presenter::DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
+                            Viewport viewport, int drawable_height, std::string* error) {
+    if (!gles_ || !texture_ || !palette_texture_ || !indexed_program_ || !indices || !palette_argb ||
+        frame_format_ != FrameFormat::Indexed8 || SDL_GL_GetCurrentContext() != context_) {
+        if (error) *error = "GLES indexed frame or current context is unavailable";
+        return false;
+    }
+    auto& api = *gles_;
+    const bool upload_palette = palette_dirty || !palette_uploaded_;
+    if (upload_palette) {
+        api.glActiveTexture(GL_TEXTURE1);
+        api.glBindTexture(GL_TEXTURE_2D, palette_texture_);
+        api.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, palette_argb);
+    }
+    api.glActiveTexture(GL_TEXTURE0);
+    api.glBindTexture(GL_TEXTURE_2D, texture_);
+    api.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_LUMINANCE, GL_UNSIGNED_BYTE, indices);
+    api.glUseProgram(indexed_program_);
+    api.glClearColor(0, 0, 0, 1);
+    api.glClear(GL_COLOR_BUFFER_BIT);
+    api.glViewport(viewport.x, drawable_height - viewport.y - viewport.h, viewport.w, viewport.h);
+    constexpr GLfloat positions[]{-1, 1, -1, -1, 1, 1, 1, -1};
+    constexpr GLfloat uvs[]{0, 0, 0, 1, 1, 0, 1, 1};
+    api.glEnableVertexAttribArray(indexed_position_location_);
+    api.glEnableVertexAttribArray(indexed_uv_location_);
+    api.glVertexAttribPointer(indexed_position_location_, 2, GL_FLOAT, GL_FALSE, 0, positions);
+    api.glVertexAttribPointer(indexed_uv_location_, 2, GL_FLOAT, GL_FALSE, 0, uvs);
+    api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    api.glDisableVertexAttribArray(indexed_position_location_);
+    api.glDisableVertexAttribArray(indexed_uv_location_);
+    const auto code = api.glGetError();
+    if (code == GL_NO_ERROR) {
+        palette_uploaded_ = true;
+        return true;
+    }
+    if (upload_palette) palette_uploaded_ = false;
+    if (error) *error = GlesError("GLES indexed frame upload/draw", code);
     return false;
 }
 

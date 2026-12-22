@@ -10,6 +10,8 @@ struct SDL_Window;
 
 namespace dk::video_gl {
 
+enum class FrameFormat { Rgba, Indexed8 };
+
 struct Viewport {
     int x{}, y{}, w{}, h{};
 };
@@ -32,6 +34,7 @@ std::optional<Point> TouchToLogical(Viewport viewport, float x, float y, int fra
 struct GlesFunctions;
 const char* GlesVertexShaderSource() noexcept;
 const char* GlesFragmentShaderSource() noexcept;
+const char* GlesIndexedFragmentShaderSource() noexcept;
 #endif
 
 // The window owner calls all presenter operations on its own thread.
@@ -43,9 +46,12 @@ public:
                                       std::uint32_t flags, std::string& error);
     bool Open(SDL_Window* window, std::string& info, std::string& error);
     void Close();
-    bool AllocateFrame(int width, int height, bool linear, std::string& error);
+    bool AllocateFrame(int width, int height, bool linear, std::string& error,
+                       FrameFormat format = FrameFormat::Rgba);
     void ReleaseFrame();
     bool Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error = nullptr);
+    bool DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
+                     Viewport viewport, int drawable_height, std::string* error);
     bool Swap(std::string* error = nullptr);
     int SwapInterval() const noexcept { return swap_interval_; }
     bool HasFrame() const noexcept { return texture_ != 0; }
@@ -61,6 +67,12 @@ private:
     unsigned program_ = 0;
     int position_location_ = -1;
     int uv_location_ = -1;
+    unsigned indexed_program_ = 0;
+    unsigned palette_texture_ = 0;
+    int indexed_position_location_ = -1;
+    int indexed_uv_location_ = -1;
+    bool palette_uploaded_ = false;
+    FrameFormat frame_format_ = FrameFormat::Rgba;
 #endif
     int swap_interval_ = 0;
 };

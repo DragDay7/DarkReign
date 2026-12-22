@@ -482,6 +482,14 @@ if(UNIX AND NOT DARKREIGN_PORTMASTER)
     add_executable(re-posix-path-tests tests/re_posix_path_tests.cpp src/re/platform/dk_platform_posix.cpp)
     target_include_directories(re-posix-path-tests PRIVATE src/re)
     add_test(NAME re-posix-path-tests COMMAND re-posix-path-tests)
+
+    add_executable(re-gles-indexed-tests tests/re_gles_indexed_tests.cpp)
+    target_link_libraries(re-gles-indexed-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects ${CMAKE_DL_LIBS})
+    add_test(NAME re-gles-indexed-tests COMMAND re-gles-indexed-tests
+        "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    set_tests_properties(re-gles-indexed-tests PROPERTIES ENVIRONMENT
+        "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=1;MESA_GLES_VERSION_OVERRIDE=2.0")
 endif()
 
 if(WIN32)

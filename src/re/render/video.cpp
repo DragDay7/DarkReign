@@ -139,6 +139,7 @@ struct SdlState {
     std::vector<std::uint8_t> primary_buffer;
     std::vector<std::uint32_t> rgba_buffer;
     std::array<std::uint32_t, 256> palette_argb{};
+    bool palette_dirty = true;
 };
 
 SdlState g_sdl;
@@ -519,8 +520,18 @@ BOOL WINAPI get_uncaptured_cursor_position(POINT* point) {
     return TRUE;
 }
 
+bool use_gpu_indexed_locked() noexcept {
+#ifdef _WIN32
+    return false;
+#else
+    return g_sdl.offscreen_depth == 8 && !sdl_video::GetConfig().linear_filter;
+#endif
+}
+
 bool present_locked(bool pace_flip, std::string* error = nullptr) {
-    if (!g_sdl.presenter.HasFrame() || g_sdl.rgba_buffer.empty()) return false;
+    const bool indexed = use_gpu_indexed_locked();
+    if (!g_sdl.presenter.HasFrame() ||
+        (indexed ? g_sdl.primary_buffer.empty() : g_sdl.rgba_buffer.empty())) return false;
     if (!g_sdl.startup_present_error.empty()) return false;
     g_sdl.present_dirty = true;
     // Cursor workers only publish CPU pixels. A minimized window keeps the
@@ -534,8 +545,12 @@ bool present_locked(bool pace_flip, std::string* error = nullptr) {
     }
     auto* detail = error;
     if (!detail && !g_sdl.first_frame_presented) detail = &g_sdl.startup_present_error;
-    if (!g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), g_sdl.viewport, g_sdl.drawable_height, detail) ||
-        !g_sdl.presenter.Swap(detail)) {
+    const bool drawn = indexed
+        ? g_sdl.presenter.DrawIndexed(g_sdl.primary_buffer.data(), g_sdl.palette_argb.data(),
+                                      g_sdl.palette_dirty, g_sdl.viewport, g_sdl.drawable_height, detail)
+        : g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), g_sdl.viewport, g_sdl.drawable_height, detail);
+    if (indexed && drawn) g_sdl.palette_dirty = false;
+    if (!drawn || !g_sdl.presenter.Swap(detail)) {
         if (detail == &g_sdl.startup_present_error) g_sdl.startup_present_failed = true;
         return false;
     }
@@ -660,7 +675,7 @@ LRESULT CALLBACK video_window_proc(HWND window, UINT message, WPARAM wparam, LPA
 #endif
 
 void convert_primary_to_rgba_locked() {
-    if (g_sdl.rgba_buffer.empty() || g_sdl.primary_buffer.empty()) return;
+    if (use_gpu_indexed_locked() || g_sdl.rgba_buffer.empty() || g_sdl.primary_buffer.empty()) return;
     if (g_sdl.offscreen_depth == 8) {
         Video_ConvertIndexedToArgb(g_sdl.rgba_buffer.data(), g_sdl.primary_buffer.data(),
                                    g_sdl.frame_width, g_sdl.frame_height, g_sdl.frame_pitch,
@@ -692,6 +707,7 @@ void rebuild_palette_lut_locked(int first, int count) {
         const auto& c = saved_video_palette[i];
         g_sdl.palette_argb[i] = Video_PackPaletteEntry(c.red, c.green, c.blue, level);
     }
+    g_sdl.palette_dirty = true;
 }
 
 void present_palette_locked() {
@@ -720,6 +736,7 @@ void release_frame_locked() {
     g_sdl.back_buffer.clear();
     g_sdl.primary_buffer.clear();
     g_sdl.rgba_buffer.clear();
+    g_sdl.palette_dirty = true;
     g_sdl.frame_width = g_sdl.frame_height = g_sdl.frame_pitch = 0;
     g_sdl.dynamic_gameplay_mode = false;
     g_sdl.live_resize_callback = nullptr;
@@ -856,13 +873,13 @@ void Video_ScaleIndexedRectToArgb(std::uint32_t* dst_argb, std::uint8_t* dst_ind
     for (int dy = 0; dy < dh; ++dy) {
         const int sy = std::clamp(src_top + (dy * sh) / dh, 0, frame_height - 1);
         const auto* src_row = src_bytes + static_cast<std::size_t>(sy) * src_pitch;
-        auto* argb_row = dst_argb + static_cast<std::size_t>(dt + dy) * frame_width + dl;
         auto* raw_row = dst_indexed ? (dst_indexed + static_cast<std::size_t>(dt + dy) * frame_width + dl) : nullptr;
+        auto* argb_row = dst_argb ? dst_argb + static_cast<std::size_t>(dt + dy) * frame_width + dl : nullptr;
         for (int dx = 0; dx < dw; ++dx) {
             const int sx = std::clamp(src_left + (dx * sw) / dw, 0, frame_width - 1);
             const std::uint8_t idx = src_row[sx];
             if (raw_row) raw_row[dx] = idx;
-            argb_row[dx] = palette_argb[idx];
+            if (argb_row) argb_row[dx] = palette_argb[idx];
         }
     }
 }
@@ -1009,7 +1026,7 @@ int flip_pages_locked() {
         video_error() = E_FAIL;
         return E_FAIL;
     }
-    std::memcpy(g_sdl.primary_buffer.data(), g_sdl.back_buffer.data(), g_sdl.back_buffer.size());
+    g_sdl.primary_buffer.swap(g_sdl.back_buffer);
     convert_primary_to_rgba_locked();
     present_locked(true);
     video_error() = 0;
@@ -1363,6 +1380,7 @@ bool Video_ResizeFrame(int w, int h) {
     if (w > (std::numeric_limits<int>::max)() / bytes_per_pixel) return false;
     const int new_pitch = w * bytes_per_pixel;
     const auto rows = static_cast<std::size_t>(h);
+    const bool indexed = use_gpu_indexed_locked();
     if (rows > g_sdl.rgba_buffer.max_size() / w ||
         rows > g_sdl.offscreen_buffer.max_size() / new_pitch) return false;
 
@@ -1374,17 +1392,20 @@ bool Video_ResizeFrame(int w, int h) {
         offscreen.resize(surface_bytes);
         back.resize(surface_bytes);
         primary.resize(surface_bytes);
-        const auto clear_color = g_sdl.offscreen_depth == 8 ? g_sdl.palette_argb[0] : 0xFF000000U;
-        rgba.assign(static_cast<std::size_t>(w) * rows, clear_color);
+        if (!indexed) {
+            const auto clear_color = g_sdl.offscreen_depth == 8 ? g_sdl.palette_argb[0] : 0xFF000000U;
+            rgba.assign(static_cast<std::size_t>(w) * rows, clear_color);
+        }
     } catch (const std::bad_alloc&) {
         return false;
     }
 
     std::string error;
     const bool linear = sdl_video::GetConfig().linear_filter;
-    if (!g_sdl.presenter.AllocateFrame(w, h, linear, error)) {
+    const auto format = indexed ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
+    if (!g_sdl.presenter.AllocateFrame(w, h, linear, error, format)) {
         // AllocateFrame releases the old texture even if allocation fails.
-        if (!g_sdl.presenter.AllocateFrame(g_sdl.frame_width, g_sdl.frame_height, linear, error)) {
+        if (!g_sdl.presenter.AllocateFrame(g_sdl.frame_width, g_sdl.frame_height, linear, error, format)) {
             lock.unlock();
             Error_ReportAt(__FILE__, __LINE__, 4, "Could not restore the frame texture: %s", error.c_str());
         }
@@ -1447,13 +1468,16 @@ int Video_Initialize(HWND window, int w, int h, int depth, int mode) {
         report_video_failure(owner, error);
         return code;
     };
-    if (!g_sdl.presenter.AllocateFrame(w, h, sdl_video::GetConfig().linear_filter, error)) {
+    const int effective_depth = mode ? depth : 8;
+    g_sdl.offscreen_depth = effective_depth;
+    const bool indexed = use_gpu_indexed_locked();
+    const auto format = indexed ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
+    if (!g_sdl.presenter.AllocateFrame(w, h, sdl_video::GetConfig().linear_filter, error, format)) {
         return fail(E_FAIL);
     }
 
     video_window() = window ? window : g_sdl.hwnd;
     full_screen() = mode;
-    g_sdl.offscreen_depth = mode ? depth : 8;
     g_sdl.frame_width = w;
     g_sdl.frame_height = h;
     g_sdl.frame_pitch = w * (g_sdl.offscreen_depth / 8);
@@ -1473,12 +1497,13 @@ int Video_Initialize(HWND window, int w, int h, int depth, int mode) {
         g_sdl.offscreen_buffer.assign(surface_bytes, 0);
         g_sdl.back_buffer.assign(surface_bytes, 0);
         g_sdl.primary_buffer.assign(surface_bytes, 0);
-        g_sdl.rgba_buffer.assign(static_cast<std::size_t>(w) * rows, 0xFF000000U);
+        if (!indexed) g_sdl.rgba_buffer.assign(static_cast<std::size_t>(w) * rows, 0xFF000000U);
     } catch (const std::bad_alloc&) {
         error = "CPU framebuffer allocation: out of memory";
         return fail(E_OUTOFMEMORY);
     }
 
+    g_sdl.palette_dirty = true;
     rebuild_palette_lut_locked(0, 256);
     if (!present_locked(false, &error)) return fail(E_FAIL);
     pixels() = g_sdl.offscreen_buffer.data();
@@ -1592,8 +1617,10 @@ void Video_ClearPrimary() {
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
     if (g_sdl.primary_buffer.empty()) return;
     std::memset(g_sdl.primary_buffer.data(), 0, g_sdl.primary_buffer.size());
-    const std::uint32_t clear_color = g_sdl.offscreen_depth == 8 ? g_sdl.palette_argb[0] : 0xFF000000U;
-    std::fill(g_sdl.rgba_buffer.begin(), g_sdl.rgba_buffer.end(), clear_color);
+    if (!use_gpu_indexed_locked() && !g_sdl.rgba_buffer.empty()) {
+        const std::uint32_t clear_color = g_sdl.offscreen_depth == 8 ? g_sdl.palette_argb[0] : 0xFF000000U;
+        std::fill(g_sdl.rgba_buffer.begin(), g_sdl.rgba_buffer.end(), clear_color);
+    }
     present_locked(false);
 }
 
@@ -1641,7 +1668,7 @@ int Video_x2() {
             g_sdl.frame_width, g_sdl.frame_height);
     } else {
         Video_ScaleIndexedRectToArgb(
-            g_sdl.rgba_buffer.data(), g_sdl.primary_buffer.data(),
+            use_gpu_indexed_locked() ? nullptr : g_sdl.rgba_buffer.data(), g_sdl.primary_buffer.data(),
             g_sdl.offscreen_buffer.data(), g_sdl.frame_pitch,
             dest_rect.left, dest_rect.top, dest_rect.right, dest_rect.bottom,
             src_rect.left, src_rect.top, src_rect.right, src_rect.bottom,

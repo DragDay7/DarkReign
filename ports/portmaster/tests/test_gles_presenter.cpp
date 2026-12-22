@@ -129,6 +129,13 @@ int main() {
                     "Expected GLES 2.0 shader version");
     ok &= Check(fragment.find("vec4(c.b, c.g, c.r, 1.0)") != std::string_view::npos,
                 "Expected B/R channel swizzle and opaque alpha");
+    const std::string_view indexed = gl::GlesIndexedFragmentShaderSource();
+    ok &= Check(indexed.starts_with("#version 100\n") &&
+                indexed.find("texture2D(u_index, v_uv).r") != std::string_view::npos &&
+                indexed.find("texture2D(u_palette,") != std::string_view::npos &&
+                indexed.find("(idx * 255.0 + 0.5) / 256.0") != std::string_view::npos &&
+                indexed.find("vec4(c.b, c.g, c.r, 1.0)") != std::string_view::npos,
+                "Expected GLES 2.0 indexed lookup with centered palette coordinates and B/R swizzle");
     ok &= CheckGeometry();
     ok &= CheckTouchGeometry();
     ok &= CheckFallback(false, false, false);
