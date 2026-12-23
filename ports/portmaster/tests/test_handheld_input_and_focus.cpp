@@ -657,6 +657,65 @@ bool TestControllerMapping() {
     return ok;
 }
 
+bool TestDirectionalFocus() {
+    using namespace dk;
+    REDWIN_WINDOW root{};
+    const auto button = [&](int x, int y, int width, int height) {
+        REDWIN_WINDOW control{};
+        control.parent = &root;
+        control.type = 0x4254544EU;
+        control.x = x;
+        control.y = y;
+        control.width = width;
+        control.height = height;
+        return control;
+    };
+    auto gameplay = button(119, 67, 129, 29);
+    auto audio = button(262, 67, 129, 29);
+    auto display = button(402, 67, 129, 29);
+    // Focus can reach Audio while the Gameplay tab and its steppers are still active.
+    auto step = button(320, 115, 26, 23);
+    root.children = &step;
+    step.next = &display;
+    display.next = &audio;
+    audio.next = &gameplay;
+    bool ok = Check(RedwinPadNext(&root, &gameplay, PadAction::right) == &audio &&
+                    RedwinPadNext(&root, &audio, PadAction::right) == &display,
+                    "Right did not move across the settings tabs");
+    ok &= Check(RedwinPadNext(&root, &display, PadAction::left) == &audio &&
+                RedwinPadNext(&root, &audio, PadAction::left) == &gameplay,
+                "Left did not move across the settings tabs");
+    ok &= Check(RedwinPadNext(&root, &audio, PadAction::down) == &step,
+                "Down did not leave the settings tabs for the controls");
+
+    auto settings = button(44, 411, 160, 30);
+    auto quit = button(240, 411, 160, 30);
+    auto github = button(434, 411, 160, 30);
+    auto credits = button(325, 340, 80, 30);
+    root.children = &credits;
+    credits.next = &github;
+    github.next = &quit;
+    quit.next = &settings;
+    ok &= Check(RedwinPadNext(&root, &settings, PadAction::right) == &quit &&
+                RedwinPadNext(&root, &quit, PadAction::right) == &github &&
+                RedwinPadNext(&root, &github, PadAction::left) == &quit &&
+                RedwinPadNext(&root, &quit, PadAction::left) == &settings,
+                "Main menu footer navigation left its row");
+    ok &= Check(RedwinPadNext(&root, &quit, PadAction::up) == &credits,
+                "Up did not leave the main menu footer");
+
+    auto top = button(100, 40, 100, 30);
+    auto bottom = button(100, 210, 100, 30);
+    auto diagonal = button(205, 75, 30, 30);
+    root.children = &diagonal;
+    diagonal.next = &bottom;
+    bottom.next = &top;
+    ok &= Check(RedwinPadNext(&root, &top, PadAction::down) == &bottom &&
+                RedwinPadNext(&root, &bottom, PadAction::up) == &top,
+                "Vertical focus left its column for a closer diagonal");
+    return ok;
+}
+
 bool TestFocus() {
     dk::REDWIN_WINDOW root{}, first{}, second{}, disabled{}, popup{}, modal_button{};
     first.type = second.type = disabled.type = modal_button.type = 0x4254544EU;
@@ -1740,6 +1799,7 @@ int main(int argc, char** argv) {
     const bool secondary = TestSecondaryInput();
     const bool input = TestInput();
     const bool mapping = TestControllerMapping();
+    const bool directional_focus = TestDirectionalFocus();
     const bool focus = TestFocus();
     const bool redwin_primary = TestRedwinPrimary();
     const bool desktop_primary = TestDesktopPrimary();
@@ -1747,6 +1807,6 @@ int main(int argc, char** argv) {
     const bool hud = TestHud();
     const bool text = TestTextAndSaveNames();
     const bool multiplayer_text = TestMultiplayerText();
-    return primary && secondary && input && mapping && focus && redwin_primary && desktop_primary && unit_selection &&
+    return primary && secondary && input && mapping && directional_focus && focus && redwin_primary && desktop_primary && unit_selection &&
            hud && text && multiplayer_text ? 0 : 1;
 }

@@ -896,7 +896,13 @@ REDWIN_WINDOW* RedwinPadNext(REDWIN_WINDOW* root, REDWIN_WINDOW* current, PadAct
         const auto dy = w->y + w->height / 2 - current->y - current->height / 2;
         const auto main = (vertical ? dy : dx) * sign;
         const auto cross = std::abs(vertical ? dx : dy);
-        return std::tuple{main <= 0, main <= 0 ? main : main + 2 * cross, cross};
+        const int from_start = vertical ? current->x : current->y;
+        const int from_end = from_start + (vertical ? current->width : current->height);
+        const int to_start = vertical ? w->x : w->y;
+        const int to_end = to_start + (vertical ? w->width : w->height);
+        // Prefer controls intersecting the current row or column before nearby diagonals.
+        const bool outside_lane = to_end <= from_start || from_end <= to_start;
+        return std::tuple{main <= 0, outside_lane, main <= 0 ? main : main + 2 * cross, cross};
     };
     auto* best = current;
     for (auto* candidate : targets) {
