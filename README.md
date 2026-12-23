@@ -1,6 +1,6 @@
 # Dark Reign Reconstruction
 
-Dark Reign Reconstruction is a C++ reconstruction of the *Dark Reign: The Future of War* (and *Rise of the Shadowhand* expansion) v1.4 engine using SDL2 and OpenGL. It targets the official English **GOG v1.4** release for game assets and supports desktop Windows, desktop Linux (x86_64 and aarch64), and ARM64 Linux handhelds (PortMaster).
+C++ reconstruction of the *Dark Reign: The Future of War* (and *Rise of the Shadowhand* expansion) v1.4 engine using SDL2 and OpenGL. It targets the official English **GOG v1.4** release for game assets and supports desktop Windows, desktop Linux (x86_64 and aarch64), and ARM64 Linux handhelds (PortMaster).
 
 | Main Menu | Gameplay | Display Settings |
 | :---: | :---: | :---: |
@@ -25,7 +25,6 @@ Requires a desktop OpenGL 2.1+ driver.
 - **CLI flags:** `--linear` and `--nearest` select display sampling when Scaling Filter is OFF.
 - **Mouse capture:** Toggle **Mouse Capture** in Game Settings → Gameplay and choose **Apply** to save it. When enabled in windowed mode, middle-click releases the pointer temporarily; clicking inside the window recaptures it.
 - **Game Settings:** Gameplay, Audio, and Display saved in `TACTICS.CFG`.
-- **Moving between monitors:** Select **Screen** in Game Settings → Display. To move the active window with the OS, use [`Win+Shift+Left/Right` on Windows](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows). Linux shortcuts depend on the desktop environment; [GNOME defaults to `Super+Shift+Left/Right`](https://github.com/GNOME/gsettings-desktop-schemas/blob/master/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in).
 - **Scaling Filter:** Choose **OFF**, **2xSaI**, **2xBRZ**, or **HQ4x**. Filters apply only when upscaling. PortMaster omits **2xBRZ** for performance.
 
 ### Package
