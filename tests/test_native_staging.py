@@ -105,10 +105,13 @@ class NativeStagingTests(unittest.TestCase):
         for name in assets:
             self.put(name, b"optional target asset")
         self.put("music/other.ogg", b"not a game track")
+        legacy_layout = self.put("LAYOUT.CFG", b"installer tool config")
         project.deploy_native(self.install)
         for name in assets:
             self.assertEqual((self.stage / name).read_bytes(), b"optional target asset")
         self.assertFalse((self.stage / "music/other.ogg").exists())
+        self.assertFalse((self.stage / legacy_layout.name).exists())
+        self.assertEqual(legacy_layout.read_bytes(), b"installer tool config")
         stale = self.stage / "dark/scenario/MULTI/2bah/ddraw.dll"
         stale.touch()
         with self.assertRaisesRegex(RuntimeError, "Unexpected.*ddraw.dll"):

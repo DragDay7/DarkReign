@@ -15,10 +15,9 @@ import project
 
 GOG_HASH = project.PACKED_SHA256
 GOG_HOTFIX_HASH = "0a4cb66129108d625a54eaba641210090dc842162816ea935ea7e37da3c50361"
-ROOT_FILES = (
-    "dkreign.exe", "TACTICS.CFG", "LAYOUT.CFG", "default.ldl", "language.ldl",
-    "string.ldl", "string_e.ldl",
-)
+ROOT_FILES = ("dkreign.exe", "TACTICS.CFG")
+# Accept these only when validating an existing stage before replacing it.
+LEGACY_ROOT_FILES = ("LAYOUT.CFG", "default.ldl", "language.ldl", "string.ldl", "string_e.ldl")
 TOP_LEVEL_NAMES = {name.lower(): name for name in (*ROOT_FILES, "dark", "music")}
 REQUIRED = (
     *ROOT_FILES, *project.NATIVE_REQUIRED_DATA, "dark/packmnex.cfg", "dark/sndfx/soundsex.ftg",
@@ -30,11 +29,11 @@ REQUIRED = (
 )
 
 
-def asset_index(root, *, strict, packed_exe=None):
+def asset_index(root, *, strict, packed_exe=None, root_files=ROOT_FILES):
     project.plain_metadata(root, stat.S_ISDIR)
     paths = {}
     spellings = {}
-    for source, relative in project.native_asset_files(root, root, ROOT_FILES, reject_unlisted=strict):
+    for source, relative in project.native_asset_files(root, root, root_files, reject_unlisted=strict):
         for path in (*relative.parents, relative):
             spelling = path.as_posix()
             other = spellings.setdefault(spelling.lower(), spelling)
@@ -81,7 +80,7 @@ def stage(source, destination, *, packed_exe=None):
     if previous.exists() or previous.is_symlink():
         raise RuntimeError(f"Previous stage preserved at {previous}; inspect it before restaging.")
     if destination.exists() or destination.is_symlink():
-        asset_index(destination, strict=True)
+        asset_index(destination, strict=True, root_files=(*ROOT_FILES, *LEGACY_ROOT_FILES))
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=destination.parent) as temporary:
         fresh = Path(temporary) / "gamedata"
         fresh.mkdir()

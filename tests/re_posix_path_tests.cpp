@@ -42,13 +42,12 @@ int main() {
     fs::create_directories(units.parent_path());
     std::ofstream(units) << "units";
     std::ofstream(game / "tactics.cfg") << "tactics";
-    std::ofstream(game / "layout.cfg") << "layout";
 
     using namespace dk::posix;
     ConfigureRoots(game.c_str(), conf.c_str(), save.c_str());
     check(SeedUserConfig(), "config seeding failed");
-    check(fs::exists(conf / "TACTICS.CFG") && fs::exists(conf / "LAYOUT.CFG") &&
-              fs::is_directory(save), "portable writable roots were not seeded");
+    check(fs::exists(conf / "TACTICS.CFG") && fs::is_directory(save),
+          "portable writable roots were not seeded");
     check(ResolveAssetPath("DARK\\DEFTXT\\UNITS.TXT", false) == units, "case-insensitive read failed");
     check(ResolveAssetPath("tactics.cfg", true) == conf / "TACTICS.CFG", "config write route failed");
     check(ResolveAssetPath("save/slot.sav", true) == save / "slot.sav", "save write route failed");

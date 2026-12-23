@@ -17,12 +17,13 @@ class StageGogTest(unittest.TestCase):
         self.source.mkdir()
         data = b"fixture only, not a real PE"
         self.put("DKREIGN.EXE", data)
+        self.put("tactics.cfg", b"profile")
         self.put("Dark/PACKMAN.CFG", b"original")
         self.put("Music/Track02.ogg", b"fixture")
         self.put("unrelated.exe", b"not allowed")
         self.enterContext(patch.object(stage_gog, "GOG_HASH", sha256(data).hexdigest()))
         self.enterContext(patch.object(stage_gog, "REQUIRED",
-                                       ("dkreign.exe", "dark/packman.cfg", "music/track02.ogg")))
+                                       (*stage_gog.ROOT_FILES, "dark/packman.cfg", "music/track02.ogg")))
 
     def put(self, name, data):
         path = self.source / name
@@ -30,9 +31,17 @@ class StageGogTest(unittest.TestCase):
         path.write_bytes(data)
 
     def test_stages_allowlist_with_canonical_launcher_names(self):
-        self.assertEqual(stage_gog.stage(self.source, self.target), 3)
-        self.assertEqual({p.name for p in self.target.iterdir()}, {"dark", "music", "dkreign.exe"})
+        self.assertEqual(stage_gog.stage(self.source, self.target), 4)
+        self.assertEqual({p.name for p in self.target.iterdir()}, {"dark", "music", "dkreign.exe", "TACTICS.CFG"})
         self.assertTrue((self.source / "unrelated.exe").exists())
+
+    def test_restages_legacy_output_without_copying_legacy_files(self):
+        stage_gog.stage(self.source, self.target)
+        for name in ("LAYOUT.CFG", "default.ldl", "language.ldl", "string.ldl", "string_e.ldl"):
+            self.put(name, b"legacy")
+            (self.target / name).write_bytes(b"legacy")
+        self.assertEqual(stage_gog.stage(self.source, self.target), 4)
+        self.assertEqual({p.name for p in self.target.iterdir()}, {"dark", "music", "dkreign.exe", "TACTICS.CFG"})
 
     def test_rejects_bad_pe_without_replacing_stage(self):
         stage_gog.stage(self.source, self.target)
@@ -46,14 +55,14 @@ class StageGogTest(unittest.TestCase):
         data = b"hotfix fixture"
         self.put("DKREIGN.EXE", data)
         with patch.object(stage_gog, "GOG_HOTFIX_HASH", sha256(data).hexdigest()):
-            self.assertEqual(stage_gog.stage(self.source, self.target), 3)
+            self.assertEqual(stage_gog.stage(self.source, self.target), 4)
         self.assertEqual((self.target / "dkreign.exe").read_bytes(), data)
 
     def test_packed_executable_overrides_unpacked_private_stage(self):
         packed = self.source.parent / "packed.exe"
         packed.write_bytes((self.source / "DKREIGN.EXE").read_bytes())
         self.put("DKREIGN.EXE", b"unpacked")
-        self.assertEqual(stage_gog.stage(self.source, self.target, packed_exe=packed), 3)
+        self.assertEqual(stage_gog.stage(self.source, self.target, packed_exe=packed), 4)
         self.assertEqual((self.target / "dkreign.exe").read_bytes(), packed.read_bytes())
         self.assertEqual((self.source / "DKREIGN.EXE").read_bytes(), b"unpacked")
 

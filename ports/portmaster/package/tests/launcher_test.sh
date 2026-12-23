@@ -85,9 +85,7 @@ mkdir -p "$game/gamedata/dark" "$game/gamedata/music"
 touch "$game/gamedata/dkreign.exe"
 run 1
 grep -q '^error: Copy dkreign.exe' "$TRACE"
-for name in TACTICS.CFG LAYOUT.CFG default.ldl language.ldl string.ldl string_e.ldl; do
-    printf 'fixture\n' > "$game/gamedata/$name"
-done
+printf 'fixture\n' > "$game/gamedata/TACTICS.CFG"
 run 0
 grep -Fxq 'kill: darkreign' "$TRACE"
 grep -Fxq game "$TRACE" || { cat "$fixture/output" "$TRACE" >&2; exit 1; }

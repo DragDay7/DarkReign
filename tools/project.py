@@ -44,7 +44,7 @@ ANET_SHA256 = "e21cb8e30e482214949fbd99a35009e6f87a2a62e9489d07e426ab1509787851"
 ANET_PATCH = ROOT / "tools/patches/anet-0.10-win64-static.patch"
 ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v2"
 
-NATIVE_ROOT_FILES = ("TACTICS.CFG", "LAYOUT.CFG", "servers.dat")
+NATIVE_ROOT_FILES = ("TACTICS.CFG", "servers.dat")
 SCENARIO_DIRS = frozenset(("campaign", "fixed", "mission", "multi", "single"))
 BASE_MISSIONS = (
     *(f"M{number:02}{side}" for number in range(1, 13) for side in "FI"),

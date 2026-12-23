@@ -26,7 +26,7 @@ function Stage-NativeRuntime {
         if (Test-Path -LiteralPath "$source\music" -PathType Container) {
             Copy-Item -LiteralPath "$source\music" -Destination $temporary -Recurse
         }
-        foreach ($file in @('TACTICS.CFG', 'LAYOUT.CFG', 'servers.dat')) {
+        foreach ($file in @('TACTICS.CFG', 'servers.dat')) {
             Copy-Item -LiteralPath "$source\$file" -Destination $temporary
         }
         Copy-Item -LiteralPath $binary -Destination $temporary

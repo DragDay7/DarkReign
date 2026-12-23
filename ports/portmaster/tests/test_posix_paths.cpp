@@ -30,7 +30,6 @@ bool TestPaths() {
     fs::create_directories("conf");
     std::ofstream("gamedata/Dark/ScEnArIo/Intro.MAP") << "map";
     std::ofstream("gamedata/TaCtIcS.CfG") << "stock tactics";
-    std::ofstream("gamedata/Layout.cfg") << "stock layout";
     std::ofstream("gamedata/DkReIgN.ExE") << "fixture";
     std::ofstream("gamedata/Slot.SAV") << "asset-side file";
     std::ofstream("conf/tactics.cfg") << "user tactics";
@@ -46,8 +45,7 @@ bool TestPaths() {
     ok &= Check(ReadFile("conf/tactics.cfg") == "user tactics", "existing config overwritten");
     ok &= Check(ReadFile(ResolveAssetPath("TACTICS.CFG", false)) == "user tactics",
                 "config override not selected");
-    ok &= Check(ReadFile("conf/LAYOUT.CFG") == "stock layout", "missing config not seeded");
-    ok &= Check(ResolveAssetPath("layout.cfg", true) == "conf/LAYOUT.CFG", "config write escaped conf");
+    ok &= Check(ResolveAssetPath("TACTICS.CFG", true) == "conf/tactics.cfg", "config write escaped conf");
     ok &= Check(!fs::exists(ResolveAssetPath("slot.sav", false)), "save read leaked into gamedata");
     ok &= Check(ResolveAssetPath("Slot.SAV", true) == "save/Slot.SAV", "save write escaped save");
     std::ofstream(ResolveAssetPath("Slot.SAV", true)) << "user save";

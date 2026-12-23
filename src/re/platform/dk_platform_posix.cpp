@@ -590,9 +590,9 @@ bool SeedUserConfig() {
     if (error) return false;
 
     directory_cache.clear();
-    for (const auto* name : {"TACTICS.CFG", "LAYOUT.CFG"}) {
-        const auto destination = ResolveComponents(conf_root, name);
-        if (Exists(destination)) continue;
+    constexpr auto name = "TACTICS.CFG";
+    const auto destination = ResolveComponents(conf_root, name);
+    if (!Exists(destination)) {
         fs::copy_file(ResolveComponents(game_root, name), destination, fs::copy_options::skip_existing, error);
         if (error) return false;
     }

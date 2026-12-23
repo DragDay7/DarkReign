@@ -52,7 +52,7 @@ cmake --build artifacts/build-linux --parallel
 ctest --test-dir artifacts/build-linux --output-on-failure
 ```
 
-Copy `dkreign.exe`, `TACTICS.CFG`, `LAYOUT.CFG`, `dark/`, `music/`, any `*.ldl` files, and optional `servers.dat` from the GOG installation into `artifacts/build-linux/gamedata/`. Alternatively, stage the files with:
+Copy `dkreign.exe`, `TACTICS.CFG`, `dark/`, `music/`, and optional `servers.dat` from the GOG installation into `artifacts/build-linux/gamedata/`. Alternatively, stage the files with:
 
 ```sh
 python3 -B ports/portmaster/stage_gog.py /path/to/gog-dark-reign artifacts/build-linux/gamedata
