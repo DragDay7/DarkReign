@@ -228,6 +228,7 @@ std::int32_t Textfile_ParseINI(const char* filename) {
     ::dk::tactics_run_options.brightness = static_cast<std::int8_t>(cfg_int(original_data::str_005D6BFC, original_data::str_005D6BF0, 5, 1, 9));
     ::dk::tactics_settings.scroll_speed = static_cast<std::uint16_t>(cfg_int(original_data::str_005D6C18, original_data::str_005D6C0C, 20, 0, 50));
     mouse_edge_scroll = read_int("Gameplay", "EdgeScroll", 1, 0, 1) != 0;
+    continue_in_background = read_int("Gameplay", "RunInBackground", 0, 0, 1) != 0;
     Video_SetMouseCapture(read_int("Gameplay", "MouseCapture", 1, 0, 1) != 0);
     tactics_settings.digital_volume = cfg_int(original_data::str_005D6C38, original_data::str_005D6C28, default_digital_volume, 0, 127);
     music_volume = read_int("Audio", "MusicVolume", default_music_volume, 0, 127);
@@ -473,8 +474,9 @@ bool Textfile_SaveGameplaySettings() {
     const bool speed = write_int(original_data::str_005D6E44, original_data::str_005D6E38, tactics_settings.speed, text);
     const bool scroll = write_int(original_data::str_005D6E7C, original_data::str_005D6E70, tactics_settings.scroll_speed, text);
     const bool edge = write_int("Gameplay", "EdgeScroll", mouse_edge_scroll, text);
+    const bool background = write_int("Gameplay", "RunInBackground", continue_in_background, text);
     const bool capture = write_int("Gameplay", "MouseCapture", Video_MouseCaptureEnabled(), text);
-    return speed && scroll && edge && capture;
+    return speed && scroll && edge && background && capture;
 }
 
 bool Textfile_SaveAudioSettings() {

@@ -11,6 +11,7 @@
 #include "render/video_display.h"
 #include "ui/shell_redwin.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -32,9 +33,10 @@ constexpr unsigned button = 0x4254544EU;
 constexpr RedwinWord gameplay_tab = 1, display_tab = 2, back = 3, defaults = 4, apply = 5, audio_tab = 6;
 constexpr RedwinWord first_stepper = 10;
 constexpr int gameplay_tab_x = 119, audio_tab_x = 262, display_tab_x = 402, tab_width = 129, tab_y = 67, tab_height = 29;
-constexpr int first_row = 143, row_spacing = 53;
-constexpr int first_display_row = 132, display_row_spacing = 44;
-constexpr int row_height = 33;
+constexpr int panel_top = 100, panel_bottom = 379;
+constexpr int row_gap = 12, hint_gap = 1, status_gap = 10;
+constexpr int row_font = 10, hint_font = 0, status_font = 13;
+constexpr int row_label_x = 119;
 constexpr int control_x = 320, control_width = 207, control_height = 27, control_y_offset = 3;
 constexpr int stepper_width = 26;
 constexpr int slider_x = control_x + stepper_width + 7;
@@ -42,17 +44,54 @@ constexpr int slider_width = control_width - 2 * stepper_width - 14;
 constexpr int max_volume = 127;
 
 enum class Tab { Gameplay, Audio, Display };
-enum GameplayRow { speed_row, scroll_row, edge_scroll_row, mouse_capture_row, gameplay_rows };
+enum GameplayRow { speed_row, scroll_row, edge_scroll_row, mouse_capture_row, background_row, gameplay_rows };
 enum DisplayRow { resolution_row, mode_row, screen_row, scale_row, filter_row, display_rows };
+static_assert(static_cast<int>(gameplay_rows) <= static_cast<int>(display_rows));
 
 struct Bounds { int x, y, width, height; };
 constexpr Bounds footer[]{{67, 413, 123, 35}, {262, 413, 120, 35}, {452, 413, 123, 35}};
+
+struct PanelLayout {
+    std::array<int, display_rows> row_top{};
+    int header_height{};
+    int status_center{};
+};
+
+constexpr const char* gameplay_hints[gameplay_rows]{
+    nullptr, nullptr, nullptr,
+    "Middle-click to release the mouse in windowed mode.",
+    "Multiplayer always continues in the background.",
+};
+
+constexpr PanelLayout layout_panel(const std::array<int, display_rows>& hint_heights,
+                                   int count, int header_height, int status_height) {
+    // Always reserve the status line so Apply does not move the controls.
+    int content_height = count * header_height + status_gap + status_height;
+    for (int row = 0; row < count; ++row)
+        if (hint_heights[row] > 0) content_height += hint_gap + hint_heights[row];
+
+    constexpr int panel_height = panel_bottom - panel_top;
+    const int gaps = count - 1;
+    const int spare = std::max(0, panel_height - content_height);
+    const int gap = gaps > 0 ? std::min(row_gap, spare / gaps) : 0;
+    int y = panel_top + (spare - gap * gaps) / 2;
+    PanelLayout layout{{}, header_height, 0};
+    for (int row = 0; row < count; ++row) {
+        layout.row_top[row] = y;
+        y += header_height;
+        if (hint_heights[row] > 0) y += hint_gap + hint_heights[row];
+        if (row + 1 < count) y += gap;
+    }
+    layout.status_center = y + status_gap + status_height / 2;
+    return layout;
+}
 
 struct Settings {
     int speed = default_game_speed;
     int scroll = 20;
     bool edge_scroll = true;
     bool mouse_capture = true;
+    bool run_in_background = false;
     int effects = default_digital_volume;
     int music = default_music_volume;
     Tab tab = Tab::Gameplay;
@@ -62,6 +101,7 @@ struct Settings {
     int drag_row = -1;
     DisplaySettings display;
     const char* status = nullptr;
+    PanelLayout layout;
     REDWIN_WINDOW* steps[display_rows][2]{};
     REDWIN_WINDOW* footer_buttons[3]{};
 
@@ -79,8 +119,18 @@ struct Settings {
 
 Settings settings;
 
-int row_y(int row) {
-    return settings.tab == Tab::Display ? first_display_row + row * display_row_spacing : first_row + row * row_spacing;
+const char* row_hint(int row) {
+    return settings.tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
+}
+
+int font_height(int font, const char* text) {
+    int height{};
+    redwinFontSize(font, text, nullptr, &height);
+    return height;
+}
+
+int control_top(int row) {
+    return settings.layout.row_top[row] + (settings.layout.header_height - control_height) / 2;
 }
 
 constexpr int stepper_x(int side) {
@@ -92,11 +142,21 @@ void set_tab(Tab tab) {
     settings.focus_row = 0;
     settings.drag_row = -1;
     settings.status = nullptr;
+    const int count = settings.row_count();
+    std::array<int, display_rows> hint_heights{};
+    for (int row = 0; row < count; ++row)
+        if (const char* hint = row_hint(row)) hint_heights[row] = font_height(hint_font, hint);
+    const int header_height = std::max(control_height, font_height(row_font, "Game speed")) + 2 * control_y_offset;
+    settings.layout = layout_panel(hint_heights, count, header_height, font_height(status_font, "Settings saved"));
     for (int row = 0; row < display_rows; ++row) {
         for (int side = 0; side < 2; ++side) {
             if (auto* step = settings.steps[row][side]) {
-                step->y = row_y(row) + control_y_offset;
-                step->flags = row < settings.row_count() ? step->flags & ~1U : step->flags | 1U;
+                if (row < count) {
+                    step->y = control_top(row);
+                    step->flags &= ~1U;
+                } else {
+                    step->flags |= 1U;
+                }
             }
         }
     }
@@ -137,6 +197,7 @@ void step_row(int row, int direction) {
         if (row == scroll_row) settings.scroll = std::clamp(settings.scroll + direction, 0, 50);
         if (row == edge_scroll_row) settings.edge_scroll = !settings.edge_scroll;
         if (row == mouse_capture_row) settings.mouse_capture = !settings.mouse_capture;
+        if (row == background_row) settings.run_in_background = !settings.run_in_background;
         return;
     }
     auto& display = settings.display;
@@ -209,6 +270,7 @@ void apply_settings() {
     Tactics_SetGameSpeed(settings.speed);
     tactics_settings.scroll_speed = static_cast<std::uint16_t>(settings.scroll);
     mouse_edge_scroll = settings.edge_scroll;
+    continue_in_background = settings.run_in_background;
     Video_SetMouseCapture(settings.mouse_capture);
     Sound_SetDigitalVolume(settings.effects);
     Sound_SetCdVolume(settings.music);
@@ -333,14 +395,13 @@ void draw_slider(int y, SliderValue range, const ControlColors& colors) {
 void draw_row(int row, const char* label, const char* value, const ControlColors& colors,
               std::optional<SliderValue> slider = std::nullopt) {
     constexpr int left = 103, right = 537;
-    const int y = row_y(row);
-    const int top = y + control_y_offset;
+    const int y = settings.layout.row_top[row];
+    const int top = control_top(row);
     if (settings.keyboard_focus && row == settings.focus_row)
-        outline(left, y, right - left, row_height, colors.highlight);
+        outline(left, y, right - left, settings.layout.header_height, colors.highlight);
 
-    int height{};
-    redwinFontSize(10, label, nullptr, &height);
-    redwinFontDraw(10, 119, top + (control_height - height) / 2, label);
+    const int height = font_height(row_font, label);
+    redwinFontDraw(row_font, row_label_x, y + (settings.layout.header_height - height) / 2, label);
 
     draw_control_face(top, colors);
     for (int side = 0; side < 2; ++side) {
@@ -350,8 +411,10 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
         arrow(x + stepper_width / 2, top + control_height / 2, side == 1,
               hovered ? colors.highlight : colors.amber);
     }
-    centered(10, control_x + control_width / 2, top + control_height / 2, value);
+    centered(row_font, control_x + control_width / 2, top + control_height / 2, value);
     if (slider) draw_slider(top + control_height - 6, *slider, colors);
+    if (const char* hint = row_hint(row))
+        redwinFontDraw(hint_font, row_label_x, y + settings.layout.header_height + hint_gap, hint);
 }
 
 void draw_settings() {
@@ -366,7 +429,7 @@ void draw_settings() {
     centered(settings.tab == Tab::Gameplay ? 11 : 10, 185, 80, "GAMEPLAY");
     centered(settings.tab == Tab::Audio ? 11 : 10, 326, 80, "AUDIO");
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
-    constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE"};
+    constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE", "RUN IN BACKGROUND"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
     constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER"};
     for (int row = 0; row < settings.row_count(); ++row) {
@@ -386,10 +449,9 @@ void draw_settings() {
                 std::snprintf(value, sizeof value, "%d%%", settings.scroll * 2);
                 draw_row(row, gameplay[row], value, colors, SliderValue{settings.scroll, 0, 50});
             } else {
-                const bool enabled = row == edge_scroll_row ? settings.edge_scroll : settings.mouse_capture;
+                const bool enabled = row == edge_scroll_row ? settings.edge_scroll
+                    : row == mouse_capture_row ? settings.mouse_capture : settings.run_in_background;
                 draw_row(row, gameplay[row], enabled ? "ON" : "OFF", colors);
-                if (row == mouse_capture_row && enabled)
-                    centered(10, 320, row_y(row) + row_height + 12, "Middle-click releases the mouse in windowed mode.");
             }
             continue;
         }
@@ -416,7 +478,8 @@ void draw_settings() {
         }
         draw_row(row, display[row], value, colors);
     }
-    if (settings.status) centered(13, 320, 363, settings.status);
+    if (settings.status)
+        centered(status_font, 320, settings.layout.status_center, settings.status);
     constexpr const char* footer_labels[]{"BACK", "DEFAULTS", "APPLY"};
     for (int i = 0; i < 3; ++i) {
         const auto& box = footer[i];
@@ -450,17 +513,18 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         settings.scroll = std::clamp<int>(tactics_settings.scroll_speed, 0, 50);
         settings.edge_scroll = mouse_edge_scroll;
         settings.mouse_capture = Video_MouseCaptureEnabled();
+        settings.run_in_background = continue_in_background;
         settings.effects = static_cast<int>(tactics_settings.digital_volume);
         settings.music = music_volume;
         settings.display = sdl_video::GetDisplaySettings();
         hit_button(window, gameplay_tab_x, tab_y, tab_width, tab_height, gameplay_tab);
         hit_button(window, audio_tab_x, tab_y, tab_width, tab_height, audio_tab);
         hit_button(window, display_tab_x, tab_y, tab_width, tab_height, display_tab);
+        set_tab(Tab::Gameplay);
         for (int row = 0; row < display_rows; ++row)
             for (int side = 0; side < 2; ++side)
-                settings.steps[row][side] = hit_button(window, stepper_x(side), row_y(row) + control_y_offset,
+                settings.steps[row][side] = hit_button(window, stepper_x(side), control_top(row),
                     stepper_width, control_height, first_stepper + row * 2 + side);
-        set_tab(Tab::Gameplay);
         for (int i = 0; i < 3; ++i)
             settings.footer_buttons[i] = hit_button(window, footer[i].x, footer[i].y,
                 footer[i].width, footer[i].height, back + i);
@@ -480,7 +544,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         settings.keyboard_focus = false;
         if (settings.tab != Tab::Display && a >= slider_x && a < slider_x + slider_width) {
             for (int row = 0; row < 2; ++row) {
-                const int y = row_y(row) + control_y_offset;
+                const int y = control_top(row);
                 if (b >= static_cast<RedwinWord>(y) && b < static_cast<RedwinWord>(y + control_height)) {
                     settings.focus_row = settings.drag_row = row;
                     set_slider(static_cast<int>(a));
@@ -518,6 +582,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
             settings.scroll = 20;
             settings.edge_scroll = true;
             settings.mouse_capture = true;
+            settings.run_in_background = false;
             settings.effects = default_digital_volume;
             settings.music = default_music_volume;
             settings.display = {};

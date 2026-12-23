@@ -534,6 +534,7 @@ struct TacticsGameplaySettings {
 };
 inline TacticsGameplaySettings tactics_settings{};
 inline bool mouse_edge_scroll = true;
+inline bool continue_in_background = false;
 inline int music_volume = default_music_volume;
 inline auto& g_game_tech_level = tactics_settings.tech_level;
 inline auto& g_game_tech_override = tactics_settings.tech_override;

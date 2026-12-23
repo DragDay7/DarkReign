@@ -1290,14 +1290,15 @@ int Tactics_ProcessWinMessages() {
         };
         int ending = std::atomic_ref(application_ending()).load();
         while (!ending) {
-            if (!Video_PumpEvents(sync_acquire() == 0, on_focus)) {
+            // Multiplayer must keep pumping network/simulation while unfocused
+            // to avoid dropping connection or stalling peers.
+            const bool run_in_background = continue_in_background || ::dk::NET_multiplay() != 0;
+            if (!Video_PumpEvents(sync_acquire() == 0 && !run_in_background, on_focus)) {
                 ending = 1;
                 break;
             }
             ending = std::atomic_ref(application_ending()).load();
-            // Keep the existing main-thread network poll running in an
-            // unfocused lobby or match. SDL still waits briefly for input.
-            if (ending || sync_acquire() || ::dk::NET_multiplay()) break;
+            if (ending || sync_acquire() || run_in_background) break;
         }
         std::atomic_ref(application_ending()).store(ending);
         if (!ending) Key_UpdateEvents();
