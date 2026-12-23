@@ -161,9 +161,11 @@ void PublishLocalSlot() {
 
 int UpdateChatSlotType(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
     if (event != 0x16 || !mm_instant::IsLocalHost()) return 0;
+    bool changed = false;
     for (int slot = 0; slot < kSlotCount; ++slot) {
-        auto& requested = chat_slots()[slot]->requested_type;
-        const int new_type = requested;
+        const int new_type = chat_slots()[slot]->requested_type;
+        // Human rows are managed through the network join/kick paths.
+        if (slot == mm_instant::LocalSlot() || mm_instant::HumanSlot(slot)) continue;
         if (mm_instant::SlotType(slot) == new_type) continue;
         if (!new_type || (new_type >= 2 && new_type <= 4)) {
             SetSlotSide(slot, -1);
@@ -176,11 +178,11 @@ int UpdateChatSlotType(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
                 SetSlotTeam(slot, 0);
                 for (int other = 0; other < kSlotCount; ++other) SetSlotRelation(slot, other, new_type ? 1 : 2);
             }
+            SetSlotType(slot, new_type);
+            changed = true;
         }
-        SetSlotType(slot, new_type);
-        requested = 1;
     }
-    AnnounceRules();
+    if (changed) AnnounceRules();
     return 0;
 }
 
@@ -192,31 +194,37 @@ void SetSlotType(int slot, int type) {
 void SetSlotRelation(int slot, int other, int relation) {
     assert_host(0x1B9, kSlotSource);
     slot_at(slot).relations[other] = static_cast<std::uint8_t>(relation);
+    if (slot == mm_instant::LocalSlot()) SetLocalRelation(other, relation);
 }
 
 void SetSlotSide(int slot, int side) {
     assert_host(0x182, kSlotSource);
     write_field(slot_at(slot).side_start_bits, 0x0F, static_cast<unsigned>(side));
+    if (slot == mm_instant::LocalSlot()) SetLocalSide(side);
 }
 
 void SetSlotStart(int slot, int start) {
     assert_host(0x18D, kSlotSource);
     write_field(slot_at(slot).side_start_bits, 0xF0, static_cast<unsigned>(start) << 4);
+    if (slot == mm_instant::LocalSlot()) SetLocalStart(start);
 }
 
 void SetSlotTeam(int slot, int team) {
     assert_host(0x198, kSlotSource);
     write_field(slot_at(slot).team_bits, 0x1F, static_cast<unsigned>(team));
+    if (slot == mm_instant::LocalSlot()) SetLocalTeam(team);
 }
 
 void SetSlotColour(int slot, int colour) {
     assert_host(0x1A3, kSlotSource);
     write_field(slot_at(slot).color_bits, 0x0F, static_cast<unsigned>(colour));
+    if (slot == mm_instant::LocalSlot()) SetLocalColour(colour);
 }
 
 void SetSlotHandicap(int slot, int handicap) {
     assert_host(0x1AE, kSlotSource);
     write_field(slot_at(slot).handicap_bits, 0x3F, static_cast<unsigned>(handicap));
+    if (slot == mm_instant::LocalSlot()) SetLocalHandicap(handicap);
 }
 
 void SetLocalSide(int side) {

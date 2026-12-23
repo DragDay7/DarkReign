@@ -907,8 +907,8 @@ int main() {
     chat_controls[0].requested_type = 1;
     chat_controls[1].requested_type = 3;
     dk::mm_instant_rules::UpdateChatSlotType(nullptr, 0x16, nullptr);
-    if (SlotType(0) != 1 || SlotType(1) != 3 || SlotType(2) != 0 || chat_controls[1].requested_type != 1 ||
-        chat_controls[2].requested_type != 1 || (host_slot.flags & 8U) ||
+    if (SlotType(0) != 1 || SlotType(1) != 3 || SlotType(2) != 0 || chat_controls[1].requested_type != 3 ||
+        chat_controls[2].requested_type != 0 || (host_slot.flags & 8U) ||
         (computer_slot.team_bits & 31U) != 2 ||
         computer_slot.side_start_bits != 0xFFU ||
         dk::net_slots[2].relations[0] != 2) return 57;

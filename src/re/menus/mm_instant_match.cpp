@@ -295,6 +295,8 @@ void SetSlotReady(int slot, int ready) {
     if (!IsLocalHost()) Debug_Assert(0x161, original_data::str_006109F8, original_data::str_00610A9C);
     auto& flags = slot_flags(slot);
     flags = static_cast<std::uint8_t>((flags & ~8U) | ((static_cast<unsigned>(ready) & 1U) << 3U));
+    if (slot == LocalSlot())
+        net_local_slot.flags = static_cast<std::uint8_t>((net_local_slot.flags & ~8U) | (flags & 8U));
 }
 
 void RequestLocalLaunch() {

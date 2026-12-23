@@ -103,6 +103,7 @@ void NET_SESSION_player_del(const NET_SESSION_PLAYER_PACKET*);         // 00591A
 void NET_SESSION_player_pingpong();                                   // 00591C40
 int NET_SESSION_connected();                                          // 00591CB0
 void NET_SESSION_send_update();                                       // 00591CC0
+int NET_SESSION_send_client_slot_update();
 int NET_SESSION_console_ishost();                                     // 00591D00
 std::uint16_t NET_SESSION_console_get_ID();                            // 00591D10
 void NET_SESSION_console_set_name(const char*);                       // 00591D20

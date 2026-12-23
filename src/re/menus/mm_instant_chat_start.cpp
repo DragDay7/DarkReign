@@ -126,6 +126,7 @@ void select_menu_item(Layer* menu, Layer* item) {
 
 void reset_slot_controls(ChatSlot* slot, int index) {
     auto* drop = slot->type_menu;
+    slot->player = nullptr;
     String scratch{};
     struct Choice { const char* fallback; const char* key; int value; };
     constexpr Choice choices[]{
@@ -202,6 +203,7 @@ void rebuild_slot_type(ChatSlot* slot, int index, int type) {
     auto* drop = slot->type_menu;
     clear_dropdown(drop);
     slot->attempted = 0;
+    slot->player = nullptr;
     slot->requested_type = type;
     String scratch{};
     if (type == 1) {
@@ -240,7 +242,7 @@ void rebuild_slot_type(ChatSlot* slot, int index, int type) {
         call_slot(drop, 0x44, selection);
         if (!type) {
             for (auto* control : {slot->right, slot->ready_icon, slot->missing_map_icon}) set_control_visible(control, false);
-            call_slot(drop, 0x0C);
+            call_slot(drop, IsLocalHost() ? 0x0C : 0x08);
             for (auto* menu : {slot->side_menu, slot->team_menu, slot->handicap_menu}) call_slot(menu, 0x08);
         } else {
             auto* current = reinterpret_cast<DropDown*>(drop)->selected;
@@ -253,7 +255,7 @@ void rebuild_slot_type(ChatSlot* slot, int index, int type) {
         }
     }
     const bool individual = ::dk::mm_instant::chat_lobby.individual_play != 0;
-    set_control_visible(slot->alliance_menu, individual && index != LocalSlot());
+    set_control_visible(slot->alliance_menu, individual && type != 0 && index != LocalSlot());
     set_control_visible(slot->team_menu, !individual);
     if (individual) call_slot(slot->team_menu, 0x08);
     DestroyString(&scratch);
@@ -280,6 +282,12 @@ void PopulateNetworkChatStartup(ChatStartupStrings& strings) {
     }
 }
 
+void SelectChatManagedSlot(int slot) {
+    auto* menu = static_cast<Layer*>(chat_lobby.map_menu);
+    auto* button = chat_slots()[slot < 0 ? 0 : slot]->start_button;
+    select_menu_item(menu, reinterpret_cast<Layer*>(button));
+}
+
 void PopulateChatStartupControls(ChatStartupStrings& strings) {
     const bool solo = ::dk::g_instant_action != 0;
     const bool host = IsLocalHost() != 0;
@@ -289,8 +297,7 @@ void PopulateChatStartupControls(ChatStartupStrings& strings) {
     ::dk::mm_instant::chat_lobby.refresh_description = 1;
     brf_clearcustomrules();
     for (auto* option : {&chat_lobby.recipient, &chat_lobby.resource_visibility, &chat_lobby.togran,
-                         &chat_lobby.handicaps, &chat_lobby.individual_play, &chat_lobby.fog,
-                         &chat_lobby.selected_slot})
+                          &chat_lobby.handicaps, &chat_lobby.individual_play, &chat_lobby.fog})
         *option = 0;
     g_manual_starts = 0;
     g_lobby_map_type = g_lobby_browse_type = g_lobby_random_map = 0;
@@ -299,7 +306,8 @@ void PopulateChatStartupControls(ChatStartupStrings& strings) {
     ::dk::mm_instant::chat_lobby.capacity = 8;
     FormatInterfaceString(*::dk::mm_instant::lobby_session_name, 50, original_data::str_0060387C,
                           solo ? ::dk::net_current_session.descriptor.name : NET_SESSION_current_get_name());
-    update_menu_position(static_cast<Layer*>(::dk::mm_instant::chat_lobby.map_menu));
+    const int console = LocalSlot();
+    SelectChatManagedSlot(console);
     for (auto* control : {chat_lobby.fog_menu, chat_lobby.resource_visibility_menu, chat_lobby.manual_starts_menu})
         call_slot(control, 0x44, 0);
     call_slot(static_cast<Layer*>(::dk::mm_instant::chat_lobby.three_rigs_menu), 0x44, 1);
@@ -308,8 +316,7 @@ void PopulateChatStartupControls(ChatStartupStrings& strings) {
         lobby_player_colors[10 + i] = 1;
         set_control_visible(static_cast<Layer*>(chat_lobby.color_buttons[i]), true);
     }
-    const int console = LocalSlot();
-    ::dk::mm_instant::chat_lobby.displayed_local_slot = console;
+    chat_lobby.displayed_local_slot = !solo && !host ? -1 : console;
     String assigned{};
     if (console >= 0) {
         auto* human = chat_slots()[console];
@@ -438,15 +445,15 @@ void RefreshGuestChatControls() {
 }
 
 void RefreshLocalChatSlots() {
-    // 0053713C–00538737, after the solo receive queue (which has no peers).
     const auto console = LocalSlot();
+    const bool initial_guest = !IsLocalHost() && console >= 0 && chat_lobby.displayed_local_slot != console;
     ::dk::mm_instant::chat_lobby.displayed_local_slot = console;
     for (int index = 0; index < 8; ++index) {
         auto* slot = chat_slots()[index];
         const int type = SlotType(index);
         bool dirty = update_bits(slot->flags, 7, static_cast<unsigned>(type));
-        const bool rebuilt_network_human = dirty && type == 1 && !::dk::g_instant_action;
-        if (dirty) {
+        const bool rebuilt = dirty || initial_guest;
+        if (rebuilt) {
             if (type == 1 && !::dk::g_instant_action && IsLocalHost())
                 SendChatRules(index);
             rebuild_slot_type(slot, index, type);
@@ -485,25 +492,27 @@ void RefreshLocalChatSlots() {
             dirty |= ((missing_map->flags & 0x2000U) != 0) != lacks_map;
             set_control_visible(ready, is_ready);
             set_control_visible(missing_map, lacks_map);
+        } else {
+            set_control_visible(slot->ready_icon, false);
+            set_control_visible(slot->missing_map_icon, false);
         }
         const auto colour = net_slots[index].color_bits & 0x0FU;
-        if (update_bits(slot->colour, 0x0FU, colour)) {
-            if (type != 0) set_player_font(slot->player, colour);
+        if (update_bits(slot->colour, 0x0FU, colour) || rebuilt) {
+            if (type && slot->player) set_player_font(slot->player, colour);
             refresh(static_cast<Layer*>(::dk::mm_instant::chat_lobby.preview));
             dirty = true;
         }
         const auto side_and_start = net_slots[index].side_start_bits;
         if (update_bits(slot->side_and_start, 0xF0U, side_and_start)) refresh(static_cast<Layer*>(::dk::mm_instant::chat_lobby.preview));
-        if (update_bits(slot->side_and_start, 0x0FU, side_and_start) || rebuilt_network_human) {
-            constexpr std::array sides{1, 2, -1, 3, 4, 5};
+        if (update_bits(slot->side_and_start, 0x0FU, side_and_start) || rebuilt) {
+            constexpr std::array sides{1, 2, 0, 3, 4, 5};
             const auto side = side_and_start & 0x0FU;
-            if (side < sides.size() && sides[side] >= 0) slot->side = sides[side];
-            else if (side == 0xFU) slot->side = 0;
+            slot->side = side < sides.size() ? sides[side] : 0;
             call_slot(slot->side_menu, 0x74, slot->side);
             dirty = true;
         }
         const auto team = net_slots[index].team_bits & 0x1FU;
-        if (update_bits(slot->team_bits, 0x1FU, team)) {
+        if (update_bits(slot->team_bits, 0x1FU, team) || rebuilt) {
             slot->team = (static_cast<int>(team) ^ 16) - 16;
             call_slot(slot->team_menu, 0x44, slot->team);
             dirty = true;
@@ -511,14 +520,14 @@ void RefreshLocalChatSlots() {
         if (console >= 0) {
             const auto relation = net_slots[console].relations[index];
             auto& current = chat_slots()[console]->relations[index];
-            if (current != relation) {
+            if (current != relation || initial_guest) {
                 current = relation;
-                select_menu_item(slot->alliance_menu, slot->alliance_buttons[relation == 4 ? 2 : 1]);
+                select_menu_item(slot->alliance_menu, slot->alliance_buttons[relation == 4 ? 2 : relation == 1 ? 0 : 1]);
                 dirty = true;
             }
         }
         const auto handicap = net_slots[index].handicap_bits & 0x3FU;
-        if (update_bits(slot->handicap_bits, 0x3FU, handicap)) {
+        if (update_bits(slot->handicap_bits, 0x3FU, handicap) || rebuilt) {
             slot->handicap = static_cast<int>(handicap);
             call_slot(slot->handicap_menu, 0x44, slot->handicap);
             dirty = true;
@@ -560,13 +569,19 @@ int CancelInstantAction(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*
 }
 
 int UpdateChatSlotAlliance(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
-    if (event != 0x0C) return 0;
+    if (event != 0x0C || LocalSlot() < 0) return 0;
     constexpr std::array relations{1, 2, 4};
+    bool changed = false;
     for (int index = 0; index < 8; ++index) {
         const auto relation = static_cast<unsigned>(chat_slots()[index]->alliance);
-        if (relation < relations.size()) mm_instant_rules::SetLocalRelation(index, relations[relation]);
+        if (relation < relations.size() &&
+            (net_local_slot.relations[index] != relations[relation] ||
+             net_slots[LocalSlot()].relations[index] != relations[relation])) {
+            mm_instant_rules::SetLocalRelation(index, relations[relation]);
+            changed = true;
+        }
     }
-    mm_instant_rules::PublishLocalSlot();
+    if (changed) mm_instant_rules::PublishLocalSlot();
     return 0;
 }
 
@@ -593,7 +608,7 @@ void populate_side_rows(ChatSlot* slot, std::span<const SideRow> rows) {
 
 } // namespace
 
-bool RefreshGuestChatTogranAndHandicap() {
+bool RefreshGuestChatTogranAndHandicap(bool initial) {
     // MM_chat_poll 00535AF2–005361F6 applies these rules before the slot pass.
     constexpr SideRow ordinary[] {
         {original_data::str_0060433C, original_data::str_00604344, 0}, {original_data::str_0060435C, original_data::str_0060436C, 1},
@@ -605,8 +620,8 @@ bool RefreshGuestChatTogranAndHandicap() {
         {original_data::str_006042B0, original_data::str_006042BC, 2}, {original_data::str_006042D4, original_data::str_006042DC, 3},
         {original_data::str_006042F4, original_data::str_006042FC, 4}, {original_data::str_00604314, original_data::str_00604320, 5}
     };
-    const auto sync_rule = [](int value, int& current, void* control) {
-        if (current == value)
+    const auto sync_rule = [initial](int value, int& current, void* control) {
+        if (!initial && current == value)
             return false;
         current = value;
         auto* drop = static_cast<Layer*>(control);
@@ -619,9 +634,10 @@ bool RefreshGuestChatTogranAndHandicap() {
     const bool togran_changed = sync_rule(togran, chat_lobby.togran, chat_lobby.togran_menu);
     if (togran_changed) {
         const auto rows = togran ? std::span<const SideRow>{expanded} : std::span<const SideRow>{ordinary};
-        // Insertion selects the first row; the slot pass handles received side assignments.
-        for (auto* slot : chat_slots())
+        for (auto* slot : chat_slots()) {
             populate_side_rows(slot, rows);
+            DropDownSetSelectionValue(slot->side_menu, nullptr, slot->side);
+        }
     }
     // The guest only selects the session rule. The slot pass applies received handicap values.
     const bool handicap_changed = sync_rule(NET_SESSION_current_get_handicaps(), chat_lobby.handicaps,
@@ -645,7 +661,6 @@ int ChatTogranChanged(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) 
     const int chosen = ::dk::mm_instant::chat_lobby.togran;
     if (chosen != NET_SESSION_current_get_togran()) {
         NET_SESSION_current_set_togran(chosen);
-        mm_instant_rules::SetLocalSide(-1);
         for (int i = 0; i < 8; ++i)
             mm_instant_rules::SetSlotSide(i, -1);
         const auto rows = chosen ? std::span<const SideRow>{expanded} : std::span<const SideRow>{ordinary};
@@ -738,39 +753,47 @@ int ChatAlliancesChanged(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse
         set_control_visible(team, !individual);
         if (individual) {
             call_slot(team, 0x08);
-            if (i != LocalSlot())
+            if (i != LocalSlot() && !EmptySlot(i))
                 set_control_visible(alliance, true);
         } else {
             set_control_visible(alliance, false);
             if (ChatSlotCreator(i) || (!::dk::g_instant_action && IsLocalHost() && HumanSlot(i)))
                 call_slot(team, 0x0C);
-            mm_instant_rules::SetSlotTeam(i, 0);
             call_slot(team, 0x44, 0);
         }
+        mm_instant_rules::SetSlotTeam(i, 0);
         refresh(team);
     }
-    mm_instant_rules::SetLocalTeam(0);
     mm_instant_rules::AnnounceRules();
     DestroyString(&title);
     return 0;
 }
 
-int UpdateChatSlotHandicap(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
+int UpdateChatSlotHandicap(mm_instant_ui::Object* control, int event, mm_instant_ui::Mouse*) {
     if (event != 0x16 || !IsLocalHost() || LocalSlot() < 0) return 0;
     using namespace mm_instant_rules;
-    SetLocalHandicap(chat_slots()[LocalSlot()]->handicap);
-    for (int index = 0; index < 8; ++index) SetSlotHandicap(index, chat_slots()[index]->handicap);
-    AnnounceRules();
+    bool changed = false;
+    for (int index = 0; index < 8; ++index) {
+        const auto* row = chat_slots()[index];
+        if (EmptySlot(index) || (control && control != reinterpret_cast<mm_instant_ui::Object*>(row->handicap_menu)))
+            continue;
+        if (row->handicap == (net_slots[index].handicap_bits & 0x3F) &&
+            (index != LocalSlot() || row->handicap == (net_local_slot.handicap_bits & 0x3F))) continue;
+        SetSlotHandicap(index, row->handicap);
+        changed = true;
+    }
+    if (changed) AnnounceRules();
     return 0;
 }
 
-int UpdateChatSlotTeam(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
+int UpdateChatSlotTeam(mm_instant_ui::Object* control, int event, mm_instant_ui::Mouse*) {
     if (event != 0x16 || LocalSlot() < 0) return 0;
     using namespace mm_instant_rules;
     const auto decode_team = [](unsigned packed) { return (static_cast<int>(packed & 0x1FU) ^ 16) - 16; };
     const auto campaign = (::dk::net_current_session.rules.options & 0x1000U) != 0;
     const auto chosen = chat_slots()[LocalSlot()]->team;
-    const bool local_changed = chosen != decode_team(net_local_slot.team_bits);
+    const bool local_changed = (!control || control == reinterpret_cast<mm_instant_ui::Object*>(chat_slots()[LocalSlot()]->team_menu)) &&
+        (chosen != decode_team(net_local_slot.team_bits) || chosen != decode_team(net_slots[LocalSlot()].team_bits));
     if (local_changed) {
         SetLocalTeam(chosen);
         if (campaign) SetLocalStart(-1);
@@ -780,6 +803,7 @@ int UpdateChatSlotTeam(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
     bool changed = false;
     for (int index = 0; index < 8; ++index) {
         const auto* slot = chat_slots()[index];
+        if (control && control != reinterpret_cast<mm_instant_ui::Object*>(slot->team_menu)) continue;
         const auto type = slot->flags & 7U;
         const bool remote_human = !::dk::g_instant_action && type == 1 && index != LocalSlot();
         if (!remote_human && (type < 2 || type > 4)) continue;
@@ -794,7 +818,7 @@ int UpdateChatSlotTeam(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
     return 0;
 }
 
-int UpdateChatSlotSide(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
+int UpdateChatSlotSide(mm_instant_ui::Object* control, int event, mm_instant_ui::Mouse*) {
     if (event != 0x16 || LocalSlot() < 0) return 0;
     using namespace mm_instant_rules;
     constexpr std::array sides{-1, 0, 1, 3, 4, 5};
@@ -805,10 +829,11 @@ int UpdateChatSlotSide(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
     };
     const auto apply = [&](int index, bool console) {
         auto* slot = chat_slots()[index];
+        if (control && control != reinterpret_cast<mm_instant_ui::Object*>(slot->side_menu)) return false;
         auto& choice = slot->side;
         if (static_cast<unsigned>(choice) >= sides.size()) return false;
         auto side = sides[choice];
-        const auto previous = (console ? net_local_slot : net_slots[index]).side_start_bits & 0x0FU;
+        const auto previous = net_slots[index].side_start_bits & 0x0FU;
         if (!console && previous == (static_cast<unsigned>(side) & 0x0FU)) return false;
         if (side >= 4 && !expansion_sides(console)) {
             const auto* fallback = original_data::unavailable_side_messages[(console ? 0 : 2) + (side - 4)].data();
@@ -819,7 +844,9 @@ int UpdateChatSlotSide(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
             call_slot(drop, 0x44, 0);
             refresh(drop);
         }
-        if (previous == (static_cast<unsigned>(side) & 0x0FU)) return false;
+        const auto chosen = static_cast<unsigned>(side) & 0x0FU;
+        if (previous == chosen && (!console || (net_local_slot.side_start_bits & 0x0FU) == chosen))
+            return false;
         if (console) SetLocalSide(side);
         else SetSlotSide(index, side);
         return true;

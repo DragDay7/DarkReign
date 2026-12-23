@@ -319,19 +319,19 @@ void setup_host_slot() {
 }
 
 int setup_client_slot(int no_slot_line, int assigned_line) {
-    if (::dk::NET_SLOT_valid(0) && ::dk::NET_SLOT_console_get_slot() == -1) {
+    if (::dk::NET_SLOT_console_get_slot() == -1) {
         const int index = ::dk::NET_SLOT_id2slot(net_console_player_id());
         if (index == -1) {
             log(no_slot_line, 2, original_data::str_00610BF0);
-        } else {
-            log(assigned_line, 0x8000, original_data::str_00610BCC, index);
-            ::dk::NET_SLOT_console_set_slot(index);
+            // The lobby will publish clearance and map availability once the
+            // host snapshot arrives. Don't send an uninitialized player row.
+            return 1;
         }
+        log(assigned_line, 0x8000, original_data::str_00610BCC, index);
+        ::dk::NET_SLOT_console_set_slot(index);
+        ::dk::NET_SLOT_console_set_info(::dk::NET_SLOT_player_get_info(index));
     }
-    ::dk::NET_SLOT_reset_console();
-    ::dk::NET_SLOT_console_set_ID(net_console_player_id());
-    ::dk::NET_SLOT_console_set_clearance(clearance());
-    return ::dk::NET_SLOT_send_update();
+    return NET_SESSION_send_client_slot_update();
 }
 
 std::uint32_t password_crc(const char* password) {
@@ -407,6 +407,7 @@ bool consume(int& flag) {
 void clear_slot_launch_flags() {
     for (int slot = 0; slot < 8; ++slot)
         ::dk::NET_SLOT_set_launch(slot, 0);
+    ::dk::NET_SLOT_console_set_launch(0);
 }
 
 } // namespace
@@ -714,9 +715,11 @@ void NET_SESSION_player_add(const NET_SESSION_PLAYER_PACKET* packet) {
         log(0x3CA, 0x8000, original_data::str_00610F14, host_id(), player->id);
         host_id() = player->id;
     }
-    const int in_game = NET_SESSION_current_isgame();
-    if (!(NET_SESSION_console_ishost() & in_game) || ::dk::NET_SLOT_id2slot(player->id) != -1)
+    if (!NET_SESSION_console_ishost() || !NET_SESSION_current_isgame()) return;
+    if (::dk::NET_SLOT_id2slot(player->id) != -1) {
+        ::dk::NET_send_session();
         return;
+    }
     for (int slot = 0; slot < 8; ++slot) {
         if (::dk::NET_SLOT_empty(slot)) {
             log(0x3E2, 0x8000, original_data::str_00610ED4, slot, player->id);
@@ -795,6 +798,11 @@ void NET_SESSION_send_update() {
     native_assert(net_console_is_host() != 0, 0x474, original_data::str_00611050);
     clear_slot_launch_flags();
     ::dk::NET_send_session();
+}
+
+int NET_SESSION_send_client_slot_update() {
+    ::dk::NET_SLOT_console_set_clearance(clearance());
+    return ::dk::NET_SLOT_send_update();
 }
 
 int NET_SESSION_console_ishost() {

@@ -404,7 +404,15 @@ void IOButtonMessage(mm_instant_ui::Object* object, void*, int message,
         return;
     }
     if (!mm_instant_ui::object_is_hidden(object, nullptr)) {
-        slot<decltype(&DrawTIButton)>(button, 0x20)(button, nullptr, nullptr);
+        auto* desktop = active_native_desktop;
+        if (button->parent && desktop &&
+            std::ranges::any_of(button->bitmaps, [](const Bitmap& bitmap) { return bitmap.flags & 1U; })) {
+            // Transparent pixels in the replacement art must reveal the
+            // parent, not pixels left by the previous button state.
+            DesktopRefreshInterface(desktop, nullptr, reinterpret_cast<const mm_instant_ui::Rect*>(&button->rect));
+        } else {
+            slot<decltype(&DrawTIButton)>(button, 0x20)(button, nullptr, nullptr);
+        }
     }
     if (message != 4) {
         slot<decltype(&mm_instant_ui::object_event)>(button, 4)(

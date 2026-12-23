@@ -14,6 +14,7 @@
 #include "menus/mm_asvr.h"
 #include "menus/mm_chat.h"
 #include "menus/mm_instant_button.h"
+#include "menus/mm_instant_chat_start.h"
 #include "menus/mm_instant_chat_state.h"
 #include "menus/mm_instant_layers.h"
 #include "menus/mm_instant_desktop.h"
@@ -22,7 +23,9 @@
 #include "menus/mm_instant_entry.h"
 #include "menus/mm_instant_lan.h"
 #include "menus/mm_instant_main_page.h"
+#include "menus/mm_instant_minimap.h"
 #include "menus/mm_instant_poll.h"
+#include "menus/mm_instant_rules.h"
 #include "menus/mm_instant_scrolltext.h"
 #include "menus/mm_instant_shared_pages.h"
 #include "menus/mm_mouse.h"
@@ -406,6 +409,7 @@ void live_anet_transport(bool abrupt_close) {
     dk::NET_SLOT_set_human(guest_slot);
     dk::NET_SLOT_set_ID(guest_slot, client_id);
     dk::NET_SLOT_set_launch(guest_slot, 1);
+    dk::NET_SESSION_current_set_credits(0);
     check(dk::NET_SLOT_get_team(guest_slot) == 0);
 
     controls[host_slot].flags = controls[guest_slot].flags = 1;
@@ -415,6 +419,21 @@ void live_anet_transport(bool abrupt_close) {
     dk::mm_instant::UpdateChatSlotSide(nullptr, 0x16, nullptr);
     check(dk::NET_SLOT_get_team(guest_slot) == 2 && dk::NET_SLOT_get_side(guest_slot) == 1);
     check(!dk::NET_SLOT_get_launch(guest_slot));
+
+    dk::NET_SESSION_init();
+    dk::NET_SESSION_current_set_giving(0);
+    dk::NET_SESSION_current_set_credits(12345);
+    dk::NET_SESSION_current_set_scenario("3force2");
+    check(dk::NET_SLOT_set_computer(7, 1));
+    dk::NET_SLOT_set_team(7, 3);
+    dk::NET_SLOT_set_team(host_slot, 1);
+    dk::NET_SLOT_set_side(host_slot, 0);
+    dk::NET_SLOT_set_handicap(guest_slot, 4);
+    dk::NET_SLOT_set_color(guest_slot, 5);
+    dk::NET_SLOT_set_relation(guest_slot, 7, 4);
+    // The slot already exists. The arrival notice must still send the current snapshot.
+    const dk::NET_SESSION_PLAYER_PACKET arrival{client_id, {}, {}, "Guest"};
+    dk::NET_SESSION_player_add(&arrival);
 
     auto packet_tag = [](const auto& packet) {
         std::uint16_t tag{};
@@ -441,24 +460,41 @@ void live_anet_transport(bool abrupt_close) {
     dk::net_console_player_id() = client_id;
     dk::NET_SLOT_reset_console();
     dk::NET_SLOT_console_set_ID(client_id);
-    dk::NET_SLOT_console_set_slot(guest_slot);
+    dk::NET_SLOT_console_set_slot(-1);
+    const auto host_assigned_guest = *dk::NET_SLOT_player_get_info(guest_slot);
     check(wait_packet(host, client, 0x5349, [&](const auto& packet) {
         check(size == 0x9E && from == host_id);
+        dk::NET_SESSION_RULES rules{};
+        std::memcpy(&rules, packet.data() + 2, sizeof(rules));
+        if (rules.credits != 12345) return false;
         dk::NET_handler_session_info(from, packet.data() + 2);
-        return dk::NET_SLOT_get_side(guest_slot) == 1;
+        return true;
     }));
+    check(dk::NET_SLOT_console_get_slot() == guest_slot);
+    check(std::memcmp(dk::NET_SLOT_console_get_info(), &host_assigned_guest, sizeof(host_assigned_guest)) == 0);
+    check(!dk::NET_SESSION_current_get_giving() &&
+          std::strcmp(dk::NET_SESSION_current_get_scenario(), "3force2") == 0);
+    check(dk::NET_SLOT_get_team(host_slot) == 1 && dk::NET_SLOT_get_side(host_slot) == 0);
+    check(dk::NET_SLOT_get_type(7) == 3 && dk::NET_SLOT_get_team(7) == 3);
     check(dk::NET_SLOT_console_get_team() == 2);
     check((dk::NET_SLOT_console_get_info()->side_start_bits & 0x0F) == 1);
-    dk::NET_SLOT_console_set_launch(1);
-    check(dk::NET_SLOT_send_update());
+    dk::mm_instant::chat_lobby.initial_refresh = 1;
+    dk::mm_instant::PlayInstantAction(nullptr, 0x12, nullptr);
     check(wait_packet(client, host, 0x5049, [&](const auto& packet) {
         check(size == 0x12 && from == client_id);
         dk::NET_SLOT_INFO update{};
         std::memcpy(&update, packet.data() + 2, sizeof(update));
         check((update.team_bits & 0x1F) == 2 && (update.side_start_bits & 0x0F) == 1);
         check((update.flags & 8) != 0);
+        dk::net_anet_context() = host;
+        dk::net_console_is_host() = 1;
+        dk::net_console_player_id() = host_id;
+        dk::NET_SLOT_console_set_slot(host_slot);
+        dk::NET_handler_player_info(from, packet.data() + 2);
+        check(dk::NET_SLOT_get_team(guest_slot) == 2 && dk::NET_SLOT_get_launch(guest_slot));
         return true;
     }));
+    dk::NET_SESSION_done();
     dk::net_anet_context() = nullptr;
     std::ranges::fill(dk::mm_instant::lobby_chat_controls, nullptr);
 
@@ -1168,6 +1204,13 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
     lobby_chat_input = &message;
     lobby_credit_text = &credits;
     lobby_session_name = &game_name;
+    static std::array<LayerRect, 2> bulb_damage;
+    static unsigned bulb_refreshes;
+    desktop_methods[0x18 / 4] = reinterpret_cast<std::uintptr_t>(
+        +[](Desktop*, void*, Layer*, const NativeRect* clip) {
+            if (clip && bulb_refreshes < bulb_damage.size())
+                bulb_damage[bulb_refreshes++] = clip->coordinates;
+        });
     desktop_methods[0x90 / 4] = reinterpret_cast<std::uintptr_t>(DesktopSetTacticsKeyHandler);
     desktop_methods[0x94 / 4] = reinterpret_cast<std::uintptr_t>(DesktopGetTacticsKeyHandler);
     desktop_methods[0x74 / 4] = reinterpret_cast<std::uintptr_t>(
@@ -1247,10 +1290,142 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
             const auto saved_ended = g_chat_ended;
             const auto saved_resume = g_resume_network_session;
             const auto root_flags = root.flags;
+
+            auto* old_bulb = lobby_chat_controls[0]->start_button;
+            auto* guest_bulb = control->start_button;
+            auto* map_menu = static_cast<ChatPositionMenu*>(chat_lobby.map_menu);
+            for (auto* layer : {&root, page, &map_menu->base})
+                layer->flags |= 0x2000U;
+            old_bulb->flags |= 0x2000U;
+            guest_bulb->flags |= 0x2000U;
+            check(old_bulb->state && old_bulb->shown && (old_bulb->flags & 0x1000U));
+            check(!guest_bulb->state && !guest_bulb->shown);
+            bulb_refreshes = 0;
+            SelectChatManagedSlot(guest);
+            check(chat_lobby.selected_slot == guest);
+            check(map_menu->active == reinterpret_cast<Layer*>(guest_bulb));
+            check(!old_bulb->state && !old_bulb->shown && !(old_bulb->flags & 0x1000U));
+            check(guest_bulb->state && guest_bulb->shown && (guest_bulb->flags & 0x1000U));
+            check(bulb_refreshes == 2 && rect_is(bulb_damage[0], old_bulb->rect.coordinates) &&
+                  rect_is(bulb_damage[1], guest_bulb->rect.coordinates));
+
             root.flags &= ~0x2000U; // Exercise visibility without drawing into a live backbuffer.
             g_resume_network_session = 0;
             chat_lobby.page = page;
             check(SetEnvironmentVariableA("DARKREIGN_ANET_EPHEMERAL_PORT", "1"));
+            const auto multiplayer_path = (runtime / "dark/scenario").string() + '\\';
+            check(multiplayer_path.size() < sizeof(tactics_save_state.multiplayer_directory));
+            std::strcpy(tactics_save_state.multiplayer_directory, multiplayer_path.c_str());
+            check(NET_init(1));
+            NET_SESSION_console_set_name("Visiting Player");
+            check(NET_SESSION_create("Modified lobby", 1, 0, ""));
+            NET_SESSION_current_set_maxplayers(6);
+            NET_SESSION_current_set_giving(0);
+            NET_SESSION_current_set_togran(1);
+            NET_SESSION_current_set_handicaps(1);
+            NET_SESSION_current_set_teams(1);
+            NET_SESSION_current_set_fog(0);
+            NET_SESSION_current_set_black(0);
+            NET_SESSION_current_set_threerigs(0);
+            NET_SESSION_current_set_random(0);
+            NET_SESSION_current_set_visible(2);
+            NET_SESSION_current_set_techlevel(50);
+            NET_SESSION_current_set_credits(12345);
+            NET_SESSION_current_set_minimap(1);
+            check(NET_SLOT_set_human(guest));
+            NET_SLOT_set_ID(guest, 42);
+            NET_SLOT_set_side(guest, 1);
+            NET_SLOT_set_start(guest, 1);
+            NET_SLOT_set_team(guest, 2);
+            NET_SLOT_set_color(guest, 5);
+            NET_SLOT_set_handicap(guest, 4);
+            NET_SLOT_set_launch(guest, 1);
+            NET_SLOT_set_team(0, 1);
+            NET_SLOT_set_side(0, 0);
+            NET_SLOT_set_start(0, 0);
+            check(NET_SLOT_set_computer(7, 1));
+            NET_SLOT_set_side(7, 1);
+            NET_SLOT_set_start(7, 2);
+            NET_SLOT_set_color(7, 6);
+            NET_SLOT_set_team(7, 3);
+            NET_SLOT_set_handicap(7, 8);
+
+            const auto host_id = net_console_player_id();
+            auto* visiting_player = static_cast<NET_PLAYER*>(dk_malloc(sizeof(NET_PLAYER)));
+            *visiting_player = {};
+            visiting_player->id = 42;
+            std::strcpy(visiting_player->name, "Visiting Player");
+            LIST_append(&net_session_players(), visiting_player);
+            for (const bool mission : {false, true}) {
+                net_console_is_host() = 1;
+                NET_SLOT_set_havemap(guest, 0);
+                NET_SESSION_current_set_campaign(mission);
+                NET_SESSION_current_set_random_map(!mission);
+                NET_SESSION_current_set_scenario(mission ? "3force2" : "DEFAULT");
+                std::array<std::uint8_t, 0x9C> snapshot{};
+                std::memcpy(snapshot.data(), &net_current_session.rules, 0x1C);
+                std::memcpy(snapshot.data() + 0x1C, net_slots, sizeof(net_slots));
+
+                net_console_is_host() = 0;
+                net_console_player_id() = 42;
+                NET_SLOT_console_set_slot(-1);
+                NET_SLOT_reset_console();
+                NET_handler_session_info(host_id, snapshot.data());
+                check(NET_SLOT_console_get_slot() == guest && NET_SLOT_console_get_team() == 2);
+                SelectChatManagedSlot(7); // Simulate a bulb left selected on the previous visit.
+                ChatStart(); // The host packet has already arrived, as it can during NET_SESSION_join.
+                check(chat_lobby.displayed_local_slot == -1 && chat_lobby.selected_slot == guest);
+                RefreshNetworkChatSettings();
+                RefreshLocalChatSlots();
+                check(chat_lobby.displayed_local_slot == guest && NET_SLOT_console_get_info()->flags & 0x40U);
+                check(chat_lobby.giving == 0 && chat_lobby.togran == 1 && chat_lobby.handicaps == 1);
+                check(!chat_lobby.individual_play && chat_lobby.fog == 3 && !chat_lobby.three_rigs);
+                check(g_manual_starts && chat_lobby.resource_visibility == 2 && chat_lobby.tech_level == 50);
+                check(chat_lobby.capacity == 6 && std::atoi(credits.data) == 12345);
+                check(std::strstr(game_name.data, "Modified lobby"));
+                check((g_lobby_map_type != 0) == mission && (g_lobby_random_map != 0) == !mission);
+                check(std::strcmp(scenario_paths.name, mission ? "3force2" : "DEFAULT") == 0);
+                check(static_cast<ChatMinimap*>(chat_lobby.preview)->show_bitmap);
+                const auto selection = [](const void* menu) {
+                    const auto* row = static_cast<const DropDown*>(menu)->selected;
+                    check(row);
+                    return reinterpret_cast<const ScrollDropText*>(row)->selection;
+                };
+                check(selection(chat_lobby.fog_menu) == 3 && selection(chat_lobby.resource_visibility_menu) == 2);
+                check(selection(chat_lobby.capacity_menu) == 6 && selection(chat_lobby.tech_menu) == 50);
+                check((control->flags & 7U) == 1 && control->team == 2 && control->side == 2);
+                check(std::strcmp(reinterpret_cast<const ScrollText*>(control->player)->text.data, "Visiting Player") == 0);
+                check(control->side_and_start == 0x11 && (control->colour & 0x0F) == 5 && control->handicap == 4);
+                check(selection(control->team_menu) == 2 && selection(control->side_menu) == 2);
+                check(control->ready_icon->flags & 0x2000U);
+                check(control->missing_map_icon->flags & 0x2000U); // Host hasn't echoed our have-map update.
+                const auto* ai = lobby_chat_controls[7];
+                check((ai->flags & 7U) == 3 && ai->player && (ai->colour & 0x0F) == 6);
+                check(ai->team == 3 && ai->side == 2 && ai->side_and_start == 0x21 && ai->handicap == 8);
+                check(selection(ai->team_menu) == 3 && selection(ai->side_menu) == 2);
+                check(lobby_chat_controls[0]->team == 1 && lobby_chat_controls[0]->side == 1);
+            }
+
+            // Reproduce a reset of only the authoritative slot. Reselect the
+            // same UI values as before; neither handler may skip publishing.
+            net_console_is_host() = 1;
+            NET_SESSION_current_set_campaign(0);
+            g_manual_starts = 0;
+            NET_SLOT_set_team(guest, 0);
+            NET_SLOT_set_side(guest, -1);
+            check(NET_SLOT_console_get_team() == 2);
+            UpdateChatSlotTeam(reinterpret_cast<mm_instant_ui::Object*>(control->team_menu), 0x16, nullptr);
+            check(NET_SLOT_get_team(guest) == 2);
+            NET_SLOT_set_side(guest, -1);
+            UpdateChatSlotSide(reinterpret_cast<mm_instant_ui::Object*>(control->side_menu), 0x16, nullptr);
+            check(NET_SLOT_get_side(guest) == 1);
+            check(ValidateChatPlayRoster());
+            mm_instant_rules::SetSlotTeam(guest, 0);
+            mm_instant_rules::SetSlotSide(guest, -1);
+            check(!NET_SLOT_console_get_team() && (NET_SLOT_console_get_info()->side_start_bits & 0x0F) == 0x0F);
+            ChatStop();
+            check(!net_anet_context());
+
             const auto enter_chat = [&] {
                 check(NET_init(1) && net_anet_context());
                 g_chat_ended = 0;

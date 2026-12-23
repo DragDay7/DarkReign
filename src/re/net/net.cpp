@@ -719,7 +719,7 @@ bool NET_handler_round(PlayerId id, std::span<const std::uint8_t> packet) {
 void NET_handler_session_info(PlayerId, const void* payload) {
     apply_session(static_cast<const std::uint8_t*>(payload));
     if (const int slot = console_slot(); slot != -1) {
-        copy_console_info(console_slot());
+        copy_console_info(slot);
         return;
     }
     const auto slot_id = &::dk::NET_SLOT_get_ID;
@@ -727,6 +727,7 @@ void NET_handler_session_info(PlayerId, const void* payload) {
         if (slot_id(slot) != kNoPlayer && slot_id(slot) == console_id() && console_slot() != slot) {
             log(0x8000, 0x806, original_data::str_006107B8, slot, unsigned{console_id()});
             ::dk::NET_SLOT_console_set_slot(slot);
+            copy_console_info(slot);
             return;
         }
     }

@@ -411,11 +411,9 @@ void AssignRandomChatStarts() {
         log_source() = original_data::str_006059CC;
         log_line() = 0x1048;
         tlog(0x1000, original_data::str_006059FC, slot, static_cast<int>(start));
-        if (LocalSlot() == slot) mm_instant_rules::SetLocalStart(static_cast<int>(start));
         used[start] = true;
         if (campaign) {
             mm_instant_rules::SetSlotTeam(slot, map_group + 1);
-            if (LocalSlot() == slot) mm_instant_rules::SetLocalTeam(map_group + 1);
         }
     }
 }
@@ -423,6 +421,7 @@ void AssignRandomChatStarts() {
 int PlayInstantAction(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
     if (event != 0x12) return 0;
     if (!IsLocalHost()) {
+        if (LocalSlot() < 0) return 0;
         if (::dk::mm_instant::chat_lobby.initial_refresh) {
             ::dk::NET_SLOT_console_set_launch(1);
             ::dk::NET_SLOT_send_update();

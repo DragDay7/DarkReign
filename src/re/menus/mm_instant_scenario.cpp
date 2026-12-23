@@ -235,13 +235,10 @@ void reset_network_map_rules() {
         ::dk::NET_SESSION_current_set_togran(0);
         ::dk::NET_SESSION_current_set_threerigs(0);
     }
-    ::dk::NET_SLOT_console_set_team(0);
-    ::dk::NET_SLOT_console_set_side(-1);
-    ::dk::NET_SLOT_console_set_handicap(0);
     for (int slot = 0; slot < 8; ++slot) {
-        ::dk::NET_SLOT_set_team(slot, 0);
-        ::dk::NET_SLOT_set_side(slot, -1);
-        ::dk::NET_SLOT_set_handicap(slot, 0);
+        mm_instant_rules::SetSlotTeam(slot, 0);
+        mm_instant_rules::SetSlotSide(slot, -1);
+        mm_instant_rules::SetSlotHandicap(slot, 0);
     }
     ::dk::mm_instant::chat_lobby.resource_visibility = 0;
     ::dk::mm_instant::chat_lobby.tech_level = 100;
@@ -272,7 +269,6 @@ void RefreshInstantScenarioSelection(const char* name) {
     format_string(map_credit_text(), 12, "%d", header.starting_credits);
     for (auto* slot : chat_slots()) slot->attempted = 0;
     for (int slot = 0; slot < 8; ++slot) mm_instant_rules::SetSlotStart(slot, -1);
-    mm_instant_rules::SetLocalStart(-1);
     if (::dk::g_instant_action == 0) {
         ::dk::NET_SESSION_current_set_minimap(0);
         ::dk::NET_SESSION_current_set_campaign(map_type() != 0);

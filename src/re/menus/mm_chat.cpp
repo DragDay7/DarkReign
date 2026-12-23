@@ -673,15 +673,12 @@ void RefreshNetworkChatSettings() {
         if (auto* drop = static_cast<Layer*>(control))
             DropDownSetSelectionValue(drop, nullptr, value);
     };
-    bool changed = chat_lobby.displayed_local_slot != console;
-    if (changed) {
-        // The first session packet locates our row; subsequent packets already
-        // copy that row into the console slot in NET_handler_session_info.
-        NET_SLOT_console_set_side(NET_SLOT_get_side(console));
-        NET_SLOT_console_set_team(NET_SLOT_get_team(console));
-    }
+    const bool initial = chat_lobby.displayed_local_slot != console;
+    bool changed = initial;
+    if (initial)
+        SelectChatManagedSlot(console);
     const auto sync_value = [&](int& current, void* control, int value) {
-        if (current == value)
+        if (!initial && current == value)
             return false;
         current = value;
         select(control, value);
@@ -689,7 +686,7 @@ void RefreshNetworkChatSettings() {
         return true;
     };
     sync_value(chat_lobby.giving, chat_lobby.giving_menu, NET_SESSION_current_get_giving());
-    changed |= RefreshGuestChatTogranAndHandicap();
+    changed |= RefreshGuestChatTogranAndHandicap(initial);
     sync_value(chat_lobby.individual_play, chat_lobby.alliance_menu, !NET_SESSION_current_get_teams());
     sync_value(chat_lobby.fog, chat_lobby.fog_menu, (!NET_SESSION_current_get_fog() ? 1 : 0)
         | (!NET_SESSION_current_get_black() ? 2 : 0));
@@ -706,10 +703,14 @@ void RefreshNetworkChatSettings() {
     const int credits = NET_SESSION_current_get_credits();
 
     const char* scenario = NET_SESSION_current_get_scenario();
-    const bool scenario_changed = std::strcmp(::dk::scenario_paths.name, scenario) != 0;
+    const unsigned mode = NET_SESSION_current_get_campaign() != 0;
+    const bool scenario_changed = initial || ::dk::g_lobby_map_type != mode ||
+        std::strcmp(::dk::scenario_paths.name, scenario) != 0;
+    ::dk::g_lobby_map_type = mode;
+    const unsigned random = NET_SESSION_current_get_random_map();
+    const bool random_changed = ::dk::g_lobby_random_map != random;
+    ::dk::g_lobby_random_map = random;
     if (scenario_changed) {
-        // Stock probes the local file using the current lobby mode before
-        // applying the received campaign rule at 00535637.
         RefreshNetworkScenarioPreview(scenario);
         if (!selected_scenario.available) {
             receive_minimap(desktop);
@@ -717,21 +718,10 @@ void RefreshNetworkChatSettings() {
                 return;
             DisplayNetworkScenarioPreview();
         }
-        // 00535166: completing the scenario transition sets have-map without
-        // using the preview availability as another retry gate.
-        NET_SLOT_console_set_havemap(1);
+        NET_SLOT_console_set_havemap(selected_scenario.available != 0);
         ChatResetBriefingRules();
         changed = true;
-    }
-    const unsigned mode = NET_SESSION_current_get_campaign() != 0;
-    const bool mode_changed = ::dk::g_lobby_map_type != mode;
-    if (mode_changed) {
-        ::dk::g_lobby_map_type = mode;
-        Tactics_SetScenarioDir(mode ? 3 : 2);
-    }
-    const int random = NET_SESSION_current_get_random_map();
-    if (mode_changed || reinterpret_cast<int&>(::dk::g_lobby_random_map) != random) {
-        reinterpret_cast<int&>(::dk::g_lobby_random_map) = random;
+    } else if (random_changed) {
         DisplayNetworkScenarioPreview();
         changed = true;
     }
@@ -767,7 +757,9 @@ void RefreshNetworkChatSettings() {
         AppendChatNotice(notice.data, 0x500);
         DestroyString(&notice);
     }
-    if (scenario_changed)
+    if (initial)
+        NET_SESSION_send_client_slot_update();
+    else if (scenario_changed)
         NET_SLOT_send_update();
     if (changed) {
         RefreshGuestChatControls();

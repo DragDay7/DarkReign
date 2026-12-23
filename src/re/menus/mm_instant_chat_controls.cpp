@@ -223,6 +223,7 @@ void update_menu(Layer* menu, void*, Layer** route, int event, mm_instant_ui::Mo
     menu_message(active, 1, mouse);
     active = child;
     menu_position(menu);
+    DesktopRefreshInterface(active_native_desktop, nullptr, reinterpret_cast<const mm_instant_ui::Rect*>(&child->rect));
     call_slot(menu, 4, 0xC, mouse);
 }
 

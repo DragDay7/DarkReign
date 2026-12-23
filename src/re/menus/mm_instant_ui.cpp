@@ -584,13 +584,18 @@ void dropdown_update(Object* dropdown, void*, Object** route, int event, Mouse* 
 }
 
 void ChangeChatColour(int colour) {
-    const auto selected_slot = [] { return ::dk::mm_instant::chat_lobby.selected_slot; };
-    if (is_session_creator()
-        && !mm_instant::EmptySlot(selected_slot())
-        && !mm_instant::HumanSlot(selected_slot())) {
-        mm_instant_rules::SetSlotColour(selected_slot(), colour);
-        announce_rules();
-    } else {
+    const int local = mm_instant::LocalSlot();
+    if (local < 0) return;
+    const int selected = ::dk::mm_instant::chat_lobby.selected_slot;
+    // The host can set an AI's colour; human players choose their own.
+    if (is_session_creator() && selected >= 0 &&
+        !mm_instant::EmptySlot(selected) && !mm_instant::HumanSlot(selected)) {
+        if ((net_slots[selected].color_bits & 0x0F) != colour) {
+            mm_instant_rules::SetSlotColour(selected, colour);
+            announce_rules();
+        }
+    } else if ((net_local_slot.color_bits & 0x0F) != colour ||
+               (net_slots[local].color_bits & 0x0F) != colour) {
         mm_instant_rules::SetLocalColour(colour);
         mm_instant_rules::PublishLocalSlot();
     }
@@ -638,7 +643,6 @@ int update_handicap(Object*, int event, Mouse*) {
             mm_instant_rules::SetSlotHandicap(i, 0);
             invoke(setup_slot(i)->handicap_menu, 8);
         }
-        mm_instant_rules::SetLocalHandicap(0);
     }
     announce_rules();
     return 0;
@@ -674,7 +678,6 @@ int update_available_locations(Object*, int event, Mouse*) {
             invoke(setup_slot(i)->side_menu, 0x44, 0);
         }
         for (int i = 0; i < 8; ++i) mm_instant_rules::SetSlotSide(i, -1);
-        mm_instant_rules::SetLocalSide(-1);
     }
     announce_rules();
     return 0;
