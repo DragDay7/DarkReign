@@ -273,7 +273,7 @@ Parser* Textfile_Open(const char* filename, Word packed) {
             ::dk::_error(4, original_data::str_005D7128, size, filename);
         }
     } else {
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
         struct stat stat{};
         const auto path = posix::ResolveAssetPath(filename, false);
         const int stat_result = ::stat(path.c_str(), &stat);

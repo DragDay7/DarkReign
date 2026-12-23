@@ -9,11 +9,11 @@ reverse-engineering and preservation effort and is not affiliated with,
 endorsed by, or supported by Activision or Auran.
 
 This repository does **not** distribute commercial game assets, maps, audio,
-middleware DLLs, the original
-`dkreign.exe` binary, or static data extracted from `dkreign.exe`. Building and
-running `dkreign-re.exe` requires your own legitimate copy of *Dark Reign*
-v1.4 (for example, the GOG release) to generate `src/re/core/dk_data.cpp` locally and
-provide runtime assets.
+middleware DLLs, the original `dkreign.exe` binary, or data extracted from
+`dkreign.exe`. Running the reconstruction requires your own legitimate copy
+of *Dark Reign* v1.4 (for example, the GOG release). The reconstruction reads
+the original executable and game assets at runtime; it does not run the
+original executable.
 
 ---
 

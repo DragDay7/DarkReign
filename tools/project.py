@@ -23,6 +23,7 @@ NATIVE_EXE = "dkreign-re.exe"
 NATIVE_RUNTIME = ROOT / "runtime" / "future-of-war"
 DEFAULT_INSTALL = Path(r"C:\Games\Dark Reign")
 PACKED_SHA256 = "b85498ce12fdddd80f0ee7473630e8afd5e5d14682273f49a7d5490cea72acef"
+GOG_HOTFIX_SHA256 = "0a4cb66129108d625a54eaba641210090dc842162816ea935ea7e37da3c50361"
 SDL2 = ARTIFACTS / "dependencies" / "SDL2"
 SDL2_TAG = "release-2.32.10"
 SDL2_REVISION = "5d249570393f7a37e037abf22cd6012a4cc56a71"
@@ -44,7 +45,8 @@ ANET_SHA256 = "e21cb8e30e482214949fbd99a35009e6f87a2a62e9489d07e426ab1509787851"
 ANET_PATCH = ROOT / "tools/patches/anet-0.10-win64-static.patch"
 ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v2"
 
-NATIVE_ROOT_FILES = ("TACTICS.CFG", "servers.dat")
+NATIVE_REQUIRED_ROOT_FILES = ("dkreign.exe", "TACTICS.CFG")
+NATIVE_ROOT_FILES = (*NATIVE_REQUIRED_ROOT_FILES, "servers.dat")
 SCENARIO_DIRS = frozenset(("campaign", "fixed", "mission", "multi", "single"))
 BASE_MISSIONS = (
     *(f"M{number:02}{side}" for number in range(1, 13) for side in "FI"),
@@ -177,17 +179,12 @@ def verify_hash(path, expected):
         raise RuntimeError(f"Future of War SHA-256 mismatch for {path}: expected {expected}, found {actual}")
 
 
-def packed_input(install):
-    plain_metadata(install, stat.S_ISDIR)
-    executable = required_file(install, "dkreign.exe")
-    verify_hash(executable, PACKED_SHA256)
-    return executable
-
-
 def validate_native_assets(root):
     plain_metadata(root, stat.S_ISDIR)
-    for relative in (*NATIVE_ROOT_FILES, *NATIVE_REQUIRED_DATA):
-        required_file(root, relative)
+    for relative in (*NATIVE_REQUIRED_ROOT_FILES, *NATIVE_REQUIRED_DATA):
+        path = required_file(root, relative)
+        if relative == "dkreign.exe" and sha256(path) not in (PACKED_SHA256, GOG_HOTFIX_SHA256):
+            raise RuntimeError(f"Unsupported dkreign.exe (SHA-256 mismatch): {path}")
 
 
 def allowed_native_asset(relative, directory, root_files):
@@ -252,7 +249,6 @@ def rename_native_stage(source, destination):
 
 
 def deploy_native(install):
-    packed_input(install)
     validate_native_assets(install)
     source, destination = install.resolve(), NATIVE_RUNTIME.resolve()
     if source.is_relative_to(destination) or destination.is_relative_to(source):
@@ -279,18 +275,6 @@ def deploy_native(install):
                 rename_native_stage(old, NATIVE_RUNTIME)
             raise
     print(f"Staged Future of War assets in {NATIVE_RUNTIME}")
-
-
-def ensure_dk_data(install=DEFAULT_INSTALL):
-    executable = packed_input(install)
-    generated = ROOT / "src/re/core/dk_data.cpp"
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="dk-data-", dir=ARTIFACTS) as temporary:
-        expected = Path(temporary) / generated.name
-        run([sys.executable, "-B", ROOT / "tools/research/extract_dk_data.py",
-             "--input", executable, "--output", expected], timeout=120)
-        if not generated.is_file() or generated.read_bytes() != expected.read_bytes():
-            expected.replace(generated)
 
 
 def patch_sdl2_windows_video():
@@ -378,8 +362,7 @@ def ensure_anet():
             raise
 
 
-def build(targets=None, parallel=None, generator="vs2022", config="Release", skip_configure=False, install=DEFAULT_INSTALL):
-    ensure_dk_data(install)
+def build(targets=None, parallel=None, generator="vs2022", config="Release", skip_configure=False):
     acquire_source(SDL2, "https://github.com/libsdl-org/SDL.git", SDL2_TAG, SDL2_REVISION)
     patch_sdl2_windows_video()
     acquire_source(SDL2_MIXER, "https://github.com/libsdl-org/SDL_mixer.git",
@@ -516,12 +499,12 @@ def main():
         validate_native_assets(install)
     if args.action in ("setup", "build"):
         build(targets=args.targets, parallel=args.parallel, generator=args.generator,
-              config=args.config, skip_configure=args.skip_configure, install=install)
+              config=args.config, skip_configure=args.skip_configure)
     if args.action in ("setup", "deploy"):
         deploy_native(install)
     if args.action == "package":
         output = build(targets=["darkreign"], parallel=args.parallel or 1,
-                       skip_configure=args.skip_configure, install=install)
+                       skip_configure=args.skip_configure)
         package_release(output / NATIVE_EXE)
     if args.action == "run":
         return launch_native()

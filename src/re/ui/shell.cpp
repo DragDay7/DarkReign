@@ -222,7 +222,7 @@ void load_credits(const char* name, void** buffer) {
     char path[0x104]{};
     const auto format = &std::sprintf;
     format(path, original_data::str_0060E4F4, ::dk::tactics_save_state.data_directory, name);
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     auto* file = posix::OpenAsset(path, original_data::str_0060E500);
 #else
     auto* file = std::fopen(path, original_data::str_0060E500);
@@ -326,7 +326,7 @@ char* shellStringGet(const char* key) {
 void shellBriefingLoad(const char* name) {
     char filename[0x100]{};
     char* const root = ::dk::scenario_paths.directory;
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     const auto open = &posix::OpenAsset;
 #else
     const auto open = &std::fopen;
@@ -1756,7 +1756,7 @@ void Shell_Fill_In_Scenario_Data(const char* name, const char* directory, REDWIN
     set_label(players, label);
     const auto read_side = [&](const char* source, const char* suffix, unsigned& side) {
         make_path(path, source, suffix);
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
         auto* file = posix::OpenAsset(path, original_data::str_0060D820);
 #else
         auto* file = std::fopen(path, original_data::str_0060D820);
@@ -2161,7 +2161,7 @@ SHELL_ARCHIVE_NODE* ParseArchive() {
     char path[0x104]{};
     std::sprintf(
         path, original_data::str_0060E4AC, ::dk::tactics_save_state.data_directory, original_data::str_0060E4A0);
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     auto* file = posix::OpenAsset(path, original_data::str_0060E4B8);
 #else
     auto* file = std::fopen(path, original_data::str_0060E4B8);
@@ -2653,7 +2653,7 @@ void shellPlayIntro(const char* name) {
     char filename[0x104]{};
     const int length = std::snprintf(filename, sizeof(filename), "%s\\movies\\%s.smk", ::dk::tactics_save_state.data_directory, name);
     if (length < 0 || static_cast<std::size_t>(length) >= sizeof(filename)) return;
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     const auto path = posix::ResolveAssetPath(filename, false);
     std::error_code error;
     if (std::filesystem::is_regular_file(path, error)) redsmkPlayIntro(path.c_str());

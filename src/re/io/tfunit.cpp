@@ -62,7 +62,7 @@ void part_log(int line, const char* file, const char* format, Args... args) {
 }
 
 template<class... Args>
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
 [[noreturn]]
 #endif
 void part_error(int line, const char* file, const char* format, Args... args) {

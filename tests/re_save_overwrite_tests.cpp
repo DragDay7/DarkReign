@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "core/dk_globals.h"
 #include "save/save.h"
 #include "core/tlog.h"
@@ -53,6 +55,7 @@ bool test_overwrite(const fs::path& directory) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
     if (argc != 2 || !fs::create_directory(argv[1])) return 1;
     const fs::path root = argv[1];
     const auto directory = root / "save" / "campaign";

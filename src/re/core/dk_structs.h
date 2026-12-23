@@ -409,7 +409,7 @@ struct DK_KEY_EVENT {
 };
 
 struct KEY_QUEUE {
-#ifdef DARKREIGN_RUNTIME_DATA
+#if !defined(_WIN32) && defined(DARKREIGN_RUNTIME_DATA)
     // OmniOSK can enqueue its entire default 256-character buffer plus Return in one pump.
     static constexpr int storage_capacity = 257;
 #else

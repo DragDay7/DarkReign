@@ -1,5 +1,5 @@
 #include "platform/audio_backend.h"
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
 #include "platform/dk_platform_posix.h"
 #endif
 
@@ -102,7 +102,7 @@ void update_channel(int channel) noexcept {
 std::filesystem::path track_path(unsigned track) {
     char name[16];
     std::snprintf(name, sizeof(name), "Track%02u.ogg", track);
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     const auto path = asset_root / "music" / name;
     return posix::ResolveAssetPath(path.c_str(), false);
 #else

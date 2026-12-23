@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "render/backbuf.h"
 #include "menus/mm_instant_chat_state.h"
 #include "ui/briefing.h"
@@ -481,6 +483,7 @@ void ShowChatPlayMessageText(const char* title, const char* description) {
 } // namespace dk::mm_instant
 
 int main() {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
     using namespace dk::mm_instant;
     String value{}, copy{};
     if (ConstructString(&value, nullptr, "123456789012345") != &value ||

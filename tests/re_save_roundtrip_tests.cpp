@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "save/save_archive.h"
 #include "ai/ai_match.h"
 #include "ai/ai.h"
@@ -1230,6 +1232,7 @@ void discard_shared_allocation_once() {
 } // namespace
 
 int main() {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
     round_trip();
     rejects_bad_data();
     embedded_object_round_trip();

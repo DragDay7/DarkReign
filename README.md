@@ -17,6 +17,11 @@ py -3 -B tools/project.py run --mode native
 
 Use `--install` to point to your GOG installation directory. Setup stages only the required game assets into `runtime/future-of-war` without modifying the original installation.
 
+Run `dkreign-re.exe` from the game directory with the original `dkreign.exe`,
+`TACTICS.CFG`, and `dark/`. The reconstruction reads data from the original
+executable at startup without running it. Both supported English GOG v1.4
+executables (the packed original and GOG's updated executable) work.
+
 ### Display & runtime options
 
 Requires a desktop OpenGL 2.1+ driver.

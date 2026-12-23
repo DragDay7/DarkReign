@@ -15,7 +15,7 @@ auto crt_print() { return &std::fprintf; }
 auto crt_write() { return &std::fwrite; }
 auto crt_seek() { return &std::fseek; }
 auto crt_open() {
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     return &posix::OpenAsset;
 #else
     return &std::fopen;

@@ -215,18 +215,14 @@ endif()
 
 find_package(OpenGL REQUIRED)
 
-if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/re/core/dk_data.cpp")
-    message(FATAL_ERROR "Missing generated src/re/core/dk_data.cpp. Run: py -3 -B tools/research/extract_dk_data.py --input \"<Dark Reign install>\\dkreign.exe\" (or py -3 -B tools/project.py setup --install \"<Dark Reign install>\").")
-endif()
-set(darkreign_data_sources src/re/core/dk_data.cpp)
 else()
     add_compile_options(-Wall -Wextra -Werror -Wno-unknown-pragmas)
     set(darkreign_platform_sources src/re/platform/dk_platform_posix.cpp)
     if(DARKREIGN_PORTMASTER)
         list(APPEND darkreign_platform_sources src/re/platform/handheld_input.cpp)
     endif()
-    set(darkreign_data_sources src/re/core/dk_data_runtime.cpp src/re/core/dk_pe32_loader.cpp)
 endif()
+set(darkreign_data_sources src/re/core/dk_data_runtime.cpp src/re/core/dk_pe32_loader.cpp)
 
 set(DARKREIGN_NATIVE_SOURCES
     platform/dk_platform.cpp core/random.cpp core/crc32.cpp core/id.cpp core/geom.cpp core/sortlist.cpp core/priqueue.cpp core/linklist.cpp
@@ -270,14 +266,12 @@ add_custom_command(OUTPUT "${settings_art_include}"
     DEPENDS "${settings_art_generator}" "${settings_art_asset}"
     VERBATIM)
 find_package(Threads REQUIRED)
-if(UNIX)
-    set(darkreign_runtime_include "${CMAKE_CURRENT_BINARY_DIR}/runtime-data")
-    set(darkreign_runtime_generator "${CMAKE_CURRENT_SOURCE_DIR}/ports/portmaster/cmake/generate_runtime_data.py")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${darkreign_runtime_generator}" tools/research/extract_dk_data.py src/re/core/dk_data.h)
-    execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${darkreign_runtime_generator}"
-        "${darkreign_runtime_include}" COMMAND_ERROR_IS_FATAL ANY)
-endif()
+set(darkreign_runtime_include "${CMAKE_CURRENT_BINARY_DIR}/runtime-data")
+set(darkreign_runtime_generator "${CMAKE_CURRENT_SOURCE_DIR}/ports/portmaster/cmake/generate_runtime_data.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${darkreign_runtime_generator}" tools/research/extract_dk_data.py src/re/core/dk_data.h)
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${darkreign_runtime_generator}"
+    "${darkreign_runtime_include}" COMMAND_ERROR_IS_FATAL ANY)
 set(ZLIB_104_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/re/third_party/zlib-1.0.4")
 set(ZLIB_104_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/zlib104")
 set(zlib_sources adler32.c compress.c deflate.c infblock.c infcodes.c inffast.c
@@ -327,7 +321,8 @@ add_library(darkreign-engine OBJECT
     src/re/core/activlink_list.cpp src/re/net/net.cpp src/re/net/net_round.cpp src/re/net/net_server.cpp
     src/re/net/net_session.cpp src/re/net/net_slot.cpp src/re/net/net_trans.cpp src/re/net/net_update.cpp
     src/re/net/net_zlib.cpp)
-target_include_directories(darkreign-engine PUBLIC src/re)
+target_include_directories(darkreign-engine PUBLIC src/re "${darkreign_runtime_include}")
+target_compile_definitions(darkreign-engine PUBLIC SDL_MAIN_HANDLED DARKREIGN_RUNTIME_DATA=1)
 target_include_directories(darkreign-engine PRIVATE "${mp_table_directory}")
 set_source_files_properties(src/re/ui/shell_settings.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/settings-art")
@@ -339,7 +334,7 @@ if(WIN32)
 set_source_files_properties(src/re/net/net_session.cpp src/re/net/net_trans.cpp
     PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 target_compile_definitions(darkreign-engine PUBLIC
-    SDL_MAIN_HANDLED UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(darkreign-engine PUBLIC
     Threads::Threads
     darkreign-zlib104 SDL2::SDL2-static SDL2_mixer::SDL2_mixer-static darkreign-libsmacker OpenGL::GL
@@ -355,8 +350,6 @@ target_link_libraries(darkreign PRIVATE darkreign-engine)
 set_target_properties(darkreign PROPERTIES OUTPUT_NAME dkreign-re)
 set(darkreign_executable darkreign)
 else()
-    target_include_directories(darkreign-engine PUBLIC "${darkreign_runtime_include}")
-    target_compile_definitions(darkreign-engine PUBLIC SDL_MAIN_HANDLED DARKREIGN_RUNTIME_DATA=1)
     target_link_libraries(darkreign-engine PUBLIC
         darkreign-zlib104 ${portmaster_sdl2} ${portmaster_sdl2_mixer} darkreign-libsmacker darkreign-anet)
     if(DARKREIGN_PORTMASTER)
@@ -406,16 +399,15 @@ add_library(darkreign-instant-objects OBJECT
     src/re/menus/mm_instant_slider.cpp
     src/re/menus/mm_instant_ui.cpp
     src/re/menus/mm_mouse.cpp)
-target_include_directories(darkreign-instant-objects PRIVATE src/re)
+target_include_directories(darkreign-instant-objects PRIVATE src/re "${darkreign_runtime_include}")
+target_compile_definitions(darkreign-instant-objects PRIVATE DARKREIGN_RUNTIME_DATA=1)
 if(WIN32)
     target_compile_definitions(darkreign-instant-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 else()
-    target_compile_definitions(darkreign-instant-objects PRIVATE DARKREIGN_RUNTIME_DATA=1)
     if(DARKREIGN_PORTMASTER)
         target_compile_definitions(darkreign-instant-objects PRIVATE DARKREIGN_PORTMASTER=1)
     endif()
-    target_include_directories(darkreign-instant-objects PRIVATE "${darkreign_runtime_include}")
     target_link_libraries(darkreign-instant-objects PRIVATE ${portmaster_sdl2})
 endif()
 target_link_libraries(${darkreign_executable} PRIVATE darkreign-instant-objects)
@@ -428,16 +420,15 @@ add_library(darkreign-editor-objects OBJECT
     src/re/editor/me_edit.cpp src/re/editor/me_endcond.cpp src/re/editor/me_orders.cpp src/re/editor/me_path.cpp
     src/re/editor/me_main.cpp src/re/editor/me_menu.cpp src/re/editor/me_menu_file.cpp src/re/editor/me_minimap.cpp
     src/re/editor/me_player.cpp src/re/editor/me_stats.cpp src/re/editor/me_terrain.cpp src/re/editor/me_toggle_button.cpp)
-target_include_directories(darkreign-editor-objects PRIVATE src/re)
+target_include_directories(darkreign-editor-objects PRIVATE src/re "${darkreign_runtime_include}")
+target_compile_definitions(darkreign-editor-objects PRIVATE DARKREIGN_RUNTIME_DATA=1)
 if(WIN32)
     target_compile_definitions(darkreign-editor-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 else()
-    target_compile_definitions(darkreign-editor-objects PRIVATE DARKREIGN_RUNTIME_DATA=1)
     if(DARKREIGN_PORTMASTER)
         target_compile_definitions(darkreign-editor-objects PRIVATE DARKREIGN_PORTMASTER=1)
     endif()
-    target_include_directories(darkreign-editor-objects PRIVATE "${darkreign_runtime_include}")
 endif()
 target_link_libraries(${darkreign_executable} PRIVATE darkreign-editor-objects)
 
@@ -452,15 +443,11 @@ add_test(NAME re-mp-fp COMMAND re-mp-tests fp)
 add_test(NAME re-mp-ai COMMAND re-mp-tests ai)
 add_test(NAME re-mp-math COMMAND re-mp-tests math)
 if(WIN32)
-    add_test(NAME re-mp-trajectories COMMAND re-mp-tests trajectories)
-    add_test(NAME re-mp-tables COMMAND re-mp-tests tables)
-    add_test(NAME re-mp-lobby COMMAND re-mp-tests lobby)
-    add_test(NAME re-mp-wire COMMAND re-mp-tests wire)
-    add_test(NAME re-mp-sync COMMAND re-mp-tests sync)
-    add_test(NAME re-mp-recovery COMMAND re-mp-tests recovery)
-    add_test(NAME re-mp-takeover COMMAND re-mp-tests takeover)
-    add_test(NAME re-mp-events COMMAND re-mp-tests events)
-    add_test(NAME re-mp-loading COMMAND re-mp-tests loading)
+    set(game_runtime "${CMAKE_SOURCE_DIR}/runtime/future-of-war")
+    set(test_original_exe "${game_runtime}/dkreign.exe")
+    foreach(mode IN ITEMS trajectories tables lobby wire sync recovery takeover events loading)
+        add_test(NAME re-mp-${mode} COMMAND re-mp-tests ${mode} "${test_original_exe}")
+    endforeach()
 else()
     add_test(NAME re-mp-trajectories COMMAND re-mp-tests trajectories "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
     add_test(NAME re-mp-tables COMMAND re-mp-tests tables "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
@@ -512,7 +499,7 @@ target_link_libraries(re-net-tests PRIVATE darkreign-engine darkreign-instant-ob
 
 add_executable(re-editor-tests
     tests/re_editor_tests.cpp src/re/editor/me_main.cpp src/re/editor/me_font.cpp
-    src/re/core/dk_data.cpp src/re/platform/dk_platform.cpp)
+    ${darkreign_data_sources} src/re/platform/dk_platform.cpp)
 target_include_directories(re-editor-tests PRIVATE src/re)
 target_link_libraries(re-editor-tests PRIVATE winmm)
 add_executable(re-editor-map-fixture tests/re_editor_map_fixture.cpp)
@@ -525,7 +512,7 @@ add_executable(re-instant-desktop-tests
     src/re/menus/mm_instant_layers.cpp src/re/menus/mm_instant_map_popup.cpp src/re/menus/mm_instant_maps.cpp src/re/menus/mm_instant_match.cpp
     src/re/menus/mm_instant_poll.cpp src/re/menus/mm_instant_rules.cpp src/re/menus/mm_instant_scenario.cpp
     src/re/menus/mm_instant_scrollbox.cpp src/re/menus/mm_instant_scrolltext.cpp src/re/menus/mm_instant_slider.cpp
-    src/re/menus/mm_instant_ui.cpp src/re/core/dk_data.cpp src/re/platform/dk_platform.cpp src/re/core/str.cpp)
+    src/re/menus/mm_instant_ui.cpp ${darkreign_data_sources} src/re/platform/dk_platform.cpp src/re/core/str.cpp)
 target_include_directories(re-instant-desktop-tests PRIVATE src/re)
 target_link_libraries(re-instant-desktop-tests PRIVATE winmm)
 target_compile_definitions(re-instant-desktop-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -549,10 +536,19 @@ target_link_libraries(re-dynamic-viewport-tests PRIVATE darkreign-engine darkrei
     darkreign-editor-objects)
 
 add_executable(re-standalone-data-tests
-    tests/re_standalone_data_tests.cpp src/re/core/dk_data.cpp src/re/core/dk_imports.cpp src/re/platform/dk_platform.cpp
+    tests/re_standalone_data_tests.cpp ${darkreign_data_sources} src/re/core/dk_imports.cpp src/re/platform/dk_platform.cpp
     src/re/core/debug.cpp src/re/core/genllist.cpp)
 target_include_directories(re-standalone-data-tests PRIVATE src/re)
 target_link_libraries(re-standalone-data-tests PRIVATE darkreign-anet ws2_32 winmm dbghelp)
+
+foreach(test IN ITEMS re-editor-tests re-instant-desktop-tests re-standalone-data-tests)
+    target_include_directories(${test} PRIVATE "${darkreign_runtime_include}")
+    target_compile_definitions(${test} PRIVATE DARKREIGN_RUNTIME_DATA=1 WIN32_LEAN_AND_MEAN NOMINMAX)
+endforeach()
+foreach(test IN ITEMS re-editor-tests re-instant-desktop-tests re-standalone-data-tests re-layout-tests
+    re-gl-present-tests re-dynamic-viewport-tests re-save-roundtrip-tests re-save-overwrite-tests)
+    target_compile_definitions(${test} PRIVATE DARKREIGN_TEST_ORIGINAL_EXE="${test_original_exe}")
+endforeach()
 
 get_property(project_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS project_targets)
@@ -574,7 +570,6 @@ foreach(test IN ITEMS re-layout-tests re-gl-present-tests re-standalone-data-tes
 endforeach()
 # The desktop fixture opens the shipped preview via a repository-relative path.
 set_tests_properties(re-instant-desktop-tests PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-set(game_runtime "${CMAKE_SOURCE_DIR}/runtime/future-of-war")
 add_test(NAME re-net-tests COMMAND re-net-tests "${CMAKE_CURRENT_BINARY_DIR}/re-net-scratch" "${game_runtime}")
 add_test(NAME re-editor-map-fixture COMMAND re-editor-map-fixture
     "${game_runtime}" "${CMAKE_CURRENT_BINARY_DIR}/re-editor-map-scratch")

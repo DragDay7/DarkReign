@@ -2851,7 +2851,7 @@ bool Save_WriteBlockList(CFILE* file) {
         return {};
     };
     _iobuf* dump{};
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     if (save_mode() & debug_dump) dump = posix::OpenAsset(debug_name(), original_data::str_005EECA8);
 #else
     if (save_mode() & debug_dump) dump = std::fopen(debug_name(), original_data::str_005EECA8);

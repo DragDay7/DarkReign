@@ -83,8 +83,7 @@ def unix(build, windows_sources):
         name = source(entry["file"])
         require(name not in records, f"{build.name}: duplicate engine command for {name}")
         records[name] = command
-    expected = windows_sources - {"core/dk_data.cpp"}
-    expected |= {"core/dk_data_runtime.cpp", "core/dk_pe32_loader.cpp", "platform/dk_platform_posix.cpp"}
+    expected = windows_sources | {"platform/dk_platform_posix.cpp"}
     if build == ARM:
         expected.add("platform/handheld_input.cpp")
     require(records.keys() == expected, f"{build.name}: engine inventory mismatch: {records.keys() ^ expected}")

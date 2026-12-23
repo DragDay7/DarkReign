@@ -14,7 +14,7 @@ import project
 
 
 GOG_HASH = project.PACKED_SHA256
-GOG_HOTFIX_HASH = "0a4cb66129108d625a54eaba641210090dc842162816ea935ea7e37da3c50361"
+GOG_HOTFIX_HASH = project.GOG_HOTFIX_SHA256
 ROOT_FILES = ("dkreign.exe", "TACTICS.CFG")
 # Accept these only when validating an existing stage before replacing it.
 LEGACY_ROOT_FILES = ("LAYOUT.CFG", "default.ldl", "language.ldl", "string.ldl", "string_e.ldl")

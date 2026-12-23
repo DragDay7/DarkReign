@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "render/backbuf.h"
 #include "sim/build.h"
 #include "render/display.h"
@@ -1319,6 +1321,8 @@ void standalone_startup_stage(const char*) {}
 }
 
 int main() {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
+    dk::original_data::RefreshGraphRuntimeData();
     return CheckFontClip() &&
            CheckHudAnchors() &&
            CheckFogCheckerboard() &&

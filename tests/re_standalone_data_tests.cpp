@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "core/debug.h"
 #include "core/dk_data.h"
 #include "core/dk_globals.h"
@@ -137,7 +139,8 @@ void dk::tlog(std::uint32_t mask, const char* format, ...) {
     if (written < 0) std::abort();
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2 || !LoadTestOriginalData(argc == 2 ? argv[1] : DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
     const auto& cosines = dk::geom_cosines();
     if (cosines.size() != 1024 || std::bit_cast<std::uint32_t>(cosines[0]) != 0x3F800000U ||
         std::bit_cast<std::uint32_t>(cosines[512]) != 0xBF800000U) {

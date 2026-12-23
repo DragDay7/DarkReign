@@ -48,7 +48,17 @@ LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS* exception) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int show) {
+    std::string data_error;
+    if (!dk::original_data::LoadFromExecutable("dkreign.exe", data_error)) {
+        const auto message = "Copy the original dkreign.exe from an unmodified English GOG installation "
+                             "into the game directory.\n\n" + data_error;
+        dk::standalone_startup_stage(message.c_str());
+        MessageBoxA(nullptr, message.c_str(), "Dark Reign", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     dk::net_compat::Initialize();
+    dk::original_data::RefreshGraphRuntimeData();
+    dk::original_data::RefreshShellRuntimeData();
     dk::Debug_InstallUnhandledCrashLogger(dk::tlog_append_crash_summary);
     SDL_SetMainReady();
     dk::audio::set_asset_root(std::filesystem::current_path());

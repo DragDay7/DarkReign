@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "platform/dk_platform.h"
 #include "platform/sdl_video_options.h"
 #include "render/video.h"
@@ -462,6 +464,8 @@ void standalone_startup_stage(const char*) {}
 }
 
 int main(int argc, char** argv) {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
+    dk::original_data::RefreshGraphRuntimeData();
     SDL_SetMainReady();
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         std::fprintf(stderr, "BLOCKED: SDL video initialization: %s\n", SDL_GetError());

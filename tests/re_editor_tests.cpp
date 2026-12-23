@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "core/dk_globals.h"
 #include "editor/me_font.h"
 #include "editor/me_main.h"
@@ -193,6 +195,7 @@ String* AssignStringObject(String* string, void*, String* result, const String* 
 } // namespace dk
 
 int main() {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
     if (!entry_lifecycle()) {
         std::fputs("Construction Kit entry lifecycle mismatch.\n", stderr);
         return 1;

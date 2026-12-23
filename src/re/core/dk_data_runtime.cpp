@@ -97,12 +97,12 @@ void ReadLayout(const Pe32Image& image) {
     };
 #define READ(name, va) Read(image, va, name)
 #define READ_GRID(name, va, stride)                                            \
-    for (std::size_t i = 0; i < name.size(); ++i) Read(image, va + i * stride, name[i])
+    for (std::uint32_t i = 0; i < name.size(); ++i) Read(image, va + i * stride, name[i])
 #define READ_POINTERS(name, va, type) ReadPointers(image, va, name)
 #define READ_INDIRECT(name, va) Read(image, Read<std::uint32_t>(image, va), name)
 #define READ_STEPS(name, va)                                \
     for (std::size_t i = 2; i < std::size(name); ++i)         \
-        Read(image, va + (i - 2) * sizeof(name[0]), name[i])
+        Read(image, va + static_cast<std::uint32_t>((i - 2) * sizeof(name[0])), name[i])
 #define READ_ART(name)                                                        \
     for (std::size_t i = 0; i < name.size(); ++i) Read(image, editor_art_addresses[i], name[i])
 #include "dk_runtime_layout.inc"

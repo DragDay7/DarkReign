@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 import sys
 import tempfile
@@ -20,7 +21,7 @@ class NativeStagingTests(unittest.TestCase):
         self.enterContext(mock.patch.object(project, "NATIVE_RUNTIME", self.stage))
         self.packed = self.put("dkreign.exe", b"test packed input")
         self.enterContext(mock.patch.object(project, "PACKED_SHA256", project.sha256(self.packed)))
-        for relative in (*project.NATIVE_ROOT_FILES, *project.NATIVE_REQUIRED_DATA):
+        for relative in ("TACTICS.CFG", *project.NATIVE_REQUIRED_DATA):
             self.put(relative, relative.encode("ascii"))
 
     def put(self, relative, value):
@@ -29,37 +30,23 @@ class NativeStagingTests(unittest.TestCase):
         path.write_bytes(value)
         return path
 
-    def test_rejects_wrong_or_truncated_packed_input_before_using_cache(self):
-        generated = self.root / "src/re/core/dk_data.cpp"
-        generated.parent.mkdir(parents=True)
-        generated.write_bytes(b"stale GOG data")
+    def test_rejects_wrong_or_truncated_executable_before_staging(self):
         for data in (b"changed packed data", b"test packed"):
-            with self.subTest(data=data), mock.patch.object(project, "ROOT", self.root), \
-                 mock.patch.object(project, "run") as extract:
+            with self.subTest(data=data):
                 self.packed.write_bytes(data)
                 with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch.*dkreign.exe"):
-                    project.ensure_dk_data(self.install)
-                with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch.*dkreign.exe"):
                     project.deploy_native(self.install)
-                extract.assert_not_called()
                 self.assertFalse(self.stage.exists())
-        self.assertEqual(generated.read_bytes(), b"stale GOG data")
 
-    def test_stale_generated_data_is_replaced_only_with_verified_input(self):
-        generated = self.root / "src/re/core/dk_data.cpp"
-        generated.parent.mkdir(parents=True)
-        generated.write_bytes(b"stale GOG data")
-
-        def extract(command, **kwargs):
-            self.assertEqual(command[command.index("--input") + 1], self.packed)
-            command[command.index("--output") + 1].write_bytes(b"target provenance")
-
-        with mock.patch.object(project, "ROOT", self.root), mock.patch.object(project, "run", side_effect=extract):
-            project.ensure_dk_data(self.install)
-            self.assertEqual(generated.read_bytes(), b"target provenance")
-            generated_time = generated.stat().st_mtime_ns
-            project.ensure_dk_data(self.install)
-            self.assertEqual(generated.stat().st_mtime_ns, generated_time)
+    def test_stages_both_supported_executable_variants_unchanged(self):
+        hotfix = b"GOG hotfix fixture"
+        with mock.patch.object(project, "GOG_HOTFIX_SHA256", sha256(hotfix).hexdigest()):
+            for data in (self.packed.read_bytes(), hotfix):
+                with self.subTest(data=data):
+                    self.packed.write_bytes(data)
+                    project.deploy_native(self.install)
+                    project.validate_native_stage()
+                    self.assertEqual((self.stage / "dkreign.exe").read_bytes(), data)
 
     def test_missing_base_asset_leaves_previous_stage_untouched(self):
         self.stage.mkdir(parents=True)
@@ -79,7 +66,7 @@ class NativeStagingTests(unittest.TestCase):
 
     def test_allowlist_replaces_stale_stage_and_does_not_require_expansion_or_music(self):
         unsafe = (
-            "dkreign.exe", "ddraw.dll", "dinput.dll", "darkreign-hybrid.dll", "dkupddll.dll",
+            "ddraw.dll", "dinput.dll", "darkreign-hybrid.dll", "dkupddll.dll",
             "dkreign-re.exe", "launcher/bootstrap.exe", "mods/mod.cfg", "unknown.dll",
             "darkhook.log", "save/old.sav", "dark/addon/mod/Packman.cfg",
             "dark/scenario/MULTI/2bah/DRCDCRK.exe", "dark/scenario/MULTI/2bah/notes.log",
@@ -87,7 +74,7 @@ class NativeStagingTests(unittest.TestCase):
             "MSS32.DLL", "SMACKW32.DLL", "anet2.dll", "wheat2.dll", "winet2.dll", "winets2.dll",
             "wipx2.dll", "wmodem2.dll", "WMPATH2.DLL", "wserial2.dll", "wudplan.dll",
         )
-        for name in unsafe[1:]:
+        for name in unsafe:
             self.put(name, b"must not stage")
         old_shim = self.put("winmm.dll", b"original audio shim")
         self.stage.mkdir(parents=True)
@@ -100,7 +87,7 @@ class NativeStagingTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse((self.stage / name).exists())
 
-        assets = ("music/Track01.ogg", "dark/deftxtEx/Units.txt", "dark/movies/rsintro.smk",
+        assets = ("servers.dat", "music/Track01.ogg", "dark/deftxtEx/Units.txt", "dark/movies/rsintro.smk",
                   "dark/scenario/FIXED/FGX1/FGX1.map")
         for name in assets:
             self.put(name, b"optional target asset")
@@ -170,7 +157,8 @@ class NativeStagingTests(unittest.TestCase):
     def test_guest_root_allowlist_matches_host(self):
         helper = (project.ROOT / "tools/guest-native-stage.ps1").read_text(encoding="utf-8")
         allowlist = helper.split("foreach ($file in @(", 1)[1].split(")) {", 1)[0]
-        self.assertSetEqual(set(allowlist.split("'")[1::2]), set(project.NATIVE_ROOT_FILES))
+        self.assertSetEqual(set(allowlist.split("'")[1::2]), set(project.NATIVE_REQUIRED_ROOT_FILES))
+        self.assertIn('if (Test-Path -LiteralPath "$source\\servers.dat" -PathType Leaf)', helper)
 
 
 if __name__ == "__main__":

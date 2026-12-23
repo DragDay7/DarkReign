@@ -1,5 +1,6 @@
 #include <winsock2.h>
 
+#include "re_test_original_data.h"
 #include "core/activlink_list.h"
 #include "render/bmp.h"
 #include "core/crc32.h"
@@ -28,10 +29,12 @@
 #include "menus/mm_instant_minimap.h"
 #include "menus/mm_instant_poll.h"
 #include "menus/mm_instant_rules.h"
+#include "menus/mm_instant_scenario.h"
 #include "menus/mm_instant_scrolltext.h"
 #include "menus/mm_instant_shared_pages.h"
 #include "menus/mm_mouse.h"
 #include "net/net.h"
+#include "net/net_compat.h"
 #include "net/net_round.h"
 #include "net/net_server.h"
 #include "net/net_session.h"
@@ -214,11 +217,12 @@ void activnet_failure(const std::filesystem::path& scratch) {
     std::filesystem::remove_all(directory);
 }
 
-void crash_logger(const char* executable, const std::filesystem::path& scratch) {
+void crash_logger(const char* executable, const std::filesystem::path& scratch,
+                  const std::filesystem::path& original) {
     const auto directory = std::filesystem::absolute(scratch / "crash");
     check(std::filesystem::create_directories(directory));
     const auto binary = std::filesystem::absolute(executable).wstring();
-    auto args = L"\"" + binary + L"\" --test-unhandled-exception";
+    auto args = L"\"" + binary + L"\" --test-unhandled-exception \"" + original.wstring() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -1018,6 +1022,7 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
     using namespace dk;
     using namespace dk::mm_instant;
 
+    check(Cursor_Load((runtime / "dark/graphics/INTFACE/MOUSE.CRS").string().c_str()) == 1);
     check(SetEnvironmentVariableA("DARKREIGN_ANET_EPHEMERAL_PORT", "1"));
     const auto saved_identity = network_identity;
     std::memcpy(network_identity.server_name, "127.0.0.1:4563", sizeof("127.0.0.1:4563"));
@@ -1361,11 +1366,12 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
             std::strcpy(visiting_player->name, "Visiting Player");
             LIST_append(&net_session_players(), visiting_player);
             for (const bool mission : {false, true}) {
+                const auto* name = mission ? "Standoff" : "DEFAULT";
                 net_console_is_host() = 1;
                 NET_SLOT_set_havemap(guest, 0);
                 NET_SESSION_current_set_campaign(mission);
                 NET_SESSION_current_set_random_map(!mission);
-                NET_SESSION_current_set_scenario(mission ? "3force2" : "DEFAULT");
+                NET_SESSION_current_set_scenario(name);
                 std::array<std::uint8_t, 0x9C> snapshot{};
                 std::memcpy(snapshot.data(), &net_current_session.rules, 0x1C);
                 std::memcpy(snapshot.data() + 0x1C, net_slots, sizeof(net_slots));
@@ -1388,7 +1394,7 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
                 check(chat_lobby.capacity == 6 && std::atoi(credits.data) == 12345);
                 check(std::strstr(game_name.data, "Modified lobby"));
                 check((g_lobby_map_type != 0) == mission && (g_lobby_random_map != 0) == !mission);
-                check(std::strcmp(scenario_paths.name, mission ? "3force2" : "DEFAULT") == 0);
+                check(std::strcmp(scenario_paths.name, name) == 0);
                 check(static_cast<ChatMinimap*>(chat_lobby.preview)->show_bitmap);
                 const auto selection = [](const void* menu) {
                     const auto* row = static_cast<const DropDown*>(menu)->selected;
@@ -1423,6 +1429,7 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
             NET_SLOT_set_side(guest, -1);
             UpdateChatSlotSide(reinterpret_cast<mm_instant_ui::Object*>(control->side_menu), 0x16, nullptr);
             check(NET_SLOT_get_side(guest) == 1);
+            check(selected_scenario.players >= 3);
             check(ValidateChatPlayRoster());
             mm_instant_rules::SetSlotTeam(guest, 0);
             mm_instant_rules::SetSlotSide(guest, -1);
@@ -1671,8 +1678,9 @@ void standalone_startup_stage(const char* stage) {
 } // namespace dk
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--test-unhandled-exception") == 0) {
+    if (argc == 3 && std::strcmp(argv[1], "--test-unhandled-exception") == 0) {
         SetErrorMode(SEM_NOGPFAULTERRORBOX);
+        if (!LoadTestOriginalData(argv[2])) return 1;
         dk::logging_options.mask = 1;
         dk::logging_options.to_file = 1;
         std::strcpy(dk::logging_options.path, "tactics.log");
@@ -1689,6 +1697,9 @@ int main(int argc, char** argv) {
         std::fputs("Usage: re-net-tests <scratch-directory> <runtime>\n", stderr);
         return 1;
     }
+    const auto original = std::filesystem::absolute(argv[2]) / "dkreign.exe";
+    if (!LoadTestOriginalData(original.string().c_str())) return 1;
+    dk::net_compat::Initialize();
     const std::filesystem::path scratch(argv[1]);
     check(!std::filesystem::exists(scratch));
     live_anet_transport(false);
@@ -1705,10 +1716,11 @@ int main(int argc, char** argv) {
     activnet_game_join_preserves_server();
     anet_crc32_32bit();
     menu_wait_cursor_sentinel(scratch);
-    crash_logger(argv[0], scratch);
+    crash_logger(argv[0], scratch, original);
     std::filesystem::remove(scratch);
     lobby_icons(std::filesystem::absolute(argv[2]));
     multiplayer_menu_covers_and_layout(std::filesystem::absolute(argv[2]));
+    dk::Cursor_Done();
     launch_team_sync();
     std::puts("PASS native multiplayer, launch team synchronization, ActivLink and lobby fixtures");
     return 0;

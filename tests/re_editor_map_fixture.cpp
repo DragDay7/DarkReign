@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "sim/ap.h"
 #include "io/cfile.h"
 #include "core/dk_globals.h"
@@ -496,6 +498,9 @@ int main(int argc, char** argv) {
         std::fputs("Usage: re-editor-map-fixture <runtime> <new scratch directory>\n", stderr);
         return 2;
     }
+    if (!LoadTestOriginalData((fs::path(argv[1]) / "dkreign.exe").string().c_str())) return 1;
+    dk::original_data::RefreshGraphRuntimeData();
+    dk::original_data::RefreshShellRuntimeData();
     if (!run(fs::absolute(argv[1]), fs::absolute(argv[2]))) {
         std::fputs("Construction Kit map round-trip mismatch.\n", stderr);
         return 1;

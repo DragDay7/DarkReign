@@ -1,3 +1,5 @@
+#include "re_test_original_data.h"
+
 #include "ai/ai_team.h"
 #include "ai/aibuild.h"
 #include "sim/schedule.h"
@@ -252,6 +254,7 @@ DefineUnitType(LayoutUnit) {
 } // namespace
 
 int main() {
+    if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
     {
         using namespace std::chrono_literals;
         using dk::movie::Playback;

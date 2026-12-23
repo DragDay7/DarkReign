@@ -404,7 +404,7 @@ IParseDomain* IParse_New_Domain() {
 }
 
 std::int32_t IParse_Parse_File(const char* filename, IParseDomain* domain) {
-#ifdef DARKREIGN_RUNTIME_DATA
+#ifndef _WIN32
     const auto open = &posix::OpenAsset;
 #else
     const auto open = &std::fopen;
