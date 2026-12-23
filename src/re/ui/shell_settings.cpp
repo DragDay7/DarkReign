@@ -37,15 +37,16 @@ constexpr int panel_top = 100, panel_bottom = 379;
 constexpr int row_gap = 12, hint_gap = 1, status_gap = 10;
 constexpr int row_font = 10, hint_font = 0, status_font = 13;
 constexpr int row_label_x = 119;
-constexpr int control_x = 320, control_width = 207, control_height = 27, control_y_offset = 3;
+constexpr int control_x = 320, control_width = 207, control_height = 23, control_y_offset = 2;
 constexpr int stepper_width = 26;
 constexpr int slider_x = control_x + stepper_width + 7;
 constexpr int slider_width = control_width - 2 * stepper_width - 14;
 constexpr int max_volume = 127;
+constexpr int min_brightness = 1, default_brightness = 8, max_brightness = 9;
 
 enum class Tab { Gameplay, Audio, Display };
 enum GameplayRow { speed_row, scroll_row, edge_scroll_row, mouse_capture_row, background_row, gameplay_rows };
-enum DisplayRow { resolution_row, mode_row, screen_row, scale_row, filter_row, display_rows };
+enum DisplayRow { resolution_row, mode_row, screen_row, scale_row, filter_row, brightness_row, display_rows };
 static_assert(static_cast<int>(gameplay_rows) <= static_cast<int>(display_rows));
 
 struct Bounds { int x, y, width, height; };
@@ -94,6 +95,7 @@ struct Settings {
     bool run_in_background = false;
     int effects = default_digital_volume;
     int music = default_music_volume;
+    int brightness = default_brightness;
     Tab tab = Tab::Gameplay;
     bool display_dirty = false;
     bool keyboard_focus = false;
@@ -118,6 +120,20 @@ struct Settings {
 };
 
 Settings settings;
+
+struct SliderSetting { int& value; int minimum, maximum; };
+
+std::optional<SliderSetting> slider_for_row(int row) {
+    if (settings.tab == Tab::Audio && row >= 0 && row < settings.row_count())
+        return SliderSetting{settings.volume(row), 0, max_volume};
+    if (settings.tab == Tab::Gameplay) {
+        if (row == speed_row) return SliderSetting{settings.speed, 1, 60};
+        if (row == scroll_row) return SliderSetting{settings.scroll, 0, 50};
+    }
+    if (settings.tab == Tab::Display && row == brightness_row)
+        return SliderSetting{settings.brightness, min_brightness, max_brightness};
+    return std::nullopt;
+}
 
 const char* row_hint(int row) {
     return settings.tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
@@ -200,6 +216,10 @@ void step_row(int row, int direction) {
         if (row == background_row) settings.run_in_background = !settings.run_in_background;
         return;
     }
+    if (row == brightness_row) {
+        settings.brightness = std::clamp(settings.brightness + direction, min_brightness, max_brightness);
+        return;
+    }
     auto& display = settings.display;
     const auto saved = display;
     switch (row) {
@@ -250,14 +270,12 @@ void step_row(int row, int direction) {
 }
 
 void set_slider(int x) {
-    const int row = settings.drag_row;
-    const bool audio = settings.tab == Tab::Audio;
-    const int minimum = !audio && row == 0 ? 1 : 0;
-    const int maximum = audio ? max_volume : row == 0 ? 60 : 50;
-    const int offset = std::clamp(x - slider_x, 0, slider_width - 1);
-    const int value = minimum + (offset * (maximum - minimum) + slider_width / 2) / (slider_width - 1);
-    (audio ? settings.volume(row) : row == 0 ? settings.speed : settings.scroll) = value;
-    settings.status = nullptr;
+    if (const auto slider = slider_for_row(settings.drag_row)) {
+        const int offset = std::clamp(x - slider_x, 0, slider_width - 1);
+        slider->value = slider->minimum +
+            (offset * (slider->maximum - slider->minimum) + slider_width / 2) / (slider_width - 1);
+        settings.status = nullptr;
+    }
 }
 
 void apply_settings() {
@@ -274,11 +292,11 @@ void apply_settings() {
     Video_SetMouseCapture(settings.mouse_capture);
     Sound_SetDigitalVolume(settings.effects);
     Sound_SetCdVolume(settings.music);
-    const bool gameplay_saved = Textfile_SaveGameplaySettings();
-    const bool audio_saved = Textfile_SaveAudioSettings();
+    Video_Set_Brightness_Level(settings.brightness);
+    const bool user_settings_saved = Textfile_SaveUserSettings();
     if (settings.display_dirty)
         settings.display_dirty = !Textfile_SaveDisplaySettings(settings.display);
-    if (!gameplay_saved || !audio_saved || settings.display_dirty) {
+    if (!user_settings_saved || settings.display_dirty) {
         settings.status = "Applied, but could not save";
         return;
     }
@@ -314,10 +332,10 @@ void centered(int font, int x, int y, const char* text) {
 }
 
 constexpr int art_width = 640, backdrop_height = 480, tab_strip_height = 31;
-constexpr int control_skin_y = backdrop_height + 2 * tab_strip_height;
+constexpr int control_skin_height = 27; // Height of the baked art strip, independent of the controls.
 
 TILE_BITMAP settings_art() {
-    constexpr int height = control_skin_y + control_height;
+    constexpr int height = backdrop_height + 2 * tab_strip_height + control_skin_height;
     using Pixels = std::array<std::uint8_t, art_width * height>;
     static const auto decoded = [] {
         Pixels result{};
@@ -357,7 +375,6 @@ void arrow(int x, int y, bool right, int color) {
     }
 }
 
-struct SliderValue { int value, minimum, maximum; };
 struct ControlColors { int well, unfilled, amber, highlight, shadow, metal, lip; };
 
 void draw_control_face(int top, const ControlColors& colors) {
@@ -380,7 +397,7 @@ void draw_control_face(int top, const ControlColors& colors) {
     }
 }
 
-void draw_slider(int y, SliderValue range, const ControlColors& colors) {
+void draw_slider(int y, SliderSetting range, const ControlColors& colors) {
     constexpr int segments = 10;
     const int span = range.maximum - range.minimum;
     const int filled = ((range.value - range.minimum) * segments + span / 2) / span;
@@ -392,8 +409,7 @@ void draw_slider(int y, SliderValue range, const ControlColors& colors) {
     }
 }
 
-void draw_row(int row, const char* label, const char* value, const ControlColors& colors,
-              std::optional<SliderValue> slider = std::nullopt) {
+void draw_row(int row, const char* label, const char* value, const ControlColors& colors) {
     constexpr int left = 103, right = 537;
     const int y = settings.layout.row_top[row];
     const int top = control_top(row);
@@ -412,7 +428,7 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
               hovered ? colors.highlight : colors.amber);
     }
     centered(row_font, control_x + control_width / 2, top + control_height / 2, value);
-    if (slider) draw_slider(top + control_height - 6, *slider, colors);
+    if (const auto slider = slider_for_row(row)) draw_slider(top + control_height - 6, *slider, colors);
     if (const char* hint = row_hint(row))
         redwinFontDraw(hint_font, row_label_x, y + settings.layout.header_height + hint_gap, hint);
 }
@@ -431,23 +447,23 @@ void draw_settings() {
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
     constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE", "RUN IN BACKGROUND"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
-    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER"};
+    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER", "BRIGHTNESS"};
     for (int row = 0; row < settings.row_count(); ++row) {
         char value[64]{};
         if (settings.tab == Tab::Audio) {
             const int volume = settings.volume(row);
             std::snprintf(value, sizeof value, "%d%%", (volume * 100 + max_volume / 2) / max_volume);
-            draw_row(row, audio[row], value, colors, SliderValue{volume, 0, max_volume});
+            draw_row(row, audio[row], value, colors);
             continue;
         }
         if (settings.tab == Tab::Gameplay) {
             if (row == speed_row) {
                 if (settings.speed == default_game_speed) std::snprintf(value, sizeof value, "NORMAL");
                 else std::snprintf(value, sizeof value, "%d", settings.speed);
-                draw_row(row, gameplay[row], value, colors, SliderValue{settings.speed, 1, 60});
+                draw_row(row, gameplay[row], value, colors);
             } else if (row == scroll_row) {
                 std::snprintf(value, sizeof value, "%d%%", settings.scroll * 2);
-                draw_row(row, gameplay[row], value, colors, SliderValue{settings.scroll, 0, 50});
+                draw_row(row, gameplay[row], value, colors);
             } else {
                 const bool enabled = row == edge_scroll_row ? settings.edge_scroll
                     : row == mouse_capture_row ? settings.mouse_capture : settings.run_in_background;
@@ -472,6 +488,8 @@ void draw_settings() {
             }
         } else if (row == scale_row) {
             std::snprintf(value, sizeof value, "%dx", choice.scale);
+        } else if (row == brightness_row) {
+            std::snprintf(value, sizeof value, "%d / %d", settings.brightness, max_brightness);
         } else {
             draw_row(row, display[row], sdl_video::ScalingFilterName(choice.filter), colors);
             continue;
@@ -516,15 +534,16 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         settings.run_in_background = continue_in_background;
         settings.effects = static_cast<int>(tactics_settings.digital_volume);
         settings.music = music_volume;
+        settings.brightness = std::clamp(Video_Get_Brightness_Level(), min_brightness, max_brightness);
         settings.display = sdl_video::GetDisplaySettings();
         hit_button(window, gameplay_tab_x, tab_y, tab_width, tab_height, gameplay_tab);
         hit_button(window, audio_tab_x, tab_y, tab_width, tab_height, audio_tab);
         hit_button(window, display_tab_x, tab_y, tab_width, tab_height, display_tab);
-        set_tab(Tab::Gameplay);
         for (int row = 0; row < display_rows; ++row)
             for (int side = 0; side < 2; ++side)
-                settings.steps[row][side] = hit_button(window, stepper_x(side), control_top(row),
+                settings.steps[row][side] = hit_button(window, stepper_x(side), 0,
                     stepper_width, control_height, first_stepper + row * 2 + side);
+        set_tab(Tab::Gameplay);
         for (int i = 0; i < 3; ++i)
             settings.footer_buttons[i] = hit_button(window, footer[i].x, footer[i].y,
                 footer[i].width, footer[i].height, back + i);
@@ -542,8 +561,9 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         break;
     case 0x28:
         settings.keyboard_focus = false;
-        if (settings.tab != Tab::Display && a >= slider_x && a < slider_x + slider_width) {
-            for (int row = 0; row < 2; ++row) {
+        if (a >= slider_x && a < slider_x + slider_width) {
+            for (int row = 0; row < settings.row_count(); ++row) {
+                if (!slider_for_row(row)) continue;
                 const int y = control_top(row);
                 if (b >= static_cast<RedwinWord>(y) && b < static_cast<RedwinWord>(y + control_height)) {
                     settings.focus_row = settings.drag_row = row;
@@ -585,6 +605,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
             settings.run_in_background = false;
             settings.effects = default_digital_volume;
             settings.music = default_music_volume;
+            settings.brightness = default_brightness;
             settings.display = {};
             settings.display.screen = sdl_video::GetDisplaySettings().screen;
             settings.display_dirty = true;

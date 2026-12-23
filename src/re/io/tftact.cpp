@@ -525,8 +525,9 @@ bool Textfile_SaveDisplaySettings(const sdl_video::DisplaySettings& settings) {
 std::int32_t Textfile_SaveUserSettings() {
     char text[0x14];
     const bool gameplay = Textfile_SaveGameplaySettings();
-    write_int(original_data::str_005D6E60, original_data::str_005D6E54, ::dk::tactics_run_options.brightness, text);
-    return Textfile_SaveAudioSettings() && gameplay;
+    const bool brightness = write_int(original_data::str_005D6E60, original_data::str_005D6E54,
+                                      ::dk::tactics_run_options.brightness, text);
+    return Textfile_SaveAudioSettings() && gameplay && brightness;
 }
 
 std::int32_t Textfile_ModifyPlayerName(const char* name) {
