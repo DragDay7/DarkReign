@@ -345,7 +345,10 @@ target_link_libraries(darkreign-engine PUBLIC
     darkreign-zlib104 SDL2::SDL2-static SDL2_mixer::SDL2_mixer-static darkreign-libsmacker OpenGL::GL
     darkreign-anet ws2_32 winmm user32 gdi32 shell32 dbghelp)
 
-add_executable(darkreign WIN32 src/re/core/dk_standalone_main.cpp)
+enable_language(RC)
+add_executable(darkreign WIN32
+    src/re/core/dk_standalone_main.cpp
+    src/re/core/dk_standalone.rc)
 # Match the pinned PE's stack reserve and commit. Net_trans alone uses 1 MB.
 target_link_options(darkreign PRIVATE /STACK:4000000,4000000 /DEBUG /OPT:REF /OPT:ICF)
 target_link_libraries(darkreign PRIVATE darkreign-engine)
