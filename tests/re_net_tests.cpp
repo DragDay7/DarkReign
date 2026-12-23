@@ -10,6 +10,7 @@
 #include "render/font.h"
 #include "render/graph.h"
 #include "core/mlstring.h"
+#include "core/tactics.h"
 #include "menus/mm_anet.h"
 #include "menus/mm_asvr.h"
 #include "menus/mm_chat.h"
@@ -23,6 +24,7 @@
 #include "menus/mm_instant_entry.h"
 #include "menus/mm_instant_lan.h"
 #include "menus/mm_instant_main_page.h"
+#include "menus/mm_instant_match.h"
 #include "menus/mm_instant_minimap.h"
 #include "menus/mm_instant_poll.h"
 #include "menus/mm_instant_rules.h"
@@ -36,6 +38,8 @@
 #include "net/net_slot.h"
 #include "net/net_trans.h"
 #include "core/tlog.h"
+#include "sim/team.h"
+#include "sim/world_sync.h"
 
 #include <algorithm>
 #include <array>
@@ -1547,6 +1551,115 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
     tactics_save_state = saved_paths;
 }
 
+void launch_team_sync() {
+    using namespace dk;
+    constexpr std::uint16_t host_id = 10, guest_id = 11;
+    constexpr std::uint32_t interval = 200;
+    constexpr std::size_t rules_size = 0x1C;
+    using Teams = std::array<TEAM, std::size(teams_storage)>;
+    std::array<Teams, 2> peer_teams{};
+    net_multiplayer_active() = 1;
+    g_instant_action = 0;
+    NET_SESSION_init();
+
+    for (const int match : {0, 1}) {
+        const int guest_slot = match ? 3 : 1;
+        const int host_start = match;
+        const int guest_start = match + 2;
+        net_console_is_host() = 1;
+        net_console_player_id() = host_id;
+        NET_SLOT_init();
+        NET_SLOT_console_set_slot(0);
+        net_current_session.rules = {};
+        NET_SESSION_current_set_credits(15000);
+        NET_SESSION_current_set_techlevel(100);
+        NET_SESSION_current_set_teams(1);
+        for (const int slot : {0, guest_slot}) {
+            check(NET_SLOT_set_human(slot));
+            NET_SLOT_set_ID(slot, slot ? guest_id : host_id);
+            NET_SLOT_set_clearance(slot, slot ? 1 : 2);
+            NET_SLOT_set_color(slot, slot ? 5 : 6);
+            NET_SLOT_set_team(slot, slot ? 3 : 1);
+            NET_SLOT_set_side(slot, slot ? 0 : 1);
+        }
+        NET_SLOT_console_set_info(NET_SLOT_player_get_info(0));
+        mm_instant_rules::SetSlotStart(0, host_start);
+        mm_instant_rules::SetSlotStart(guest_slot, guest_start);
+        NET_ROUND_set_interval(interval);
+
+        std::array<std::uint8_t, sizeof(interval) + rules_size + sizeof(net_slots)> launch{};
+        std::memcpy(launch.data(), &interval, sizeof(interval));
+        std::memcpy(launch.data() + sizeof(interval), &net_current_session.rules, rules_size);
+        std::memcpy(launch.data() + sizeof(interval) + rules_size, net_slots, sizeof(net_slots));
+
+        const auto initial_team_hash = [&](std::size_t peer) {
+            std::ranges::copy(peer_teams[peer], teams());
+            Team_SetDefaults();
+            for (const auto& team : teams()) {
+                check(!team.starting_credits && !team.expansion_units && !team.power_spike &&
+                      !team.emp_active && !team.emp_cooldown && !team.emp_next);
+                for (const auto& resource : team.resources)
+                    check(!resource.supply && !resource.usage && !resource.efficiency);
+            }
+            if (match && !peer) {
+                // Re-preparing a roster must also replace any superseded start
+                // credits, even between the menu reset and the launch.
+                teams()[0].starting_credits = teams()[2].starting_credits = 15000;
+                teams()[8].starting_credits = 15000;
+            }
+            Mm_InstantPrepareMatch();
+            Tactics_SetGameType();
+            Team_InitTeamData();
+            check(g_viewing_team == (peer ? guest_start : host_start));
+            for (int i = 0; i < 9; ++i) {
+                const auto& t = teams()[i];
+                const bool occupied = i == host_start || i == guest_start;
+                check(t.type == (i == 8 ? 2 : occupied ? 1 : 0));
+                check(t.group == i && t.side == (i == 8 ? 2 : i == host_start ? 1 : i == guest_start ? 0 : -1));
+                check(t.starting_credits == (occupied ? 15000 : 0));
+                check(t.expansion_units == (i != guest_start));
+            }
+            check(teams()[host_start].relations[guest_start] == 1 && teams()[guest_start].relations[host_start] == 1);
+
+            timer_cycles() = 0;
+            static world_sync::Sample initial;
+            initial = {};
+            world_sync::SetSink(+[](const world_sync::Sample& s) { initial = s; });
+            world_sync::Begin(2, true);
+            check(world_sync::Healthy());
+            check(initial.stage == world_sync::Stage::initial && initial.round == 2 && initial.cycle == 0);
+            check(initial.snapshot.domains[1] != 0);
+            world_sync::End();
+
+            // Hold each peer's previous match independently, with different
+            // simulated end states to detect any unreset match fields.
+            std::ranges::copy(teams(), peer_teams[peer].begin());
+            auto& previous = peer_teams[peer][peer ? guest_start : host_start];
+            previous.resources[4] = {13, 9, 69};
+            previous.emp_active = 7;
+            previous.emp_cooldown = 8;
+            previous.emp_next = 9;
+            previous.power_spike = 10;
+            return initial.snapshot.domains[1];
+        };
+        NET_SESSION_client_launch();
+        const auto host_hash = initial_team_hash(0);
+
+        net_console_is_host() = 0;
+        net_console_player_id() = guest_id;
+        NET_SLOT_init();
+        NET_SLOT_console_set_slot(-1);
+        NET_handler_session_info(host_id, launch.data() + sizeof(interval));
+        check(NET_SLOT_console_get_slot() == guest_slot);
+        NET_handler_launch(host_id, launch.data());
+        check(NET_SESSION_current_launched());
+        check(initial_team_hash(1) == host_hash);
+    }
+
+    NET_SESSION_done();
+    net_multiplayer_active() = 0;
+}
+
 } // namespace
 
 namespace dk {
@@ -1596,6 +1709,7 @@ int main(int argc, char** argv) {
     std::filesystem::remove(scratch);
     lobby_icons(std::filesystem::absolute(argv[2]));
     multiplayer_menu_covers_and_layout(std::filesystem::absolute(argv[2]));
-    std::puts("PASS native multiplayer, ActivLink, shipped lobby icons and menu layout fixtures");
+    launch_team_sync();
+    std::puts("PASS native multiplayer, launch team synchronization, ActivLink and lobby fixtures");
     return 0;
 }

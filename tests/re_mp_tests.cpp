@@ -864,6 +864,16 @@ bool Sync(const char* packed)
         std::ifstream in(path, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
+    const auto dump_directory = fs::current_path() / "runtime";
+    fs::create_directory(dump_directory);
+    const auto working_directory = dump_directory.string();
+    if (working_directory.size() >= sizeof(tactics_save_state.working_directory)) return false;
+    std::strcpy(tactics_save_state.working_directory, working_directory.c_str());
+    const auto dump_path = (dump_directory / "listdump.log").string();
+    fs::remove(dump_path);
+    ORDER dump_order{};
+    Orders_InterpretDumpLists(&dump_order);
+    if (read(dump_path.c_str()).find("List dump") == std::string::npos) return false;
     const auto save = [](const char* path) {
         fs::remove(path);
         fs::rename("mp-sync.jsonl", path);

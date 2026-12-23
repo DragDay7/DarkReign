@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 
 namespace dk {
@@ -849,16 +850,14 @@ void Orders_DumpUnit(const UNIT* unit, void* stream) {
 }
 
 void Orders_InterpretDumpLists(ORDER*) {
-    char filename[260]{};
-    ::dk::Utils_MakeFN(filename, ::dk::tactics_save_state.working_directory, original_data::str_005FC268, original_data::str_005FC264,
-                                      original_data::str_005FC258, original_data::str_005FC250);
-    auto* stream = std::fopen(filename, original_data::str_005FC26C);
+    const auto filename = (std::filesystem::path(tactics_save_state.working_directory) / "listdump.log").string();
+    auto* stream = std::fopen(filename.c_str(), original_data::str_005FC26C);
     if (!stream) {
         action_log(2, 0x532, original_data::str_005FC490, original_data::str_005FC4B4);
         return;
     }
-    std::setvbuf(stream, nullptr, 0, 4096);
-    action_log(4, 0x4A4, original_data::str_005FC270, original_data::str_005FC294, filename);
+    std::setvbuf(stream, nullptr, _IOFBF, 4096);
+    action_log(4, 0x4A4, original_data::str_005FC270, original_data::str_005FC294, filename.c_str());
     const auto time = Timer_GetCycles();
     std::fprintf(static_cast<std::FILE*>(stream), original_data::str_005FC2B0, orders_viewing_team(), time);
     if (::dk::NET_multiplay()) {

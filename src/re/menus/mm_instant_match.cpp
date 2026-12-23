@@ -176,6 +176,9 @@ void Mm_InstantPrepareMatch() {
     trace(0x1AF1, "Updating the Game");
 
     std::array<bool, kSlots> used_colours{};
+    // Starting credits are part of the synchronized state even for unused
+    // starts and the neutral team. Only occupied starts get a lobby value.
+    for (auto& team : teams()) team.starting_credits = 0;
     for (int team = 0; team < kSlots; ++team) {
         auto& record = teams()[team];
         record.type = record.controller = 0;

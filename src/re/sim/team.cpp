@@ -185,6 +185,10 @@ void Team_SetDefaults() {
         team.command_point_supply = team.command_point_capacity = team.command_point_percent = 0;
         team.start = {-1, -1};
         team.credits = 15000;
+        team.starting_credits = 0;
+        std::ranges::fill(team.resources, TeamResource{});
+        team.emp_active = team.emp_cooldown = team.emp_next = team.power_spike = 0;
+        team.expansion_units = 0;
         team.side = i == kSpecialTeam ? 2 : -1;
         team.presentation_flags &= ~0xFFU;
         team.type = 2;
@@ -216,9 +220,13 @@ void Team_InitTeamData() {
         log(0x194, original_data::str_005C2598, original_data::str_005C25BC, i, team.type, team.side, team.colour,
             relation[0], relation[1], relation[2], relation[3], relation[4], relation[5], relation[6], relation[7], relation[8]);
     }
-    auto& local = teams()[local_team()];
-    local.controller = 1;
-    local.type = 1;
+    // Multiplayer already assigned every controller and type from the shared
+    // launch roster. Viewing a team must not change its simulation state.
+    if (!NET_multiplay()) {
+        auto& local = teams()[local_team()];
+        local.controller = 1;
+        local.type = 1;
+    }
 }
 
 void Team_SetGroup(int team, int group) {
