@@ -57,7 +57,11 @@
 #include <windows.h>
 
 #include "commapi.h"
-#include "anet.h"
+#include "dp2.h"
+
+extern "C" {
+#include "enumapps.h"
+}
 
 extern "C" std::uint32_t dp_crc32(unsigned char* buffer, int length);
 
@@ -106,8 +110,14 @@ void menu_wait_cursor_sentinel(const std::filesystem::path& scratch) {
     check(std::filesystem::remove(path));
 }
 
-void activnet_game_join_preserves_server() {
+void activnet_game_join_preserves_server(const std::filesystem::path& scratch) {
     using namespace dk;
+    namespace fs = std::filesystem;
+    const auto directory = fs::absolute(scratch / "activnet-session");
+    check(fs::create_directories(directory));
+    const auto cwd = fs::current_path();
+    fs::current_path(directory);
+
     check(NET_init(0));
     const auto sink = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     check(sink != INVALID_SOCKET);
@@ -120,11 +130,22 @@ void activnet_game_join_preserves_server() {
     char endpoint[32]{};
     std::snprintf(endpoint, sizeof(endpoint), "127.0.0.1:%u", static_cast<unsigned>(ntohs(loopback.sin_port)));
     auto* const context = net_anet_context();
+    auto* const native_context = static_cast<dp_t*>(context);
+    check(dp_subscribeAppsList(native_context) == dp_RES_OK && native_context->apps);
+    check(dptab_tableSize(native_context->apps) == 0);
+    // The old cache writer did nothing for an empty table.
+    char app_key[] = {1, 0};
+    dp_version_t version{1, 0};
+    check(dptab_set(native_context->dt, native_context->apps, app_key, sizeof(app_key),
+                    &version, sizeof(version), 0, PLAYER_ME) == dp_RES_OK);
+    check(dptab_tableSize(native_context->apps) == 1);
+    check(dp_freezeAppsList(native_context) == dp_RES_OK);
+    check(!fs::exists("feif.dat"));
+
     const auto saved_identity = network_identity;
     std::strcpy(network_identity.server_name, endpoint);
     constexpr dp_species_t session_type = 0x29D;
     check(anet::dpSetGameServerEx(context, endpoint, session_type) == dp_RES_OK);
-    auto* const native_context = static_cast<dp_t*>(context);
     char selected[32]{};
     dp_species_t selected_type{};
     check(dpGetGameServerEx(native_context, selected, sizeof(selected), &selected_type) == dp_RES_OK);
@@ -148,6 +169,9 @@ void activnet_game_join_preserves_server() {
     check(anet::dpClose(context) == dp_RES_OK);
     check(closesocket(sink) == 0);
     check(NET_done());
+    check(!fs::exists("feif.dat"));
+    fs::current_path(cwd);
+    fs::remove_all(directory);
     network_identity = saved_identity;
 }
 
@@ -1713,7 +1737,7 @@ int main(int argc, char** argv) {
     transfer_required_new_directory(scratch);
     network_checksums(scratch);
     activnet_failure(scratch);
-    activnet_game_join_preserves_server();
+    activnet_game_join_preserves_server(scratch);
     anet_crc32_32bit();
     menu_wait_cursor_sentinel(scratch);
     crash_logger(argv[0], scratch, original);

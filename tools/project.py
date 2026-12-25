@@ -43,7 +43,7 @@ ANET_URL = "http://kegel.com/anet/anet-0.10.tar.gz"
 ANET_ARCHIVE = ARTIFACTS / "dependencies" / "anet-0.10.tar.gz"
 ANET_SHA256 = "e21cb8e30e482214949fbd99a35009e6f87a2a62e9489d07e426ab1509787851"
 ANET_PATCH = ROOT / "tools/patches/anet-0.10-win64-static.patch"
-ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v2"
+ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v3"
 
 NATIVE_REQUIRED_ROOT_FILES = ("dkreign.exe", "TACTICS.CFG")
 NATIVE_ROOT_FILES = (*NATIVE_REQUIRED_ROOT_FILES, "servers.dat")

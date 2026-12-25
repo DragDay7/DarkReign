@@ -106,11 +106,11 @@ index 6d8df0b..23096f8 100644
 +}
 +#endif
 diff --git a/h/anet.h b/h/anet.h
-index 663cfb8..6f9dec8 100644
+index 663cfb8..907dada 100644
 --- a/h/anet.h
 +++ b/h/anet.h
 @@ -1,3 +1,4 @@
-+/* DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v2 */
++/* DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v3 */
  /* 
  Copyright (C) 1995-2001 Activision, Inc.
  
@@ -1945,10 +1945,144 @@ index cccb137..bc147db 100644
  	pbuf += sizeof(short) * nPlayers;
  
 diff --git a/src/win/dp/enumapp.c b/src/win/dp/enumapp.c
-index e2f950c..305b336 100644
+index e2f950c..894fca3 100644
 --- a/src/win/dp/enumapp.c
 +++ b/src/win/dp/enumapp.c
-@@ -426,6 +426,14 @@ static void showErr()
+@@ -81,9 +81,6 @@
+ #define hKeyRoot HKEY_LOCAL_MACHINE
+ #define SubKey "SOFTWARE\\Activision\\Activenet\\Applications"
+
+-/* Where we store the apps list */
+-#define APPS_CACHE_FILE "feif.dat"
+-
+ /* Maximum length of a full pathname.  Defined as 260 in windef.h. */
+ #ifndef MAX_PATH
+ #define MAX_PATH 260
+@@ -99,110 +96,32 @@
+
+ #if defined(dp_ANET2)
+ /*--------------------------------------------------------------------------
+-Save the apps list to disk.
+-(Called at quit time to provide quick info on next startup).
++Keep the applications table in memory only.
+ --------------------------------------------------------------------------*/
+ dp_result_t			/* status */
+ dp_freezeAppsList(
+-	dp_t *dp)		/* Owner of apps table */
++	dp_t *dp)
+ {
+-	FILE* fp;
+-	dp_result_t err = dp_RES_OK;
+-
+-	precondition(dp != NULL);
+-	precondition(dp->dpio != NULL);
+-
+-	DPRINT(("dp_freezeAppsList:\n"));
+-
+-	if (!dp->apps || (dptab_tableSize(dp->apps) == 0)) {
+-		DPRINT(("dptab_table_freeze: table has no entry\n"));
+-		return dp_RES_OK;
+-	}
+-
+-	/* Get the file */
+-	fp = fopen(APPS_CACHE_FILE, "wb");
+-	if (fp == NULL) {
+-		DPRINT(("dp_freezeAppsList: can't open %s, errno %d\n", APPS_CACHE_FILE, errno));
+-		return dp_RES_FULL;
+-	}
+-
+-	/* Write the info (either NULL or a table) */
+-	if(dp->apps != NULL) {
+-		char c = 1;
+-		if(fwrite(&c, sizeof(char), 1, fp) != 1) {
+-			fclose(fp);
+-			DPRINT(("dp_freezeAppsList: can't write %s, errno %d\n", APPS_CACHE_FILE, errno));
+-			return dp_RES_FULL;
+-		}
+-		err = dptab_table_freeze(dp->apps, dp->dpio, fp);
+-		DPRINT(("dp_freezeAppsList: fp now at %ld\n", ftell(fp)));
+-	} else {
+-		char c = 0;
+-		if(fwrite(&c, sizeof(char), 1, fp) != 1) {
+-			fclose(fp);
+-			DPRINT(("dp_freezeAppsList: can't write %s, errno %d\n", APPS_CACHE_FILE, errno));
+-			return dp_RES_FULL;
+-		}
+-	}
+-
+-	/* Finish the file */
+-	fclose(fp);
+-	DPRINT(("dp_freezeAppsList: returning err:%d\n", err));
+-	return err;
++	(void)dp;
++	return dp_RES_OK;
+ }
+
+
+ /*----------------------------------------------------------------------
+-Create the apps table.  If we can, read the table from disk;
+-otherwise, create a new table.
++Create the in-memory apps table if needed.
+ ----------------------------------------------------------------------*/
+ dp_result_t			/* status */
+ dp_createAppsList(
+-	dp_t *dp)		/* Owner of apps table */
++	dp_t *dp)
+ {
+-	char key[dptab_KEY_MAXLEN];
+-	FILE* fp;
+-	dp_result_t err = dp_RES_OK;
++	char key[] = {dp_KEY_APPLICATIONS};
+
+-	precondition(dp != NULL);
++	precondition(dp != NULL);
+-
+-	DPRINT(("dp_createAppsList: \n"));
+-	/* If the table's there, we don't do this */
+-	if(dp->apps != NULL) {
+-		DPRINT(("dp_createAppsList: won't overwrite\n"));
++	if (dp->apps != NULL)
+-		return dp_RES_OK;
++		return dp_RES_OK;
+-    }
+-
+-	/* Restore the table, if possible */
+-	key[0] = dp_KEY_APPLICATIONS;
+-	fp = fopen(APPS_CACHE_FILE, "rb");
+-	if (fp != NULL) {
+-		char c;
+-		if((fread(&c, sizeof(char), 1, fp) != 1) || ((c != 0) && (c != 1)))
+-			DPRINT(("dp_createAppsList: bad initial char; can't restore\n"));
+-		if (c == 1) {
+-			err = dptab_table_thaw(dp->dt, dp->dpio, fp);
+-			if (err != dp_RES_OK) {
+-				DPRINT(("dp_createAppsList: can't restore, err:%d\n", err));
+-				if (dptab_getTable(dp->dt, key, 1))
+-					dptab_deleteTable(dp->dt, key, 1);
+-			} else
+-				dp->apps = dptab_getTable(dp->dt, key, 1);
+-			fclose(fp);
+-		}
+-	} else {
+-		DPRINT(("dp_createAppsList: Can't open %s, errno=%d\n", APPS_CACHE_FILE, errno));
+-	}
+-
+-	/* Make sure there's a table */
+-	if (!dp->apps) {
+-		err = dptab_createTable(dp->dt, &dp->apps, key, 1, sizeof(dp_version_t), NULL,NULL,NULL,NULL);
+-		if (err != dp_RES_OK) {
+-			DPRINT(("dp_createAppsList: can't create, err:%d\n", err));
+-			return err;
+-		}
+-	}
+-	return dp_RES_OK;
++
++	return dptab_createTable(dp->dt, &dp->apps, key, sizeof(key),
++		sizeof(dp_version_t), NULL, NULL, NULL, NULL);
+ }
+
+
+@@ -426,6 +345,14 @@ static void showErr()
   dp_RES_BAD if can't find updater dll (anet/dkupddll.dll).
   dp_RES_USER_CANCELLED if user offered patch, but declined it.
  -------------------------------------------------------------------------*/
@@ -1963,7 +2097,7 @@ index e2f950c..305b336 100644
  #define BIND_UPDATER_LATE
  #include "..\3rdparty\updater\update.h"
  
-@@ -479,6 +487,7 @@ DP_API dp_result_t DP_APIX dpDownloadUpdate(dp_t *dp, const dp_appParam_t *app)
+@@ -479,6 +406,7 @@ DP_API dp_result_t DP_APIX dpDownloadUpdate(dp_t *dp, const dp_appParam_t *app)
  	return dp_RES_EMPTY;
  }
  #endif
