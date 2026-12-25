@@ -33,6 +33,7 @@ std::array<Voice, voice_count> voices;
 std::array<bool, track_slots> tracks;
 Mix_Music* music{};
 std::vector<std::uint8_t> music_bytes;
+audio_detail::OggPrefetcher music_prefetch;
 std::atomic<bool> music_active{};
 bool audio_open{}, owns_subsystem{}, owns_codecs{};
 int effects_level = max_level, music_level = 64, device_rate{};
@@ -221,6 +222,7 @@ bool open(bool enable_music) {
 }
 
 void close() noexcept {
+    music_prefetch.clear();
     if (audio_open) {
         end_movie_audio();
         for (int i = 0; i < voice_count; ++i) stop_voice(i);
@@ -315,29 +317,58 @@ unsigned next_track(unsigned current, unsigned minimum) noexcept {
     return 0;
 }
 
-bool start_music(unsigned track) {
-    if (!audio_open || !has_track(track)) return fail("Requested numbered Ogg track is absent");
+void prefetch_music(unsigned track) noexcept {
+    if (!audio_open || !has_track(track)) return;
     char path[32];
     track_path(track, path);
-    int fd{};
-    try {
-        fd = open_asset(asset_root, path);
-    } catch (const std::exception& e) {
-        return fail("Open numbered Ogg track: ", e.what());
-    }
-    auto* file = fdopen(fd, "rb");
-    if (!file) {
-        const int code = errno;
-        ::close(fd);
-        return fail("Open Ogg stream: ", std::strerror(code));
-    }
-    auto* stream = SDL_RWFromFP(file, SDL_TRUE);
-    if (!stream) {
-        std::fclose(file);
-        return fail("SDL Ogg stream: ", SDL_GetError());
-    }
+    auto root = asset_root;
+    std::string rel(path);
+    music_prefetch.start(track, [root = std::move(root), rel = std::move(rel)]() -> SDL_RWops* {
+        int fd{};
+        try {
+            fd = open_asset(root, rel.c_str());
+        } catch (...) {
+            return nullptr;
+        }
+        auto* file = fdopen(fd, "rb");
+        if (!file) {
+            ::close(fd);
+            return nullptr;
+        }
+        auto* stream = SDL_RWFromFP(file, SDL_TRUE);
+        if (!stream) {
+            std::fclose(file);
+            return nullptr;
+        }
+        return stream;
+    });
+}
+
+bool start_music(unsigned track) {
+    if (!audio_open || !has_track(track)) return fail("Requested numbered Ogg track is absent");
     std::vector<std::uint8_t> bytes;
-    if (!audio_detail::read_ogg(stream, bytes)) return fail("Read Ogg track: ", SDL_GetError());
+    if (!music_prefetch.take(track, bytes)) {
+        char path[32];
+        track_path(track, path);
+        int fd{};
+        try {
+            fd = open_asset(asset_root, path);
+        } catch (const std::exception& e) {
+            return fail("Open numbered Ogg track: ", e.what());
+        }
+        auto* file = fdopen(fd, "rb");
+        if (!file) {
+            const int code = errno;
+            ::close(fd);
+            return fail("Open Ogg stream: ", std::strerror(code));
+        }
+        auto* stream = SDL_RWFromFP(file, SDL_TRUE);
+        if (!stream) {
+            std::fclose(file);
+            return fail("SDL Ogg stream: ", SDL_GetError());
+        }
+        if (!audio_detail::read_ogg(stream, bytes)) return fail("Read Ogg track: ", SDL_GetError());
+    }
     auto* input = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size()));
     if (!input) return fail("SDL Ogg memory stream: ", SDL_GetError());
     auto* track_music = Mix_LoadMUSType_RW(input, MUS_OGG, 1);

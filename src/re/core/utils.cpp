@@ -625,7 +625,7 @@ Word Utils_UnlinkBranch(const char* root) {
     auto search = first(path, &data);
     if (search != -1) {
         do {
-            if (!dot_entry(data.name) && data.attrib == 0x10U) {
+            if (!dot_entry(data.name) && (data.attrib & 0x10U) != 0U) {
                 trim_after_slash(path);
                 append(path, data.name);
                 if (!Utils_UnlinkBranch(path)) {
@@ -638,7 +638,7 @@ Word Utils_UnlinkBranch(const char* root) {
     search = first(path, &data);
     if (search != -1) {
         do {
-            if (!dot_entry(data.name) && data.attrib != 0x10U) {
+            if (!dot_entry(data.name) && (data.attrib & 0x10U) == 0U) {
                 trim_after_slash(path);
                 append(path, data.name);
                 if (::_unlink(path) != 0) {
@@ -699,7 +699,7 @@ Word Utils_CopyBranch(const char* source, const char* destination) {
     auto search = first(from, &data);
     if (search != -1) {
         do {
-            if (!dot_entry(data.name) && data.attrib == 0x10U) {
+            if (!dot_entry(data.name) && (data.attrib & 0x10U) != 0U) {
                 trim_after_slash(from);
                 strmcat(from, data.name, sizeof(from));
                 strmcpy(to, destination, sizeof(to));
@@ -717,7 +717,7 @@ Word Utils_CopyBranch(const char* source, const char* destination) {
     search = first(from, &data);
     if (search != -1) {
         do {
-            if (data.attrib != 0x10U) {
+            if ((data.attrib & 0x10U) == 0U) {
                 trim_after_slash(from);
                 strmcat(from, data.name, sizeof(from));
                 strmcpy(to, destination, sizeof(to));

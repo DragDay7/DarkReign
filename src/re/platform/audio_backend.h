@@ -32,6 +32,7 @@ int effects_volume() noexcept;
 unsigned last_track() noexcept;
 bool has_track(unsigned track) noexcept;
 unsigned next_track(unsigned current, unsigned minimum) noexcept;
+void prefetch_music(unsigned track) noexcept;
 bool start_music(unsigned track);
 bool music_playing() noexcept;
 double music_position() noexcept;

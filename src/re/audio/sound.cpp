@@ -508,7 +508,11 @@ std::uint32_t Sound_PlayCD(std::uint32_t track) {
     if (!Sound_RedbookOn()) return 0;
     if (track > audio::last_track() || track < min_cd_track())
         track = audio::next_track(0, min_cd_track());
-    if (audio::start_music(track)) cd_track() = track;
+    if (audio::start_music(track)) {
+        cd_track() = track;
+        if (const auto upcoming = audio::next_track(track, min_cd_track()))
+            audio::prefetch_music(upcoming);
+    }
     return cd_track();
 }
 
@@ -520,8 +524,13 @@ void Sound_StopCD() {
 void Sound_CheckCD() {
     if (!cd_track() || audio::music_playing()) return;
     const auto next = audio::next_track(cd_track(), min_cd_track());
-    if (next && audio::start_music(next)) cd_track() = next;
-    else Sound_StopCD();
+    if (next && audio::start_music(next)) {
+        cd_track() = next;
+        if (const auto upcoming = audio::next_track(next, min_cd_track()))
+            audio::prefetch_music(upcoming);
+    } else {
+        Sound_StopCD();
+    }
 }
 
 std::int32_t Sound_CheckCDIdentification() {

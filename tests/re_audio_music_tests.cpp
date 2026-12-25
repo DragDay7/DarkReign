@@ -76,9 +76,15 @@ bool check_music(const fs::path& source, const fs::path& track) {
     REQUIRE(!audio::music_playing());
     REQUIRE(!audio::start_music(2));
     REQUIRE(fs::copy_file(source, track));
+    // Verify background prefetch serves the next track without touching disk on start_music().
+    audio::prefetch_music(2);
+    // Allow the background worker to finish reading Track02.ogg, then delete it from disk.
+    std::this_thread::sleep_for(200ms);
+    REQUIRE(fs::remove(track));
     REQUIRE(audio::start_music(2) && audio::music_playing());
     audio::stop_music();
     REQUIRE(!audio::music_playing());
+    REQUIRE(fs::copy_file(source, track));
     REQUIRE(audio::start_music(2) && audio::music_playing());
     audio::close();
     REQUIRE(!audio::music_playing() && audio::open(true));

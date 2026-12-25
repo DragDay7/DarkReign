@@ -272,7 +272,7 @@ Word SList_ReadDirStructureSave(SList* list, const char* directory) {
         return 0;
     }
     do {
-        if (!dot_name(data.name) && data.attrib != 0x10U) {
+        if (!dot_name(data.name) && (data.attrib & 0x10U) == 0U) {
             char* suffix = data.name;
             while (*suffix != '.' && *suffix != '\0') {
                 ++suffix;
@@ -305,7 +305,7 @@ Word SList_ReadDirStructure(SList* list, const char* directory, std::uint32_t fl
     }
     do {
         if (!dot_name(data.name)) {
-            const bool is_directory = data.attrib == 0x10U;
+            const bool is_directory = (data.attrib & 0x10U) != 0U;
             if ((flags & (is_directory ? 1U : 2U)) != 0U) {
                 ::dk::Utils_MakeFN(path, directory, data.name,
                     native_string(is_directory ? original_data::str_005D26AC : original_data::str_005D26B8),

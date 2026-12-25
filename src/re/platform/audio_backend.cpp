@@ -33,6 +33,7 @@ std::array<Voice, voice_count> voices;
 std::array<bool, track_slots> tracks;
 Mix_Music* music{};
 std::vector<std::uint8_t> music_bytes;
+audio_detail::OggPrefetcher music_prefetch;
 std::atomic<bool> music_active{};
 bool audio_open{}, owns_subsystem{}, owns_codecs{};
 int effects_level = max_level, music_level = 64, device_rate{};
@@ -219,6 +220,7 @@ bool open(bool enable_music) {
 }
 
 void close() noexcept {
+    music_prefetch.clear();
     if (audio_open) {
         end_movie_audio();
         for (int i = 0; i < voice_count; ++i) stop_voice(i);
@@ -313,13 +315,23 @@ unsigned next_track(unsigned current, unsigned minimum) noexcept {
     return 0;
 }
 
+void prefetch_music(unsigned track) noexcept {
+    if (!audio_open || !has_track(track)) return;
+    auto path = track_path(track).u8string();
+    music_prefetch.start(track, [path = std::move(path)]() -> SDL_RWops* {
+        return SDL_RWFromFile(reinterpret_cast<const char*>(path.c_str()), "rb");
+    });
+}
+
 bool start_music(unsigned track) {
     if (!audio_open || !has_track(track)) return fail("Requested numbered Ogg track is absent");
-    const auto path = track_path(track).u8string();
-    auto* file = SDL_RWFromFile(reinterpret_cast<const char*>(path.c_str()), "rb");
-    if (!file) return fail("SDL Ogg file: ", SDL_GetError());
     std::vector<std::uint8_t> bytes;
-    if (!audio_detail::read_ogg(file, bytes)) return fail("Read Ogg track: ", SDL_GetError());
+    if (!music_prefetch.take(track, bytes)) {
+        const auto path = track_path(track).u8string();
+        auto* file = SDL_RWFromFile(reinterpret_cast<const char*>(path.c_str()), "rb");
+        if (!file) return fail("SDL Ogg file: ", SDL_GetError());
+        if (!audio_detail::read_ogg(file, bytes)) return fail("Read Ogg track: ", SDL_GetError());
+    }
     auto* input = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size()));
     if (!input) return fail("SDL Ogg memory stream: ", SDL_GetError());
     auto* track_music = Mix_LoadMUSType_RW(input, MUS_OGG, 1);
