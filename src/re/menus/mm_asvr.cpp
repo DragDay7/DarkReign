@@ -133,7 +133,7 @@ int MM_anetsvr_start() {
 
 int MM_anetsvr_finish() {
     ::dk::NET_SERVER_done();
-    set_poll(anet_page::MM_anet_poll);
+    set_poll(anet_page::MM_anet_lobby_entered() ? anet_page::MM_anet_poll : nullptr);
     return 1;
 }
 
@@ -173,9 +173,9 @@ int MM_anetsvr_connect(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
     const auto length = std::strlen(row->server.name);
     if (!length || length >= sizeof(selected)) return 0;
     std::memcpy(selected, row->server.name, length + 1);
+    anet_page::MM_anet_finish();
     char previous[sizeof(selected)];
     std::memcpy(previous, network_identity.server_name, sizeof(previous));
-    anet_page::MM_anet_finish();
     std::memcpy(network_identity.server_name, selected, sizeof(selected));
     const int result = anet_page::MM_anet_start_selected_server();
     if (result == 1) {
@@ -194,10 +194,10 @@ int MM_anetsvr_connect(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
 
 int MM_anetsvr_back(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
     if (event != 0x12 || !desktop() || !page) return 0;
-    const bool connected = ::dk::NET_SESSION_connected() != 0;
+    const bool return_to_lobby = ::dk::NET_SESSION_connected() && anet_page::MM_anet_lobby_entered();
     MM_anetsvr_finish();
-    if (!connected) anet_page::MM_anet_finish();
-    auto* destination = connected ? transport_pages.online_page : lobby_main_page;
+    if (!return_to_lobby) anet_page::MM_anet_finish();
+    auto* destination = return_to_lobby ? transport_pages.online_page : lobby_main_page;
     if (destination) go_to(page, destination);
     return 0;
 }

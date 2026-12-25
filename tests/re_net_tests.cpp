@@ -1576,8 +1576,15 @@ void multiplayer_menu_covers_and_layout(const std::filesystem::path& runtime) {
         std::filesystem::current_path(saved_cwd);
         std::filesystem::remove_all(legacy_dir);
     }
-    check(MM_anetsvr_finish() && anet_page::MM_anet_finish());
-    check(!desktop.poll && !net_anet_context());
+    // A real local session simulates connected discovery without dialing a public lobby.
+    check(NET_SESSION_create("Discovery fixture", 0, 0, ""));
+    check(NET_SESSION_connected() && !anet_page::MM_anet_lobby_entered());
+    desktop_methods[0x70 / 4] = reinterpret_cast<std::uintptr_t>(
+        +[](Desktop*, void*, Layer* page) { check(page == transport_pages.server_page); });
+    desktop_methods[0x6C / 4] = reinterpret_cast<std::uintptr_t>(
+        +[](Desktop*, void*, Layer* page) { check(page == lobby_main_page); });
+    MM_anetsvr_back(nullptr, 0x12, nullptr);
+    check(!desktop.poll && !NET_SESSION_connected() && !net_anet_context());
     check(DesktopFreeTreeNode(&desktop, nullptr, transport_pages.server_page));
     check(DesktopFreeTreeNode(&desktop, nullptr, transport_pages.online_page));
     DestroyString(&internet_text);

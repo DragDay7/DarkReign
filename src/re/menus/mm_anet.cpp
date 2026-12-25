@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -48,6 +49,8 @@ constexpr int kEdit = 0x14;
 constexpr int kAcceptPopup = 0x17;
 
 constexpr char default_internet_server[] = "bz911.net";
+bool lobby_entered{};
+std::optional<std::array<char, sizeof(network_identity.server_name)>> discovery_previous_server;
 
 bool equal_ascii_case_insensitive(std::string_view text, std::string_view lower_case) noexcept {
     return std::ranges::equal(text, lower_case, [](char a, char b) {
@@ -294,6 +297,7 @@ InternetServerFallback SelectInternetServerFallback(std::string_view configured)
 
 static int start_internet_lobby(int initialize_only, bool allow_fallback) {
     if (!desktop() || !active_menu.backdrop || !kPage || !kRooms || !kGames || !kPlayers || !kMessages) return 0;
+    lobby_entered = false;
     auto* dialog = progress_popup(original_data::str_00609648, original_data::str_00609654, original_data::str_00609680, original_data::str_00609668);
     if (!NET_init(0)) {
         finish_progress(dialog);
@@ -314,11 +318,13 @@ static int start_internet_lobby(int initialize_only, bool allow_fallback) {
     const auto fallback = allow_fallback && end
         ? SelectInternetServerFallback(std::string_view(original, end))
         : InternetServerFallback::never;
+    bool used_fallback = false;
     const auto use_default = [&] {
         g_trace_file = __FILE__;
         g_trace_line = __LINE__;
         tlog(1, "ActiveNet: falling back to %s", default_internet_server);
         std::strcpy(server, default_internet_server);
+        used_fallback = true;
     };
 
     int connected = 0;
@@ -343,9 +349,15 @@ static int start_internet_lobby(int initialize_only, bool allow_fallback) {
         return 2;
     }
     server_lost() = room_lost() = 0;
+    if (used_fallback) {
+        // Keep the connection live for the server picker without replacing the user's preference.
+        std::ranges::copy(original, discovery_previous_server.emplace().begin());
+        return 2;
+    }
     set_poll(MM_anet_poll);
     set_key_handler(lobby_key);
     NET_SESSION_reset();
+    lobby_entered = true;
     return 1;
 }
 
@@ -357,9 +369,18 @@ int MM_anet_start_selected_server() {
     return start_internet_lobby(0, false);
 }
 
+bool MM_anet_lobby_entered() noexcept {
+    return lobby_entered;
+}
+
 int MM_anet_finish() {
+    lobby_entered = false;
     NET_SESSION_leave();
     NET_done();
+    if (discovery_previous_server) {
+        std::ranges::copy(*discovery_previous_server, network_identity.server_name);
+        discovery_previous_server.reset();
+    }
     set_key_handler(nullptr);
     set_poll(nullptr);
     NET_SESSION_player_search_set_callback(nullptr);

@@ -67,6 +67,7 @@ enum class InternetServerFallback { never, use_default, retry_default };
 InternetServerFallback SelectInternetServerFallback(std::string_view configured) noexcept;
 int MM_anet_start(int initialize_only);
 int MM_anet_start_selected_server();
+bool MM_anet_lobby_entered() noexcept;
 int MM_anet_finish();
 void MM_anet_poll(Mouse*);
 void MM_anet_cb_sessions(NET_SESSION_DESC*);
