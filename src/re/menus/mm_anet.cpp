@@ -16,10 +16,12 @@
 #include "net/net_session.h"
 #include "net/net_update.h"
 #include "core/tactics.h"
+#include "core/tlog.h"
 #include "render/video.h"
 
 #include <array>
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +46,29 @@ constexpr int kActivate = 0x12;
 constexpr int kSubmit = 0x13;
 constexpr int kEdit = 0x14;
 constexpr int kAcceptPopup = 0x17;
+
+constexpr char default_internet_server[] = "bz911.net";
+
+bool equal_ascii_case_insensitive(std::string_view text, std::string_view lower_case) noexcept {
+    return std::ranges::equal(text, lower_case, [](char a, char b) {
+        return (a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a) == b;
+    });
+}
+
+bool is_ipv4_literal(std::string_view host) noexcept {
+    for (int i = 0; i < 4; ++i) {
+        const auto dot = host.find('.');
+        if ((dot == std::string_view::npos) != (i == 3)) return false;
+        const auto octet = host.substr(0, dot);
+        if (octet.empty() || octet.size() > 3) return false;
+        unsigned value{};
+        const auto* end = octet.data() + octet.size();
+        const auto result = std::from_chars(octet.data(), end, value);
+        if (result.ec != std::errc{} || result.ptr != end || value > 255) return false;
+        if (i != 3) host.remove_prefix(dot + 1);
+    }
+    return true;
+}
 
 String create_name_storage{};
 inline auto& create_name() noexcept { return create_name_storage; }
@@ -255,7 +280,19 @@ void restore_selection(Layer* box, int id, F get_id) {
 
 } // namespace
 
-int MM_anet_start(int initialize_only) {
+InternetServerFallback SelectInternetServerFallback(std::string_view configured) noexcept {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
+    const auto first = configured.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) return InternetServerFallback::use_default;
+    const auto endpoint = configured.substr(first, configured.find_last_not_of(whitespace) - first + 1);
+    const auto host = endpoint.substr(0, endpoint.find(':'));
+    if (equal_ascii_case_insensitive(host, default_internet_server) ||
+        equal_ascii_case_insensitive(host, "localhost") || is_ipv4_literal(host))
+        return InternetServerFallback::never;
+    return InternetServerFallback::retry_default;
+}
+
+static int start_internet_lobby(int initialize_only, bool allow_fallback) {
     if (!desktop() || !active_menu.backdrop || !kPage || !kRooms || !kGames || !kPlayers || !kMessages) return 0;
     auto* dialog = progress_popup(original_data::str_00609648, original_data::str_00609654, original_data::str_00609680, original_data::str_00609668);
     if (!NET_init(0)) {
@@ -270,10 +307,35 @@ int MM_anet_start(int initialize_only) {
         finish_progress(dialog);
         return 2;
     }
-    const int connected = NET_SESSION_join_serverlobby();
-    if (!connected) {
-        finish_progress(dialog);
-        if (Tactics_WindowCloseRequested()) {
+    auto& server = network_identity.server_name;
+    char original[sizeof(server)];
+    std::memcpy(original, server, sizeof(original));
+    const auto* end = static_cast<const char*>(std::memchr(original, '\0', sizeof(original)));
+    const auto fallback = allow_fallback && end
+        ? SelectInternetServerFallback(std::string_view(original, end))
+        : InternetServerFallback::never;
+    const auto use_default = [&] {
+        g_trace_file = __FILE__;
+        g_trace_line = __LINE__;
+        tlog(1, "ActiveNet: falling back to %s", default_internet_server);
+        std::strcpy(server, default_internet_server);
+    };
+
+    int connected = 0;
+    if (!Tactics_WindowCloseRequested()) {
+        if (fallback == InternetServerFallback::use_default) use_default();
+        connected = NET_SESSION_join_serverlobby();
+        if (!connected && fallback == InternetServerFallback::retry_default &&
+            !Tactics_WindowCloseRequested()) {
+            use_default();
+            connected = NET_SESSION_join_serverlobby();
+        }
+    }
+    finish_progress(dialog);
+    const bool closing = Tactics_WindowCloseRequested();
+    if (!connected || closing) {
+        std::memcpy(server, original, sizeof(server));
+        if (closing) {
             NET_done();
             return 0;
         }
@@ -281,11 +343,18 @@ int MM_anet_start(int initialize_only) {
         return 2;
     }
     server_lost() = room_lost() = 0;
-    finish_progress(dialog);
     set_poll(MM_anet_poll);
     set_key_handler(lobby_key);
     NET_SESSION_reset();
     return 1;
+}
+
+int MM_anet_start(int initialize_only) {
+    return start_internet_lobby(initialize_only, true);
+}
+
+int MM_anet_start_selected_server() {
+    return start_internet_lobby(0, false);
 }
 
 int MM_anet_finish() {

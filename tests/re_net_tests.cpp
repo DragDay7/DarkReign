@@ -12,6 +12,7 @@
 #include "render/graph.h"
 #include "core/mlstring.h"
 #include "core/tactics.h"
+#include "io/tftact.h"
 #include "menus/mm_anet.h"
 #include "menus/mm_asvr.h"
 #include "menus/mm_chat.h"
@@ -179,6 +180,33 @@ void anet_crc32_32bit() {
     unsigned char input[] = "123456789";
     // ANet shifts MSB-first with polynomial 0x04C11DB7 (CRC-32/BZIP2).
     check(dp_crc32(input, 9) == 0xFC891918U);
+}
+
+void internet_server_fallback_policy() {
+    using dk::mm_instant::anet_page::InternetServerFallback;
+    using dk::mm_instant::anet_page::SelectInternetServerFallback;
+    using enum InternetServerFallback;
+
+    check(SelectInternetServerFallback("") == use_default);
+    check(SelectInternetServerFallback(" \t\r\n") == use_default);
+    for (const auto* hostname : {"legacy.example", "california1.activision.com",
+                                 "custom.example:21157", "192.168.1.50.example"})
+        check(SelectInternetServerFallback(hostname) == retry_default);
+    for (const auto* endpoint : {"bz911.net", "BZ911.NET", "bz911.net:21157", " Bz911.NeT:21157 ",
+                                 "localhost", "localhost:21157", "LOCALHOST:4563", "127.0.0.1",
+                                 "127.0.0.1:4563", "192.168.1.50", "192.168.1.50:21157",
+                                 "127.0.0.1:0"})
+        check(SelectInternetServerFallback(endpoint) == never);
+}
+
+void empty_configured_internet_server(const std::filesystem::path& scratch) {
+    check(std::filesystem::create_directories(scratch));
+    const auto path = std::filesystem::absolute(scratch / "TACTICS.CFG");
+    for (const auto* setting : {"", "ActiveNetServer=\n"}) {
+        std::ofstream(path) << "[MultiPlayer]\nPlayerName=Player\n" << setting;
+        check(dk::Textfile_ParseINI(path.string().c_str()) && !*dk::network_identity.server_name);
+    }
+    std::filesystem::remove_all(scratch);
 }
 
 void activnet_failure(const std::filesystem::path& scratch) {
@@ -1739,6 +1767,7 @@ int main(int argc, char** argv) {
     activnet_failure(scratch);
     activnet_game_join_preserves_server(scratch);
     anet_crc32_32bit();
+    internet_server_fallback_policy();
     menu_wait_cursor_sentinel(scratch);
     crash_logger(argv[0], scratch, original);
     std::filesystem::remove(scratch);
@@ -1746,6 +1775,7 @@ int main(int argc, char** argv) {
     multiplayer_menu_covers_and_layout(std::filesystem::absolute(argv[2]));
     dk::Cursor_Done();
     launch_team_sync();
+    empty_configured_internet_server(scratch);
     std::puts("PASS native multiplayer, launch team synchronization, ActivLink and lobby fixtures");
     return 0;
 }

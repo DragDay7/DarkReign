@@ -177,7 +177,7 @@ int MM_anetsvr_connect(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*)
     std::memcpy(previous, network_identity.server_name, sizeof(previous));
     anet_page::MM_anet_finish();
     std::memcpy(network_identity.server_name, selected, sizeof(selected));
-    const int result = anet_page::MM_anet_start(0);
+    const int result = anet_page::MM_anet_start_selected_server();
     if (result == 1) {
         Textfile_ModifyActiveNetServer(selected);
         Textfile_ClearActiveNetServerScan();

@@ -293,9 +293,6 @@ std::int32_t Textfile_ParseINI(const char* filename) {
     if (!*player) {
         report(original_data::str_005D6DA8, 799, 4, original_data::str_005D6DCC, ini_filename());
     }
-    if (!*server) {
-        report(original_data::str_005D6DF0, 802, 4, original_data::str_005D6E14, ini_filename());
-    }
     return 1;
 }
 
