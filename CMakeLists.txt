@@ -574,3 +574,31 @@ add_test(NAME re-net-tests COMMAND re-net-tests "${CMAKE_CURRENT_BINARY_DIR}/re-
 add_test(NAME re-editor-map-fixture COMMAND re-editor-map-fixture
     "${game_runtime}" "${CMAKE_CURRENT_BINARY_DIR}/re-editor-map-scratch")
 endif()
+
+if(NOT DARKREIGN_PORTMASTER)
+    if(WIN32)
+        set(audio_test_assets "${game_runtime}")
+        set(audio_test_libs SDL2::SDL2-static SDL2_mixer::SDL2_mixer-static)
+    else()
+        set(audio_test_assets "${CMAKE_CURRENT_BINARY_DIR}/gamedata")
+        set(audio_test_libs ${portmaster_sdl2} ${portmaster_sdl2_mixer})
+    endif()
+    add_executable(re-audio-music-tests tests/re_audio_music_tests.cpp src/re/platform/audio_backend.cpp)
+    target_include_directories(re-audio-music-tests PRIVATE src/re)
+    target_compile_definitions(re-audio-music-tests PRIVATE SDL_MAIN_HANDLED)
+    target_link_libraries(re-audio-music-tests PRIVATE ${audio_test_libs} Threads::Threads)
+    add_test(NAME re-audio-music-tests COMMAND re-audio-music-tests
+        "${audio_test_assets}" "${CMAKE_CURRENT_BINARY_DIR}/re-audio-music-scratch")
+    set_tests_properties(re-audio-music-tests PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy" TIMEOUT 15)
+
+    if(UNIX)
+        target_sources(re-audio-music-tests PRIVATE src/re/platform/dk_platform_posix.cpp)
+        add_executable(re-legacy-audio-music-tests tests/re_audio_music_tests.cpp
+            ports/portmaster/media/audio_backend.cpp ports/portmaster/runtime/asset_path.cpp)
+        target_compile_definitions(re-legacy-audio-music-tests PRIVATE SDL_MAIN_HANDLED DARKREIGN_TEST_LEGACY_AUDIO)
+        target_link_libraries(re-legacy-audio-music-tests PRIVATE ${audio_test_libs} Threads::Threads)
+        add_test(NAME re-legacy-audio-music-tests COMMAND re-legacy-audio-music-tests
+            "${audio_test_assets}" "${CMAKE_CURRENT_BINARY_DIR}/re-legacy-audio-music-scratch")
+        set_tests_properties(re-legacy-audio-music-tests PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy" TIMEOUT 15)
+    endif()
+endif()

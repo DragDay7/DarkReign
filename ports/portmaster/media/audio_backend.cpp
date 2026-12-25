@@ -1,5 +1,6 @@
 #include "audio_backend.h"
 
+#include "../../../src/re/platform/buffered_ogg.h"
 #include "../runtime/asset_path.h"
 
 #include <SDL.h>
@@ -31,6 +32,8 @@ std::filesystem::path asset_root;
 std::array<Voice, voice_count> voices;
 std::array<bool, track_slots> tracks;
 Mix_Music* music{};
+std::vector<std::uint8_t> music_bytes;
+std::atomic<bool> music_active{};
 bool audio_open{}, owns_subsystem{}, owns_codecs{};
 int effects_level = max_level, music_level = 64, device_rate{};
 unsigned highest_track{};
@@ -47,6 +50,7 @@ struct MovieAudio {
 } movie;
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 static_assert(std::atomic<int>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 bool fail(const char* message, const char* detail = "") noexcept {
     std::snprintf(error_message, sizeof(error_message), "%s%s", message, detail);
@@ -55,6 +59,8 @@ bool fail(const char* message, const char* detail = "") noexcept {
 
 int level(int value) noexcept { return std::clamp(value, 0, max_level); }
 int mixer_level(int value) noexcept { return (value * MIX_MAX_VOLUME + max_level / 2) / max_level; }
+
+void SDLCALL music_finished() { music_active.store(false, std::memory_order_release); }
 
 void SDLCALL mix_movie(void*, Uint8* output, int size) {
     auto tail = movie.tail.load(std::memory_order_relaxed);
@@ -208,6 +214,7 @@ bool open(bool enable_music) {
         close();
         return false;
     }
+    Mix_HookMusicFinished(music_finished);
     effects_level = max_level;
     set_music_volume(64);
     return true;
@@ -218,6 +225,7 @@ void close() noexcept {
         end_movie_audio();
         for (int i = 0; i < voice_count; ++i) stop_voice(i);
         stop_music();
+        Mix_HookMusicFinished(nullptr);
         Mix_CloseAudio();
         audio_open = false;
     }
@@ -323,31 +331,41 @@ bool start_music(unsigned track) {
         ::close(fd);
         return fail("Open Ogg stream: ", std::strerror(code));
     }
-    auto* input = SDL_RWFromFP(file, SDL_TRUE);
-    if (!input) {
+    auto* stream = SDL_RWFromFP(file, SDL_TRUE);
+    if (!stream) {
         std::fclose(file);
         return fail("SDL Ogg stream: ", SDL_GetError());
     }
+    std::vector<std::uint8_t> bytes;
+    if (!audio_detail::read_ogg(stream, bytes)) return fail("Read Ogg track: ", SDL_GetError());
+    auto* input = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size()));
+    if (!input) return fail("SDL Ogg memory stream: ", SDL_GetError());
     auto* track_music = Mix_LoadMUSType_RW(input, MUS_OGG, 1);
     if (!track_music) return fail("SDL_mixer load Ogg: ", Mix_GetError());
     stop_music();
+    // The callback can finish the new track immediately after playback starts.
+    music_active.store(true, std::memory_order_release);
     if (Mix_PlayMusic(track_music, 0) != 0) {
+        music_active.store(false, std::memory_order_release);
         fail("SDL_mixer play Ogg: ", Mix_GetError());
         Mix_FreeMusic(track_music);
         return false;
     }
     music = track_music;
+    music_bytes.swap(bytes);
     return true;
 }
 
-bool music_playing() noexcept { return audio_open && music && Mix_PlayingMusic() != 0; }
+bool music_playing() noexcept { return music_active.load(std::memory_order_acquire); }
 
 void stop_music() noexcept {
     if (!audio_open || !music) return;
     if (movie.paused_music == music) movie.paused_music = nullptr;
     Mix_HaltMusic();
+    music_active.store(false, std::memory_order_release);
     Mix_FreeMusic(music);
     music = nullptr;
+    std::vector<std::uint8_t>{}.swap(music_bytes);
 }
 
 void set_music_volume(int value) noexcept {

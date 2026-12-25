@@ -1,4 +1,5 @@
 #include "platform/audio_backend.h"
+#include "platform/buffered_ogg.h"
 #ifndef _WIN32
 #include "platform/dk_platform_posix.h"
 #endif
@@ -31,6 +32,8 @@ std::filesystem::path asset_root;
 std::array<Voice, voice_count> voices;
 std::array<bool, track_slots> tracks;
 Mix_Music* music{};
+std::vector<std::uint8_t> music_bytes;
+std::atomic<bool> music_active{};
 bool audio_open{}, owns_subsystem{}, owns_codecs{};
 int effects_level = max_level, music_level = 64, device_rate{};
 unsigned highest_track{};
@@ -47,6 +50,7 @@ struct MovieAudio {
 } movie;
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 static_assert(std::atomic<int>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 bool fail(const char* message, const char* detail = "") noexcept {
     std::snprintf(error_message, sizeof(error_message), "%s%s", message, detail);
@@ -55,6 +59,8 @@ bool fail(const char* message, const char* detail = "") noexcept {
 
 int level(int value) noexcept { return std::clamp(value, 0, max_level); }
 int mixer_level(int value) noexcept { return (value * MIX_MAX_VOLUME + max_level / 2) / max_level; }
+
+void SDLCALL music_finished() { music_active.store(false, std::memory_order_release); }
 
 void SDLCALL mix_movie(void*, Uint8* output, int size) {
     auto tail = movie.tail.load(std::memory_order_relaxed);
@@ -206,6 +212,7 @@ bool open(bool enable_music) {
         close();
         return false;
     }
+    Mix_HookMusicFinished(music_finished);
     effects_level = max_level;
     set_music_volume(64);
     return true;
@@ -216,6 +223,7 @@ void close() noexcept {
         end_movie_audio();
         for (int i = 0; i < voice_count; ++i) stop_voice(i);
         stop_music();
+        Mix_HookMusicFinished(nullptr);
         Mix_CloseAudio();
         audio_open = false;
     }
@@ -308,21 +316,32 @@ unsigned next_track(unsigned current, unsigned minimum) noexcept {
 bool start_music(unsigned track) {
     if (!audio_open || !has_track(track)) return fail("Requested numbered Ogg track is absent");
     const auto path = track_path(track).u8string();
-    auto* input = SDL_RWFromFile(reinterpret_cast<const char*>(path.c_str()), "rb");
-    if (!input) return fail("SDL Ogg stream: ", SDL_GetError());
+    auto* file = SDL_RWFromFile(reinterpret_cast<const char*>(path.c_str()), "rb");
+    if (!file) return fail("SDL Ogg file: ", SDL_GetError());
+    std::vector<std::uint8_t> bytes;
+    if (!audio_detail::read_ogg(file, bytes)) return fail("Read Ogg track: ", SDL_GetError());
+    auto* input = SDL_RWFromConstMem(bytes.data(), static_cast<int>(bytes.size()));
+    if (!input) return fail("SDL Ogg memory stream: ", SDL_GetError());
     auto* track_music = Mix_LoadMUSType_RW(input, MUS_OGG, 1);
     if (!track_music) return fail("SDL_mixer load Ogg: ", Mix_GetError());
     stop_music();
+    // The audio thread may finish the new track as soon as Mix_PlayMusic
+    // releases the mixer lock, so publish the state before starting it.
+    music_active.store(true, std::memory_order_release);
     if (Mix_PlayMusic(track_music, 0) != 0) {
+        music_active.store(false, std::memory_order_release);
         fail("SDL_mixer play Ogg: ", Mix_GetError());
         Mix_FreeMusic(track_music);
         return false;
     }
     music = track_music;
+    music_bytes.swap(bytes);
     return true;
 }
 
-bool music_playing() noexcept { return audio_open && music && Mix_PlayingMusic() != 0; }
+// Sound_CheckCD polls this on every simulation tick. Mix_PlayingMusic would
+// make the simulation wait for the mixer callback to release its device lock.
+bool music_playing() noexcept { return music_active.load(std::memory_order_acquire); }
 
 double music_position() noexcept { return music_playing() ? Mix_GetMusicPosition(music) : -1.0; }
 
@@ -337,8 +356,10 @@ void stop_music() noexcept {
     if (!audio_open || !music) return;
     if (movie.paused_music == music) movie.paused_music = nullptr;
     Mix_HaltMusic();
+    music_active.store(false, std::memory_order_release);
     Mix_FreeMusic(music);
     music = nullptr;
+    std::vector<std::uint8_t>{}.swap(music_bytes);
 }
 
 void set_music_volume(int value) noexcept {
