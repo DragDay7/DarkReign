@@ -49,6 +49,7 @@
 #include "render/sortdisp.h"
 #include "render/sprite.h"
 #include "render/swave.h"
+#include "ui/shell.h"
 #include "core/tactics.h"
 #include "sim/unitinit.h"
 #include "sim/unitmisc.h"
@@ -851,12 +852,6 @@ int read_and_check_header(CFILE* file) {
 
 bool can_load(const Header& header) {
     return is_expansion(header) ? Tactics_ExpansionInstalled() && expansion_authorized() : base_authorized() != 0;
-}
-
-void restore_shell_progress(const Header& header) {
-    const auto authorization = shell_progress.expansion_authorized;
-    shell_progress = header.shell_info;
-    shell_progress.expansion_authorized = authorization;
 }
 
 template<class Predicate>
@@ -3256,7 +3251,7 @@ int Save_ReadGame(const char* filename, int read_body) {
                     } else {
                         if (read_body) {
                             log(0x6E6, original_data::str_005EF414, original_data::str_005EF438);
-                            if (Save_ReadMain(file)) restore_shell_progress(header);
+                            if (Save_ReadMain(file)) shellRestoreSaveProgress(header.shell_info);
                             else status = 1;
                             save_mode() &= ~load_pending;
                         } else {

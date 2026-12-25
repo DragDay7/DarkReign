@@ -25,7 +25,9 @@
 #endif
 #include "io/packman.h"
 #include "io/parse_it.h"
+#include "io/tftact.h"
 #include "core/random.h"
+#include "net/net.h"
 #include "save/save.h"
 #include "ui/shell_cdrom.h"
 #include "ui/shell_chunks.h"
@@ -103,6 +105,7 @@ EDIT_ZONE mission_edit_zone{}, campaign_edit_zone{};
 int mission_editing{}, mission_edit_minimum{}, mission_confirming{}, mission_has_selection{};
 int campaign_editing{}, campaign_edit_minimum{}, campaign_overwrite{}, expansion_mission_highlight{};
 ShellProgressState mission_save_info{}, mission_previous_progress{}, campaign_save_info{}, scenario_save_info{};
+CampaignProgress campaign_unlocks{};
 char mission_file_name[0x104]{}, mission_file_path[0x104]{}, mission_edit_buffer[0x100]{}, mission_format_key[0x100]{};
 char campaign_file_name[0x100]{}, campaign_file_path[0x100]{}, campaign_edit_buffer[0x100]{};
 char scenario_file_name[0x100]{}, scenario_file_path[0x100]{}, archive_row_text[0x80]{};
@@ -137,6 +140,20 @@ RedwinWord word(const void* pointer) {
 REDWIN_WINDOW* save_notice_window{};
 const char* save_notice{};
 
+void apply_campaign_unlocks() {
+    shell_progress.mission_unlocked = campaign_unlocks.mission_unlocked;
+    std::ranges::copy(campaign_unlocks.completion, shell_progress.campaign_completion);
+}
+
+int base_campaign_highlight() {
+    return (std::min)(shell_progress.mission_unlocked, CampaignProgress::base_final_mission - 1);
+}
+
+void persist_campaign_unlocks() {
+    if (!Textfile_SaveCampaignProgress(campaign_unlocks))
+        std::fputs("Dark Reign: could not save campaign progress to TACTICS.CFG\n", stderr);
+}
+
 RedwinWord load_selected_save(REDWIN_WINDOW* window, const char* filename, ShellProgressState* info) {
     save_notice_window = window;
     save_notice = nullptr;
@@ -154,9 +171,7 @@ RedwinWord load_selected_save(REDWIN_WINDOW* window, const char* filename, Shell
         Save_SetReadGame(filename);
         return 8;
     }
-    const auto installed = shell_progress.expansion_authorized;
-    shell_progress = *info;
-    shell_progress.expansion_authorized = installed;
+    shellRestoreSaveProgress(*info);
     shell_progress.progress_only = 0;
     Tactics_SelectCampaignRules(expansion);
     return expansion ? 17 : 25;
@@ -1432,16 +1447,17 @@ std::intptr_t shellProcExpansionMissions(REDWIN_WINDOW* window, unsigned message
             const auto position = i < 4 ? 133 + i * 2 : 131;
             button(shell_layout[position], shell_layout[position + 1], shell_layout[0], 30, actions[i], keys[i]);
         }
+        const bool unlock_all = ::dk::g_expansion_authorized && shell_layout[102] == 0x6376F;
         for (unsigned i = 0; i < 7; ++i) {
             const auto* key = original_data::shell_campaign_left_keys[i].data();
             control(204 + i) = i < 4 ? button(139, 190 + 20 * i, 126, 15, 204 + i, key) :
                 shellButtonBlue(window, 139, 190 + 20 * i, 126, 15, 204 + i, lookup_shell_string(key));
-            if (shell_progress.campaign_completion[3] <= i) break;
+            if (!unlock_all && shell_progress.campaign_completion[3] <= i) break;
         }
         for (unsigned i = 0; i < 7; ++i) {
             const auto* key = original_data::shell_campaign_right_keys[i].data();
             control(211 + i) = shellButtonBlue(window, 374, 190 + 20 * i, 126, 15, 211 + i, lookup_shell_string(key));
-            if (shell_progress.campaign_completion[1] <= i) break;
+            if (!unlock_all && shell_progress.campaign_completion[1] <= i) break;
         }
         selected = nullptr;
         return 0;
@@ -2689,6 +2705,7 @@ void shellRun() {
     auto* campaign_music = &shell_themes[1];
     if (!configured) {
         Shell_Configure();
+        shellLoadCampaignProgress();
         configured = 1;
     }
     shellStartup();
@@ -2850,12 +2867,10 @@ void shellRun() {
             shellPlayIntro(expansion ? original_data::str_0060F004 : original_data::str_0060EF38);
             shell_progress.scenario_mode = 235;
             shellScenarioSet(204, 219);
-            std::fill_n(shell_progress.campaign_completion, 4, std::uint16_t{});
             suppress_escape = 0;
-            shell_progress.mission_highlight = shell_progress.mission_unlocked = 204;
-            if (expansion && ::dk::g_expansion_authorized && shell_layout[102] == 0x6376F) {
-                shell_progress.campaign_completion[1] = shell_progress.campaign_completion[3] = 7;
-            }
+            // Reenter the campaign picker without resetting either edition's unlocks.
+            apply_campaign_unlocks();
+            shell_progress.mission_highlight = base_campaign_highlight();
             shell_progress.previous_mission = shell_progress.previous_campaign = 0;
             window = dialog(expansion ? original_data::str_0060F00C : original_data::str_0060EF40, shellProcDelay, expansion ? 17 : 25, expansion ? 0 : 1);
             Sound_MusicEffect(campaign_music);
@@ -2958,20 +2973,62 @@ void shellSaveStatistics() {
     }
 }
 
+void shellLoadCampaignProgress() {
+    campaign_unlocks = Textfile_LoadCampaignProgress();
+    apply_campaign_unlocks();
+    shell_progress.mission_highlight = base_campaign_highlight();
+}
+
+void shellRestoreSaveProgress(const ShellProgressState& info) {
+    const auto installed = shell_progress.expansion_authorized;
+    shell_progress = info;
+    shell_progress.expansion_authorized = installed;
+    if (info.scenario_mode == 0xEB) {
+        const int unlocked = info.mission_unlocked;
+        if (unlocked >= CampaignProgress::first_mission && unlocked <= CampaignProgress::base_final_mission)
+            campaign_unlocks.mission_unlocked = (std::max)(campaign_unlocks.mission_unlocked, unlocked);
+        for (unsigned i = 0; i < campaign_unlocks.completion.size(); ++i) {
+            const auto value = info.campaign_completion[i];
+            auto& current = campaign_unlocks.completion[i];
+            if (i % 2) {
+                if (value <= CampaignProgress::expansion_mission_count) current = (std::max)(current, value);
+            } else {
+                current |= value & CampaignProgress::base_win_mask;
+            }
+        }
+        persist_campaign_unlocks();
+    }
+    apply_campaign_unlocks();
+    // The highlight is a cursor, not an unlock. Keep the saved choice if usable.
+    if ((info.campaign_selection == 219 || info.campaign_selection == 220) &&
+        (info.mission_highlight < CampaignProgress::first_mission || info.mission_highlight > base_campaign_highlight()))
+        shell_progress.mission_highlight = base_campaign_highlight();
+}
+
 void shellSaveWin(int won) {
     shell_progress.mission_won = won != 0;
-    if (won && shell_progress.scenario_mode == 0xEB) {
+    if (won && shell_progress.scenario_mode == 0xEB && !NET_multiplay()) {
         const int mission = shell_progress.mission_selection;
-        const auto shift = (static_cast<unsigned>(mission) + 0x34U) & 31U;
-        switch (shell_progress.campaign_selection) {
-        case 0xDB: shell_progress.campaign_completion[0] |= static_cast<std::uint16_t>(1U << shift); break;
-        case 0xDC: shell_progress.campaign_completion[2] |= static_cast<std::uint16_t>(1U << shift); break;
-        case 0xDE: shell_progress.campaign_completion[1] = static_cast<std::uint16_t>((std::max)(mission - 0xCB, int(shell_progress.campaign_completion[1]))); break;
-        case 0xDD: shell_progress.campaign_completion[3] = static_cast<std::uint16_t>((std::max)(mission - 0xCB, int(shell_progress.campaign_completion[3]))); break;
+        const int campaign = shell_progress.campaign_selection;
+        if ((campaign == 219 || campaign == 220) && mission >= CampaignProgress::first_mission &&
+            mission <= CampaignProgress::base_final_mission) {
+            campaign_unlocks.completion[campaign == 219 ? 0 : 2] |=
+                static_cast<std::uint16_t>(1U << (mission - CampaignProgress::first_mission));
+            if (mission == campaign_unlocks.mission_unlocked && mission < CampaignProgress::base_final_mission)
+                ++campaign_unlocks.mission_unlocked;
+            persist_campaign_unlocks();
+        } else if ((campaign == 221 || campaign == 222) && mission >= CampaignProgress::first_mission &&
+                   mission <= CampaignProgress::expansion_final_mission) {
+            auto& completed = campaign_unlocks.completion[campaign == 221 ? 3 : 1];
+            completed = (std::max)(completed, static_cast<std::uint16_t>(mission - CampaignProgress::first_mission + 1));
+            persist_campaign_unlocks();
         }
-        if (mission == shell_progress.mission_unlocked && mission < 0xD8) ++shell_progress.mission_unlocked;
+        // The base mission-picker shortcut is session-local.
+        const int live_unlocked = shell_progress.mission_unlocked;
+        apply_campaign_unlocks();
+        shell_progress.mission_unlocked = (std::max)(live_unlocked, shell_progress.mission_unlocked);
     }
-    shell_progress.mission_highlight = (std::min)(shell_progress.mission_unlocked, 0xD7);
+    shell_progress.mission_highlight = base_campaign_highlight();
 }
 
 void shellNextDebriefInstant() {

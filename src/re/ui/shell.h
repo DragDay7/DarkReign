@@ -8,6 +8,7 @@ struct SHELL_ARCHIVE_NODE;
 struct REDWIN_WINDOW;
 struct EDIT_ZONE;
 struct GRAPH_CLIP_RECT;
+struct ShellProgressState;
 
 int Shell_Configure();
 char* shellStringGet(const char* key);
@@ -86,6 +87,8 @@ void shellShutdown();
 void shellPlayIntro(const char* name);
 void shellCDInit();
 void shellRun();
+void shellLoadCampaignProgress();
+void shellRestoreSaveProgress(const ShellProgressState& info);
 void shellReset();
 void shellSaveStatistics();
 void shellSaveWin(int won);

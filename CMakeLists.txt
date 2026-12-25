@@ -433,6 +433,19 @@ endif()
 target_link_libraries(${darkreign_executable} PRIVATE darkreign-editor-objects)
 
 enable_testing()
+if(NOT DARKREIGN_PORTMASTER)
+    if(WIN32)
+        set(campaign_test_exe "${CMAKE_SOURCE_DIR}/runtime/future-of-war/dkreign.exe")
+    else()
+        set(campaign_test_exe "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
+    endif()
+    add_executable(re-campaign-progress-tests tests/re_campaign_progress_tests.cpp)
+    target_link_libraries(re-campaign-progress-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects)
+    add_test(NAME re-campaign-progress-tests COMMAND re-campaign-progress-tests "${campaign_test_exe}"
+        "${CMAKE_CURRENT_BINARY_DIR}/re-campaign-progress-scratch")
+endif()
+
 add_executable(re-mp-tests tests/re_mp_tests.cpp tests/mp/recovery_cases.cpp tests/mp/loading_cases.cpp)
 target_link_libraries(re-mp-tests PRIVATE darkreign-engine darkreign-instant-objects
     darkreign-editor-objects)

@@ -27,6 +27,7 @@
 #include "core/utils.h"
 
 #include <bit>
+#include <charconv>
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
@@ -95,6 +96,26 @@ std::int32_t write_string(const char* section, const char* key, const char* valu
 std::int32_t write_int(const char* section, const char* key, std::int32_t value, char* text) {
     ::_itoa(value, text, 10);
     return write_string(section, key, text);
+}
+
+constexpr char campaign_section[] = "Campaign";
+constexpr char mission_unlocked_key[] = "BaseMissionUnlocked";
+constexpr const char* completion_keys[]{
+    "BaseFreedomGuardWins", "ExpansionFreedomGuardCompleted",
+    "BaseImperiumWins", "ExpansionImperiumCompleted",
+};
+
+int read_campaign_int(const char* key, int minimum, int maximum) {
+    if (!*ini_filename()) return minimum;
+    char text[32]{};
+    const auto length = ::GetPrivateProfileStringA(campaign_section, key, "", text,
+                                                   sizeof(text), ini_filename());
+    int value{};
+    const auto end = text + length;
+    const auto result = std::from_chars(text, end, value);
+    if (length == sizeof(text) - 1 || result.ec != std::errc{} || result.ptr != end ||
+        value < minimum || value > maximum) return minimum;
+    return value;
 }
 
 void report(const char* file, std::uint32_t line, std::uint32_t severity,
@@ -178,6 +199,31 @@ bool SetHandheldOption(HandheldOption option, bool enabled) {
     return true;
 }
 #endif
+
+CampaignProgress Textfile_LoadCampaignProgress() {
+    CampaignProgress progress;
+    progress.mission_unlocked = read_campaign_int(mission_unlocked_key, CampaignProgress::first_mission,
+                                                 CampaignProgress::base_final_mission);
+    for (unsigned i = 0; i < progress.completion.size(); ++i) {
+        const auto limit = i % 2 ? CampaignProgress::expansion_mission_count : CampaignProgress::base_win_mask;
+        progress.completion[i] = static_cast<std::uint16_t>(read_campaign_int(completion_keys[i], 0, limit));
+    }
+    return progress;
+}
+
+bool Textfile_SaveCampaignProgress(const CampaignProgress& progress) {
+    if (!*ini_filename()) return false;
+    const auto saved = Textfile_LoadCampaignProgress();
+    char text[16]{};
+    bool ok = true;
+    if (progress.mission_unlocked != saved.mission_unlocked)
+        ok = write_int(campaign_section, mission_unlocked_key, progress.mission_unlocked, text) != 0;
+    for (unsigned i = 0; i < progress.completion.size(); ++i) {
+        if (progress.completion[i] != saved.completion[i] &&
+            !write_int(campaign_section, completion_keys[i], progress.completion[i], text)) ok = false;
+    }
+    return ok;
+}
 
 std::int32_t Textfile_ParseINI(const char* filename) {
     if (::_access(filename, 4)) {
