@@ -8,16 +8,7 @@ namespace dk {
 
 struct AI_SQUAD;
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 using AiTeamList = C_LINKED_LIST;
-#else
-struct AiTeamList {
-    std::int32_t modified;
-    StoredData<C_LIST_CELL> cached_cell;
-    std::int32_t count;
-    StoredData<C_LIST_CELL> head, tail;
-};
-#endif
 DK_ASSERT_SIZE(AiTeamList, 0x14);
 
 struct AiTeamTargetCell {

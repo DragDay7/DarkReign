@@ -2,7 +2,6 @@
 
 #include "sim/part_type_record.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 namespace dk {
 
 struct DISPLAY_ELEMENT;
@@ -64,4 +63,3 @@ DK_ASSERT_OFFSET(PART, next, 0xB8);
 DK_ASSERT_OFFSET(PART, previous, 0xBC);
 
 } // namespace dk
-#endif

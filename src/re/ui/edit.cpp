@@ -183,7 +183,6 @@ void EDIT_ZONE_draw(EDIT_ZONE* zone) {
     Graph_BmpLine(back, nullptr, dirty, x, y, x, y + height - 2, color);
 }
 
-#ifdef DARKREIGN_RUNTIME_DATA
 bool EDIT_DefaultSaveName(char (&name)[8], bool (*exists)(const char*)) {
     if (name[0]) return true;
     for (int number = 1; number <= 99; ++number) {
@@ -196,6 +195,5 @@ bool EDIT_DefaultSaveName(char (&name)[8], bool (*exists)(const char*)) {
     }
     return false;
 }
-#endif
 
 } // namespace dk

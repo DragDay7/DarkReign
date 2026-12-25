@@ -1,4 +1,3 @@
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "sim/endcond.h"
 
 #include "sim/build.h"
@@ -191,4 +190,3 @@ int __fastcall Endcond_CheckTeamDestroyUnit(int, END_CRITERIA* criterion) {
 }
 
 } // namespace dk
-#endif

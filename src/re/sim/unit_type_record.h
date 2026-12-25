@@ -8,7 +8,6 @@ inline constexpr std::uint32_t unit_type_table_va = 0x00644F28U;
 inline constexpr std::uint32_t unit_type_count_va = 0x005E6EC0U;
 inline constexpr int unit_type_capacity = 200;
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 struct PART_TYPE;
 struct SPRITE;
 
@@ -62,6 +61,5 @@ DK_ASSERT_OFFSET(UNIT_TYPE, idle_delay_max, 0xF84);
 DK_ASSERT_OFFSET(UNIT_TYPE, part_count, 0xF90);
 DK_ASSERT_OFFSET(UNIT_TYPE, part_types, 0xF94);
 DK_ASSERT_OFFSET(UNIT_TYPE, side, 0xFA0);
-#endif
 
 } // namespace dk

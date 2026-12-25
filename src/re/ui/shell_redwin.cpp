@@ -55,7 +55,6 @@ int fade_step_storage{};
 inline auto& fade_step() noexcept { return fade_step_storage; }
 WindowClass* classes_storage{};
 inline auto& classes() noexcept { return classes_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& scrollbar_width() noexcept {
     static int value = original_data::scrollbar_width_initial;
     return value;
@@ -64,12 +63,6 @@ inline auto& scrollbar_height() noexcept {
     static int value = original_data::scrollbar_height_initial;
     return value;
 }
-#else
-int scrollbar_width_storage = original_data::scrollbar_width_initial;
-inline auto& scrollbar_width() noexcept { return scrollbar_width_storage; }
-int scrollbar_height_storage = original_data::scrollbar_height_initial;
-inline auto& scrollbar_height() noexcept { return scrollbar_height_storage; }
-#endif
 void* widget_art_storage[4]{};
 inline auto& widget_art() noexcept { return widget_art_storage; }
 unsigned key_sequence_storage{};

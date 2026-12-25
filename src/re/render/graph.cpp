@@ -32,13 +32,7 @@ inline auto& raw_palette() noexcept { return raw_palette_storage; }
 Rgbx expanded_palette_storage[256]{};
 inline auto& expanded_palette() noexcept { return expanded_palette_storage; }
 std::uint8_t cursor_background_pixels[32 * 32]{};
-#ifdef DARKREIGN_RUNTIME_DATA
 TILE_BITMAP cursor_background{};
-#else
-TILE_BITMAP cursor_background{cursor_background_pixels,
-    static_cast<std::uint32_t>(original_data::cursor_background_dimensions[0]),
-    original_data::cursor_background_dimensions[1], original_data::cursor_background_dimensions[2]};
-#endif
 void* pcx_file_storage{};
 inline auto& pcx_file() noexcept { return pcx_file_storage; }
 std::size_t pcx_read_count_storage{};
@@ -47,7 +41,6 @@ std::uint8_t pcx_header_storage[128]{};
 inline auto& pcx_header() noexcept { return pcx_header_storage; }
 float radar_zero_storage{};
 inline auto& radar_zero() noexcept { return radar_zero_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& radar_period() noexcept {
     static float value = original_data::radar_constants.period;
     return value;
@@ -64,19 +57,8 @@ inline auto& radar_reciprocal() noexcept {
     static double value = original_data::radar_constants.reciprocal;
     return value;
 }
-#else
-float radar_period_storage = original_data::radar_constants.period;
-inline auto& radar_period() noexcept { return radar_period_storage; }
-float radar_scale_storage = original_data::radar_constants.scale;
-inline auto& radar_scale() noexcept { return radar_scale_storage; }
-double radar_limit_storage = original_data::radar_constants.angle_limit;
-inline auto& radar_limit() noexcept { return radar_limit_storage; }
-double radar_reciprocal_storage = original_data::radar_constants.reciprocal;
-inline auto& radar_reciprocal() noexcept { return radar_reciprocal_storage; }
-#endif
 std::uint8_t circle_steps_storage[512]{};
 inline auto& circle_steps() noexcept { return circle_steps_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& old_circle_initial_angle() noexcept {
     static double value = original_data::radar_constants.initial_angle;
     return value;
@@ -85,12 +67,6 @@ inline auto& old_circle_angle_step() noexcept {
     static double value = original_data::radar_constants.angle_step;
     return value;
 }
-#else
-double old_circle_initial_angle_storage = original_data::radar_constants.initial_angle;
-inline auto& old_circle_initial_angle() noexcept { return old_circle_initial_angle_storage; }
-double old_circle_angle_step_storage = original_data::radar_constants.angle_step;
-inline auto& old_circle_angle_step() noexcept { return old_circle_angle_step_storage; }
-#endif
 
 
 void assert_bitmap(int line, const char* file, const char* condition) {
@@ -252,13 +228,11 @@ void clipped_blit(TILE_BITMAP* dest, const GRAPH_CLIP_RECT* clip, GRAPH_DIRTY_GR
 
 } // namespace
 
-#ifdef DARKREIGN_RUNTIME_DATA
 void original_data::RefreshGraphRuntimeData() {
     cursor_background = {cursor_background_pixels,
         static_cast<std::uint32_t>(cursor_background_dimensions[0]),
         cursor_background_dimensions[1], cursor_background_dimensions[2]};
 }
-#endif
 
 void Graph_PageUpdate() {
     const auto shown = ::dk::Mouse_Shown();

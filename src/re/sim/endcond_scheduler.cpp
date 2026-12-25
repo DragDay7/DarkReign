@@ -1,6 +1,5 @@
 #include "sim/endcond.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "core/engine_trace.h"
 #include "core/genllist.h"
 #include "sim/scenario_team_fields.h"
@@ -82,4 +81,3 @@ void __fastcall Endcond_InitStates() {
             }
 }
 }
-#endif

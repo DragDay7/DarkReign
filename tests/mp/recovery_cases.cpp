@@ -116,12 +116,8 @@ bool Check(bool condition, const char* text) {
 
 bool RecoveryCases(const char* packed) {
     using namespace dk;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
-#else
-    (void)packed;
-#endif
     net_round_testing::SetRecoveryIO(&io);
     bool ok = true;
     {
@@ -220,12 +216,8 @@ bool RecoveryCases(const char* packed) {
 
 bool TakeoverCases(const char* packed) {
     using namespace dk;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
-#else
-    (void)packed;
-#endif
     const auto run = [](bool extra, world_sync::Summary& sealed) {
         constexpr int local = 2, remote = 5;
         g_viewing_team = local;

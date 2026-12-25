@@ -311,7 +311,7 @@ def pointer_rows(image, va, count, layout):
 
 def declared_strings():
     return {int(name, 16) for name in re.findall(
-        r"^extern const char str_([0-9A-F]{8})\[\];$", HEADER.read_text(encoding="utf-8"), re.M)}
+        r"^extern (?:const )?char str_([0-9A-F]{8})\[\];$", HEADER.read_text(encoding="utf-8"), re.M)}
 
 
 def array_declaration(name, value_type, count):

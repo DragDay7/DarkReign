@@ -6,7 +6,8 @@ from tools import generate_mp_tables as mp
 class TableInventoryTests(unittest.TestCase):
     @staticmethod
     def header(rows, strings):
-        return "#else\n" + "\n".join(rows) + "\n// Named strings extracted\n" + "\n".join(strings) + "\n#endif\n"
+        return ("namespace dk::original_data {\n" + "\n".join(rows) + "\n// Named strings extracted\n"
+                + "\n".join(strings) + "\n} // namespace dk::original_data\n")
 
     def test_actual_inventory_is_complete_and_stable(self):
         declared = {f"str_{va:08X}" for va in mp.spec.declared_strings()}

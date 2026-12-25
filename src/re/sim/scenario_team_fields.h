@@ -2,7 +2,6 @@
 
 #include "platform/dk_platform.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include <stdexcept>
 
 namespace dk {
@@ -27,4 +26,3 @@ struct ScenarioTeamFields {
 };
 
 } // namespace dk
-#endif

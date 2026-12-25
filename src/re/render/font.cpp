@@ -32,15 +32,10 @@ auto& japanese_font() noexcept { return japanese_font_state; }
 using LockCharacters = std::uint8_t[200][2];
 LockCharacters lock_characters_storage[2]{};
 inline auto& lock_characters() noexcept { return lock_characters_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& font_clip() noexcept {
     static auto value = std::bit_cast<GRAPH_CLIP_RECT>(original_data::font_clip_rect);
     return value;
 }
-#else
-GRAPH_CLIP_RECT font_clip_storage = std::bit_cast<GRAPH_CLIP_RECT>(original_data::font_clip_rect);
-inline auto& font_clip() noexcept { return font_clip_storage; }
-#endif
 TILE_BITMAP digi_font_storage{};
 inline auto& digi_font() noexcept { return digi_font_storage; }
 std::uint32_t print_capacity_storage{};

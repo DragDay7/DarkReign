@@ -84,15 +84,10 @@ struct Header {
 };
 using SaveType = original_data::SaveType;
 
-#ifdef DARKREIGN_RUNTIME_DATA
 auto& save_types() noexcept {
     static auto counts = original_data::save_types;
     return counts;
 }
-#else
-auto save_type_counts = original_data::save_types;
-auto& save_types() noexcept { return save_type_counts; }
-#endif
 Header read_header_storage{};
 inline auto& read_header() noexcept { return read_header_storage; }
 char game_name_storage[0x104]{};
@@ -2688,10 +2683,8 @@ int write_header(CFILE* file, const Header& header) {
 
 } // namespace
 
-#ifdef DARKREIGN_RUNTIME_DATA
 const std::array<original_data::SaveType, 154>&
 original_data::RuntimeSaveTypeCounts() noexcept { return ::dk::save_types(); }
-#endif
 
 const char* Save_Types(int type) {
     return type_name(type);

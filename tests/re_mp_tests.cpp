@@ -603,15 +603,11 @@ bool Math()
 bool Trajectories(const char* packed)
 {
     using namespace dk;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) {
         std::fprintf(stderr, "trajectories: need the staged PE: %s\n", error.c_str());
         return false;
     }
-#else
-    (void)packed;
-#endif
     const auto check = [](bool condition, const char* text) {
         if (!condition) std::fprintf(stderr, "trajectories: %s\n", text);
         return condition;
@@ -805,12 +801,8 @@ bool Sync(const char* packed)
     using namespace dk;
     using namespace dk::world_sync;
     namespace fs = std::filesystem;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
-#else
-    (void)packed;
-#endif
     const auto root = fs::current_path();
     fs::create_directory(root / "mp-sync-fixture");
     fs::current_path(root / "mp-sync-fixture");
@@ -940,12 +932,8 @@ bool Wire(const char* packed)
 {
     using namespace dk;
     namespace wire = dk::round_wire;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
-#else
-    (void)packed;
-#endif
     const auto check = [](bool ok, const char* text) {
         if (!ok) std::fprintf(stderr, "wire: %s\n", text);
         return ok;
@@ -1073,13 +1061,9 @@ bool Lobby(const char* packed)
 {
     using namespace dk;
     namespace fs = std::filesystem;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
     net_compat::Initialize();
-#else
-    (void)packed;
-#endif
     constexpr char scratch[] = "mp-lobby-fixture";
     if (!fs::create_directory(scratch)) return false;
     const auto ok = [&] {
@@ -1191,15 +1175,11 @@ bool Lobby(const char* packed)
 bool Tables(const char* packed, bool detail)
 {
     using namespace dk;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) {
         std::fprintf(stderr, "tables: need an accepted PE: %s\n", error.c_str());
         return false;
     }
-#else
-    (void)packed;
-#endif
     net_compat::Initialize();
     const auto& result = net_compat::Current();
     const auto varied = net_compat::Compute(net_compat::kRevision + 1);

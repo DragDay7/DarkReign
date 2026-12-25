@@ -294,12 +294,7 @@ inline std::uint8_t map_scratch_pixels[24 * 24]{};
 inline TILE_BITMAP map_scratch_bitmap{map_scratch_pixels,
     static_cast<std::uint32_t>(original_data::scratch_bitmap_dimensions[0]),
     original_data::scratch_bitmap_dimensions[1], original_data::scratch_bitmap_dimensions[2]};
-#ifdef DARKREIGN_RUNTIME_DATA
 inline std::array<PATH_POINT, 8> path_parent_steps{};
-#else
-inline const auto path_parent_steps =
-    std::bit_cast<std::array<PATH_POINT, 8>>(original_data::path_neighbor_offsets_initial);
-#endif
 inline std::uint32_t path_max_cost{};
 inline std::uint32_t path_min_cost{original_data::search_min_cost_initial};
 inline std::uint32_t path_max_score{};
@@ -792,11 +787,7 @@ inline auto& me_mode_flags() noexcept { return ::dk::g_editor_mode_flags; }
 inline void* net_anet_context_storage{};
 inline auto& net_anet_context() noexcept { return net_anet_context_storage; }
 inline std::int32_t& net_multiplayer_active() noexcept { return ::dk::g_multiplayer_active; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline NET_SLOT_INFO net_empty_slot{};
-#else
-inline const auto net_empty_slot = std::bit_cast<NET_SLOT_INFO>(original_data::net_empty_slot_initial);
-#endif
 inline NET_SLOT_INFO net_slots[8]{};
 inline NET_SLOT_INFO net_local_slot{};
 inline int net_local_slot_number{};

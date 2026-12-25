@@ -45,7 +45,7 @@ struct NativeStreamPrefix {
 
 
 
-#if !defined(DARKREIGN_RUNTIME_DATA) || defined(DARKREIGN_PORTMASTER)
+#ifdef DARKREIGN_PORTMASTER
 char error_buffer_storage{};
 inline auto& error_buffer() noexcept { return error_buffer_storage; } // Only the base address is established.
 #endif
@@ -238,14 +238,14 @@ Word datestr(Word day, Word month, Word year, char* output, Word include_weekday
 }
 
 void error_log(const char* format, ...) {
-#if defined(DARKREIGN_RUNTIME_DATA) && !defined(DARKREIGN_PORTMASTER)
+#ifndef DARKREIGN_PORTMASTER
     char message[2048]{};
 #else
     auto* message = &error_buffer();
 #endif
     va_list args;
     va_start(args, format);
-#if defined(DARKREIGN_RUNTIME_DATA) && !defined(DARKREIGN_PORTMASTER)
+#ifndef DARKREIGN_PORTMASTER
     std::vsnprintf(message, sizeof(message) - 1, format, args); // Leave room for the newline.
 #else
     std::vsprintf(message, format, args);

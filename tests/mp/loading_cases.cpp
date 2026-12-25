@@ -167,12 +167,8 @@ bool WaitReads(WorkerFake& fake, unsigned count) {
 
 bool LoadingEventsCases(const char* packed) {
     using namespace dk;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
-#else
-    (void)packed;
-#endif
     std::vector<poll::Event> inbox;
     Fake fake;
     bool empty = false;
@@ -233,12 +229,8 @@ bool LoadingEventsCases(const char* packed) {
 
 bool LoadingWorkerCases(const char* packed) {
     using namespace dk;
-#ifdef DARKREIGN_RUNTIME_DATA
     std::string error;
     if (!packed || !original_data::LoadFromExecutable(packed, error)) return false;
-#else
-    (void)packed;
-#endif
     const auto check = [](bool condition, const char* text) {
         if (!condition) std::fprintf(stderr, "loading: %s\n", text);
         return condition;

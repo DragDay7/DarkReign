@@ -237,7 +237,6 @@ inline Node* build(const std::vector<Section>& sections) {
     return root.release();
 }
 
-#ifdef DARKREIGN_RUNTIME_DATA
 inline Node* load(const char* path) {
     auto& platform = portmaster::EnginePlatform::current();
     const auto close = [&platform](std::FILE* file) { platform.close_asset_stream(file); };
@@ -251,6 +250,5 @@ inline Node* load(const char* path) {
         throw std::runtime_error("truncated archive");
     return build(parse(bytes));
 }
-#endif
 
 } // namespace dk::shell_archive

@@ -39,7 +39,6 @@ std::int32_t view_tile_width_storage{};
 inline auto& view_tile_width() noexcept { return view_tile_width_storage; }
 std::int32_t view_tile_height_storage{};
 inline auto& view_tile_height() noexcept { return view_tile_height_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& cached_view_x() noexcept {
     static std::int32_t value = original_data::cached_view_x_initial;
     return value;
@@ -48,12 +47,6 @@ inline auto& cached_view_right() noexcept {
     static std::int32_t value = original_data::cached_view_right_initial;
     return value;
 }
-#else
-std::int32_t cached_view_x_storage = original_data::cached_view_x_initial;
-inline auto& cached_view_x() noexcept { return cached_view_x_storage; }
-std::int32_t cached_view_right_storage = original_data::cached_view_right_initial;
-inline auto& cached_view_right() noexcept { return cached_view_right_storage; }
-#endif
 std::int32_t cached_view_y_storage{};
 inline auto& cached_view_y() noexcept { return cached_view_y_storage; }
 std::int32_t cached_view_bottom_storage{};
@@ -65,7 +58,6 @@ inline auto& view_ready() noexcept { return view_ready_storage; }
 inline auto& view_redraw() noexcept { return map_redraw_pending; }
 std::int32_t animation_cursor_storage{};
 inline auto& animation_cursor() noexcept { return animation_cursor_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& animation_count() noexcept {
     static std::int32_t value = original_data::map_animation_count_initial;
     return value;
@@ -78,14 +70,6 @@ inline auto& animation_enabled() noexcept {
     static std::int32_t value = original_data::map_animation_enabled_initial;
     return value;
 }
-#else
-std::int32_t animation_count_storage = original_data::map_animation_count_initial;
-inline auto& animation_count() noexcept { return animation_count_storage; }
-std::int32_t animation_delay_storage = original_data::map_animation_delay_initial;
-inline auto& animation_delay() noexcept { return animation_delay_storage; }
-std::int32_t animation_enabled_storage = original_data::map_animation_enabled_initial;
-inline auto& animation_enabled() noexcept { return animation_enabled_storage; }
-#endif
 inline std::int32_t& visible_team() noexcept { return ::dk::g_viewing_team; }
 inline auto& fog_setting() noexcept { return ::dk::game_rule_flags[0]; }
 inline auto& shroud_setting() noexcept { return ::dk::game_rule_flags[1]; }

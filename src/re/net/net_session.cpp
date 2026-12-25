@@ -82,7 +82,6 @@ inline auto& host_id() noexcept { return ::dk::net_host_id; }
 inline auto& session_launched() noexcept { return ::dk::g_session_launch_pending; }
 NetSessionSearchComplete search_complete_callback_storage{};
 inline auto& search_complete_callback() noexcept { return search_complete_callback_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& discovery_result() noexcept {
     static int value = original_data::net_discovery_result_initial;
     return value;
@@ -91,12 +90,6 @@ inline auto& player_search_result() noexcept {
     static int value = original_data::net_player_search_result_initial;
     return value;
 }
-#else
-int discovery_result_storage = original_data::net_discovery_result_initial;
-inline auto& discovery_result() noexcept { return discovery_result_storage; }
-int player_search_result_storage = original_data::net_player_search_result_initial;
-inline auto& player_search_result() noexcept { return player_search_result_storage; }
-#endif
 std::uint32_t ping_tick_storage{};
 inline auto& ping_tick() noexcept { return ping_tick_storage; }
 inline int& instant_action() noexcept { return ::dk::g_instant_action; }

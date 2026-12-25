@@ -52,11 +52,7 @@ namespace {
 char shell_text_first[0xFF]{};
 char shell_text_second[0xFF]{};
 char* shell_string{shell_text_first};
-#ifdef DARKREIGN_RUNTIME_DATA
 decltype(original_data::shell_layout_defaults) shell_layout{};
-#else
-auto shell_layout = original_data::shell_layout_defaults;
-#endif
 
 #ifdef DARKREIGN_PORTMASTER
 struct ShellTextFocus {
@@ -91,12 +87,7 @@ inline int& error_line() noexcept { return ::dk::g_error_line; }
 char configured_fonts[18][32]{};
 void* dialog_image{};
 int dialog_animation_frames{}, dialog_timeout{}, delay_countdown{}, cd_error_reason{};
-#ifdef DARKREIGN_RUNTIME_DATA
 int training_mission_base{}, credits_height{};
-#else
-int training_mission_base = original_data::training_mission_base_initial;
-int credits_height = original_data::credits_height_initial;
-#endif
 int credits_scroll_y{}, credits_scroll_speed{}, credits_scroll_delay{};
 GRAPH_CLIP_RECT credits_clip{};
 SOUND_EFFECT shell_themes[3]{};
@@ -275,13 +266,11 @@ void set_debrief(int mode) {
 
 } // namespace
 
-#ifdef DARKREIGN_RUNTIME_DATA
 void original_data::RefreshShellRuntimeData() {
     shell_layout = shell_layout_defaults;
     training_mission_base = training_mission_base_initial;
     credits_height = credits_height_initial;
 }
-#endif
 
 int Shell_Configure() {
     log(0x200, 0x1A0, original_data::str_0060C78C, original_data::str_0060C7B4);
@@ -297,13 +286,8 @@ int Shell_Configure() {
     }
     if (single_byte_text()) {
         for (unsigned i = 0; i < 18; ++i) {
-#ifdef DARKREIGN_RUNTIME_DATA
             char key[24]{};
             std::snprintf(key, sizeof key, "FONT_%u_NAME", i);
-#else
-            const auto* key = i < 11 ? original_data::shell_font_keys_short[i].data()
-                                     : original_data::shell_font_keys_long[i - 11].data();
-#endif
             IParse_Get_Runtime_String(domain, key, &result, configured_fonts[i]);
         }
     }
@@ -324,9 +308,7 @@ int Shell_Configure() {
     for (unsigned i = 0; i < 96; ++i) {
         const auto target = i < 14 ? i : i < 55 ? 18 + (i - 14) : 90 + (i - 55);
         const int value = IParse_Get_Runtime_Int(domain, keys[i], &result);
-#ifdef DARKREIGN_RUNTIME_DATA
         if (!result)
-#endif
             shell_layout[target] = value;
     }
     IParse_Trash_Domain(domain);
@@ -1280,11 +1262,7 @@ std::intptr_t shellProcMissionOptions(REDWIN_WINDOW* window, unsigned message, R
         case 231:
             editing = 0;
             if (*filename) {
-#ifdef DARKREIGN_RUNTIME_DATA
                 ::_unlink(filename);
-#else
-                ::DeleteFileA(filename);
-#endif
                 redwinSendMsg(list, 0x61, 0, 0, 0, 0);
                 populate({original_data::str_0060E0E0, original_data::str_0060E0E4, original_data::str_0060E0EC, original_data::str_0060E0F0});
                 clear_selection({original_data::str_0060E0F4, original_data::str_0060E0F8});
@@ -1868,11 +1846,7 @@ std::intptr_t shellProcCustom(REDWIN_WINDOW* window, unsigned message, RedwinWor
             }
         } else if (a == 226) {
             if (*filename && selected == saves) {
-#ifdef DARKREIGN_RUNTIME_DATA
                 ::_unlink(filename);
-#else
-                ::DeleteFileA(filename);
-#endif
                 redwinSendMsg(saves, 0x61, 0, 0, 0, 0);
                 list_saves(original_data::str_0060D99C, original_data::str_0060D9A0, original_data::str_0060D9A8, original_data::str_0060D9AC);
                 *name = *filename = '\0';
@@ -2081,11 +2055,7 @@ std::intptr_t shellProcLoad(REDWIN_WINDOW* window, unsigned message, RedwinWord 
         }
         if (a == 228) {
             if (*filename && selected == list) {
-#ifdef DARKREIGN_RUNTIME_DATA
                 ::_unlink(filename);
-#else
-                ::DeleteFileA(filename);
-#endif
                 reload_list({original_data::str_0060DBAC, original_data::str_0060DBB0, original_data::str_0060DBB8, original_data::str_0060DBBC});
                 clear_fields({original_data::str_0060DBC0, original_data::str_0060DBC4, original_data::str_0060DBC8, original_data::str_0060DBCC, original_data::str_0060DBD0});
             }
@@ -2621,9 +2591,7 @@ void shellStartup() {
         const bool use_configured_fonts = shell_layout_loaded != 0;
         for (int i = 0; i < 18; ++i) {
             redwinFontInit(i, use_configured_fonts
-#ifdef DARKREIGN_RUNTIME_DATA
                 && configured_fonts[i][0]
-#endif
                 ? configured_fonts[i] : default_fonts[i]);
         }
     }

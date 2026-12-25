@@ -2,7 +2,6 @@
 
 #include "sim/unit_type_record.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "sim/building_id_record.h"
 #include "world/seemap_records.h"
 #include "sim/unit_id_record.h"
@@ -106,4 +105,3 @@ DK_ASSERT_OFFSET(UNIT, building_handle_2d0, 0x2D0);
 inline constexpr std::uint32_t unit_on_map = 2;
 
 } // namespace dk
-#endif

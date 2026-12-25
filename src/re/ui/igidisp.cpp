@@ -80,7 +80,6 @@ static_assert(std::is_same_v<decltype(&IGI_SListDisplayUnit), SListDrawCallback>
 static_assert(std::is_same_v<decltype(&IGI_SListDisplayBld), SListDrawCallback>);
 static_assert(std::is_same_v<decltype(&TxtWnd_DrawItem), SListDrawCallback>);
 
-#ifdef DARKREIGN_RUNTIME_DATA
 auto& mutable_bitmap_definitions() noexcept {
     static auto definitions = original_data::igi_bitmap_records;
     return definitions;
@@ -114,11 +113,6 @@ void draw_pad_focus(const HudFocusTarget& target) {
     if (double_outline)
         Graph_BmpHollowBox(buffer, nullptr, nullptr, target.left + 1, target.top + 1, width - 2, height - 2, light);
 }
-#endif
-#else
-auto igi_bitmap_definitions = original_data::igi_bitmap_records;
-const auto& bitmap_definitions() noexcept { return igi_bitmap_definitions; }
-int timing_marker_direction = original_data::igi_timing_marker_direction;
 #endif
 int resource_segment_scale{}, reservoir_size{}, maximum_reservoir_capacity{};
 int previous_tooltip_x{}, previous_tooltip_y{};
@@ -368,10 +362,8 @@ void free_bitmap(TILE_BITMAP* bitmap) {
 
 } // namespace
 
-#ifdef DARKREIGN_RUNTIME_DATA
 const std::array<original_data::IgiBitmapRecord, 29>&
 original_data::RuntimeIgiBitmapDefinitions() noexcept { return bitmap_definitions(); }
-#endif
 
 void IGI_DisplayMultiplayerMessages(std::uint32_t, const char* sender, const char* message) {
     GameMsg_TriggerVar(multiplayer_message(), sender, message);
@@ -920,13 +912,8 @@ void IGI_DisplayFpsInfo() {
             format(buffer, original_data::str_005D0CA0, Sound_CdTrack(), seconds / 60U, seconds % 60U);
             print(440);
         }
-#ifdef DARKREIGN_RUNTIME_DATA
         auto& marker = mutable_bitmap_definitions().back().other;
         auto& direction = runtime_timing_marker_direction();
-#else
-        auto& marker = igi_bitmap_definitions.back().other;
-        auto& direction = timing_marker_direction;
-#endif
         const int marker_x = mul(marker, 10);
         Graph_BmpFilledBox(Backbuf_GetBackbuffer(), message_clip(), nullptr, marker_x, 477, 10, 3, 22);
         const int delta = direction;

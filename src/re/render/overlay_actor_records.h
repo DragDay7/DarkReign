@@ -3,7 +3,6 @@
 #include "render/anim_records.h"
 #include "render/overlay_type_records.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 namespace dk {
 
 // Sortdisp bucket and connected-series links are independent.
@@ -68,4 +67,3 @@ DK_ASSERT_OFFSET(OVERLAY, grid_next, 0x8C);
 DK_ASSERT_OFFSET(OVERLAY, grid_previous, 0x90);
 
 } // namespace dk
-#endif

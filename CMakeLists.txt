@@ -322,7 +322,7 @@ add_library(darkreign-engine OBJECT
     src/re/net/net_session.cpp src/re/net/net_slot.cpp src/re/net/net_trans.cpp src/re/net/net_update.cpp
     src/re/net/net_zlib.cpp)
 target_include_directories(darkreign-engine PUBLIC src/re "${darkreign_runtime_include}")
-target_compile_definitions(darkreign-engine PUBLIC SDL_MAIN_HANDLED DARKREIGN_RUNTIME_DATA=1)
+target_compile_definitions(darkreign-engine PUBLIC SDL_MAIN_HANDLED)
 target_include_directories(darkreign-engine PRIVATE "${mp_table_directory}")
 set_source_files_properties(src/re/ui/shell_settings.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/settings-art")
@@ -400,7 +400,6 @@ add_library(darkreign-instant-objects OBJECT
     src/re/menus/mm_instant_ui.cpp
     src/re/menus/mm_mouse.cpp)
 target_include_directories(darkreign-instant-objects PRIVATE src/re "${darkreign_runtime_include}")
-target_compile_definitions(darkreign-instant-objects PRIVATE DARKREIGN_RUNTIME_DATA=1)
 if(WIN32)
     target_compile_definitions(darkreign-instant-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -421,7 +420,6 @@ add_library(darkreign-editor-objects OBJECT
     src/re/editor/me_main.cpp src/re/editor/me_menu.cpp src/re/editor/me_menu_file.cpp src/re/editor/me_minimap.cpp
     src/re/editor/me_player.cpp src/re/editor/me_stats.cpp src/re/editor/me_terrain.cpp src/re/editor/me_toggle_button.cpp)
 target_include_directories(darkreign-editor-objects PRIVATE src/re "${darkreign_runtime_include}")
-target_compile_definitions(darkreign-editor-objects PRIVATE DARKREIGN_RUNTIME_DATA=1)
 if(WIN32)
     target_compile_definitions(darkreign-editor-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -556,7 +554,7 @@ target_link_libraries(re-standalone-data-tests PRIVATE darkreign-anet ws2_32 win
 
 foreach(test IN ITEMS re-editor-tests re-instant-desktop-tests re-standalone-data-tests)
     target_include_directories(${test} PRIVATE "${darkreign_runtime_include}")
-    target_compile_definitions(${test} PRIVATE DARKREIGN_RUNTIME_DATA=1 WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endforeach()
 foreach(test IN ITEMS re-editor-tests re-instant-desktop-tests re-standalone-data-tests re-layout-tests
     re-gl-present-tests re-dynamic-viewport-tests re-save-roundtrip-tests re-save-overwrite-tests)

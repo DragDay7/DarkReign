@@ -9,7 +9,6 @@ using RedwinWord = std::uint32_t;
 using RedwinProc = int (__fastcall*)(REDWIN_WINDOW*, unsigned, RedwinWord, RedwinWord, RedwinWord, RedwinWord);
 using RedwinDirectoryFilter = int (__fastcall*)(const char*);
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 class RedwinProcSlot {
 public:
     RedwinProcSlot() = default;
@@ -21,9 +20,6 @@ private:
 };
 DK_ASSERT_SIZE(RedwinProcSlot, 4);
 static_assert(std::is_trivially_copyable_v<RedwinProcSlot>);
-#else
-using RedwinProcSlot = RedwinProc;
-#endif
 
 #pragma pack(push, 1)
 struct REDWIN_WINDOW {

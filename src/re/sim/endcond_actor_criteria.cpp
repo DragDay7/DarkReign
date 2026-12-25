@@ -1,6 +1,5 @@
 #include "sim/endcond.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "sim/build.h"
 #include "sim/building_actor_record.h"
 #include "core/engine_trace.h"
@@ -134,4 +133,3 @@ int __fastcall Endcond_CheckCaptureUnit(int, END_CRITERIA* criterion) {
     });
 }
 }
-#endif

@@ -45,15 +45,10 @@ int ai_initialized_storage{};
 inline auto& ai_initialized() noexcept { return ai_initialized_storage; }
 int forces_initialized_storage{};
 inline auto& forces_initialized() noexcept { return forces_initialized_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& forces_iteration_team() noexcept {
     static int value = original_data::forces_iteration_team_initial;
     return value;
 }
-#else
-int forces_iteration_team_storage = original_data::forces_iteration_team_initial;
-inline auto& forces_iteration_team() noexcept { return forces_iteration_team_storage; }
-#endif
 SPECIAL_FORCES* forces_iteration_group_storage{};
 inline auto& forces_iteration_group() noexcept { return forces_iteration_group_storage; }
 C_LINKED_LIST special_forces_storage{};

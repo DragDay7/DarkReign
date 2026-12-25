@@ -135,11 +135,9 @@ struct Inventory {
 #undef MP_COUNTS
 
 std::uint32_t Tables(std::ostream* details = nullptr) {
-#ifdef DARKREIGN_RUNTIME_DATA
     // Both are populated by the decoder; pre-main runtime storage is zeroed.
     if (!original_data::order_names[0] || !original_data::crc32_table[1])
         throw std::logic_error("multiplayer compatibility data was not decoded");
-#endif
     Inventory inventory{{}, details};
     inventory.crc.Raw("DRTABLE1");
     inventory.crc.Integer(records);
@@ -180,11 +178,7 @@ void Initialize() { cached = Compute(kRevision); }
 
 const Fingerprint& Current() {
     if (!cached) {
-#ifdef DARKREIGN_RUNTIME_DATA
         throw std::logic_error("multiplayer compatibility fingerprint was not initialized");
-#else
-        Initialize();
-#endif
     }
     return *cached;
 }

@@ -66,12 +66,7 @@ inline const char*& log_file() noexcept { return ::dk::g_trace_file; }
 inline Int& log_line() noexcept { return ::dk::g_trace_line; }
 inline const char*& error_file() noexcept { return ::dk::g_error_file; }
 inline Int& error_line() noexcept { return ::dk::g_error_line; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline const auto& missing_real() noexcept { return original_data::missing_real_initial; }
-#else
-const double missing_real_storage = original_data::missing_real_initial;
-inline auto& missing_real() noexcept { return missing_real_storage; }
-#endif
 
 Int increment(Int value) {
     return std::bit_cast<Int>(static_cast<Word>(value) + 1U);

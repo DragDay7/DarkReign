@@ -14,15 +14,10 @@
 namespace dk {
 namespace {
 
-#ifdef DARKREIGN_RUNTIME_DATA
 int& selected_team() noexcept {
     static int value = original_data::ai_selected_team_initial;
     return value;
 }
-#else
-int selected_team_storage{original_data::ai_selected_team_initial};
-int& selected_team() noexcept { return selected_team_storage; }
-#endif
 inline const char*& debug_file() noexcept { return ::dk::g_trace_file; }
 inline int& debug_line() noexcept { return ::dk::g_trace_line; }
 

@@ -51,15 +51,10 @@ struct StaticLabelBox {
 inline std::uint32_t& default_object_flags() noexcept { return ::dk::g_desktop_default_flags; }
 inline auto& popup_desktop() noexcept { return ::dk::mm_instant::active_native_desktop; }
 struct popup_results_array_layout { int values[5]; };
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& popup_results() noexcept {
     static auto value = std::bit_cast<popup_results_array_layout>(original_data::menu_popup_results);
     return value.values;
 }
-#else
-auto popup_results_storage = std::bit_cast<popup_results_array_layout>(original_data::menu_popup_results);
-inline auto& popup_results() noexcept { return popup_results_storage.values; }
-#endif
 auto& active_bitmap_list() noexcept { return active_desktop_bitmaps; }
 inline auto& frame_colors() noexcept { return ::dk::interface_frame_palette; }
 inline const char*& log_file() noexcept { return ::dk::g_trace_file; }

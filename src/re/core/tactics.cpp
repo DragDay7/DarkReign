@@ -502,7 +502,7 @@ int Tactics_GetCDState() {
 }
 
 int Tactics_CDOk() {
-#if !defined(_WIN32) && defined(DARKREIGN_RUNTIME_DATA)
+#ifndef _WIN32
     return 1;
 #else
     return base_authorized();

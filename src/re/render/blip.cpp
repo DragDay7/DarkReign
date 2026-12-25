@@ -26,7 +26,6 @@ namespace {
 
 BlipInstance* blip_instances_storage{};
 inline auto& blip_instances() noexcept { return blip_instances_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& blip_last_x() noexcept {
     static int value = original_data::blip_last_x_initial;
     return value;
@@ -35,12 +34,6 @@ inline auto& blip_last_y() noexcept {
     static int value = original_data::blip_last_y_initial;
     return value;
 }
-#else
-int blip_last_x_storage = original_data::blip_last_x_initial;
-inline auto& blip_last_x() noexcept { return blip_last_x_storage; }
-int blip_last_y_storage = original_data::blip_last_y_initial;
-inline auto& blip_last_y() noexcept { return blip_last_y_storage; }
-#endif
 inline const char*& blip_log_file() noexcept { return ::dk::g_trace_file; }
 inline int& blip_log_line() noexcept { return ::dk::g_trace_line; }
 

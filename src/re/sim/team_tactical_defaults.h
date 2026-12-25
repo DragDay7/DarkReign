@@ -2,7 +2,6 @@
 
 #include "platform/dk_platform.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -42,4 +41,3 @@ inline void Team_StoreTacticalDefaults(std::int32_t team, std::int32_t tenacity,
 }
 
 } // namespace dk
-#endif

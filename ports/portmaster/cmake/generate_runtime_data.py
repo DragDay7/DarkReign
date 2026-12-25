@@ -12,10 +12,9 @@ import extract_dk_data as spec
 
 def generate(output: Path) -> None:
     header = spec.HEADER.read_text(encoding="utf-8")
-    start = header.index("#else\nextern const ") + len("#else\n")
+    start = header.index("namespace dk::original_data {\n") + len("namespace dk::original_data {\n")
     end = header.index("// Named strings extracted")
     declarations = header[start:end].strip()
-    declarations = re.sub(r"^extern const ", "extern ", declarations, flags=re.M)
     names = re.findall(r"^extern .+? (\w+)(?:\[\d+\])*;$", declarations, re.M)
     strings = sorted(spec.declared_strings())
 
@@ -42,8 +41,6 @@ def generate(output: Path) -> None:
     if sorted(names) != sorted(mapped):
         raise ValueError(f"Unmapped declarations or layout entries: {set(names) ^ set(mapped)}")
     files = {
-        "dk_runtime_declarations.inc": declarations + "\n\n"
-        + "\n".join(f"extern char str_{va:08X}[];" for va in strings),
         "dk_runtime_storage.inc": "\n".join(
             re.sub(r"^extern (.+);$", r"\1{};", line)
             for line in declarations.splitlines() if line.startswith("extern ")),
@@ -56,11 +53,6 @@ def generate(output: Path) -> None:
         contents = "// Generated from dk_data.h and extract_dk_data.py (layout only).\n" + text + "\n"
         if not path.exists() or path.read_text(encoding="utf-8") != contents:
             path.write_text(contents, encoding="utf-8", newline="\n")
-
-    generated_header = output / "core/dk_data.h"
-    generated_header.parent.mkdir(exist_ok=True)
-    if not generated_header.exists() or generated_header.read_text(encoding="utf-8") != header:
-        generated_header.write_text(header, encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

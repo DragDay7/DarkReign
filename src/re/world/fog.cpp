@@ -61,45 +61,25 @@ std::vector<std::uint8_t> corners_vec;
 std::vector<std::uint8_t> tile_codes_vec;
 std::vector<std::uint8_t> fog_scanlines_vec;
 struct forward_rays_array_layout { FOG_RAY values[400]; };
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& forward_rays() noexcept {
     static auto value = std::bit_cast<forward_rays_array_layout>(original_data::fog_forward_rays_initial);
     return value.values;
 }
-#else
-auto forward_rays_storage = std::bit_cast<forward_rays_array_layout>(original_data::fog_forward_rays_initial);
-inline auto& forward_rays() noexcept { return forward_rays_storage.values; }
-#endif
 struct reverse_rays_array_layout { FOG_RAY values[400]; };
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& reverse_rays() noexcept {
     static auto value = std::bit_cast<reverse_rays_array_layout>(original_data::fog_reverse_rays_initial);
     return value.values;
 }
-#else
-auto reverse_rays_storage = std::bit_cast<reverse_rays_array_layout>(original_data::fog_reverse_rays_initial);
-inline auto& reverse_rays() noexcept { return reverse_rays_storage.values; }
-#endif
 struct forward_steps_array_layout { std::uint16_t values[2265]; };
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& forward_steps() noexcept {
     static auto value = std::bit_cast<forward_steps_array_layout>(original_data::fog_forward_steps_initial);
     return value.values;
 }
-#else
-auto forward_steps_storage = std::bit_cast<forward_steps_array_layout>(original_data::fog_forward_steps_initial);
-inline auto& forward_steps() noexcept { return forward_steps_storage.values; }
-#endif
 struct reverse_steps_array_layout { std::uint16_t values[2001]; };
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& reverse_steps() noexcept {
     static auto value = std::bit_cast<reverse_steps_array_layout>(original_data::fog_reverse_steps_initial);
     return value.values;
 }
-#else
-auto reverse_steps_storage = std::bit_cast<reverse_steps_array_layout>(original_data::fog_reverse_steps_initial);
-inline auto& reverse_steps() noexcept { return reverse_steps_storage.values; }
-#endif
 
 struct FogDescriptor {
     void* allocation;

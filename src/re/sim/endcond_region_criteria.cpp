@@ -1,4 +1,3 @@
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "sim/endcond.h"
 
 #include "core/engine_trace.h"
@@ -174,4 +173,3 @@ int __fastcall Endcond_CheckInRegion(int team, const END_CRITERIA* criterion) {
 }
 
 } // namespace dk
-#endif

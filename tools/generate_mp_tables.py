@@ -22,8 +22,8 @@ SCALARS = {
     *(f"std::{prefix}int{bits}_t" for prefix in ("", "u") for bits in (8, 16, 32, 64)),
 }
 EXTENT = r"(?:[1-9]\d*|0x[0-9A-Fa-f]+)"
-TABLE = re.compile(rf"extern const (.+) ([a-zA-Z_]\w*)((?:\[{EXTENT}\])*)\s*;")
-STRING = re.compile(r"extern const char (str_[0-9A-F]{8})\[\];")
+TABLE = re.compile(rf"extern (?:const )?(.+) ([a-zA-Z_]\w*)((?:\[{EXTENT}\])*)\s*;")
+STRING = re.compile(r"extern (?:const )?char (str_[0-9A-F]{8})\[\];")
 
 
 def expected_names():
@@ -47,11 +47,11 @@ def supported(storage):
 
 def inventory(header, expected, declared):
     try:
-        _, tail = header.split("#else\nextern const ", 1)
-        definitions, strings = ("extern const " + tail).split("// Named strings extracted", 1)
-        strings, _ = strings.split("#endif", 1)
+        _, tail = header.split("namespace dk::original_data {\n", 1)
+        definitions, strings = tail.split("// Named strings extracted", 1)
+        strings, _ = strings.split("} // namespace dk::original_data", 1)
     except ValueError as exc:
-        raise ValueError("could not locate Windows original_data declarations") from exc
+        raise ValueError("could not locate original_data declarations") from exc
 
     tables = []
     for line in definitions.splitlines():

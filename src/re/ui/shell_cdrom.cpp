@@ -40,19 +40,8 @@ int CD_SelectVolume(const char*) {
 }
 
 const char* CD_GetVolumeName(char drive) {
-#ifdef DARKREIGN_RUNTIME_DATA
     (void)drive;
     return nullptr;
-#else
-    char root[32]{};
-    std::memcpy(root, original_data::cd_root_template, sizeof(original_data::cd_root_template));
-    root[0] = drive;
-    char filesystem[32]{};
-    DWORD serial{}, maximum_component{}, flags{};
-    const auto query = &::GetVolumeInformationA;
-    return query(root, volume_name(), 32, &serial, &maximum_component, &flags, filesystem, 32)
-        ? volume_name() : nullptr;
-#endif
 }
 
 } // namespace dk

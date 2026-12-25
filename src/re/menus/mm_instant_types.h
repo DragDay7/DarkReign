@@ -2,35 +2,26 @@
 
 #include "platform/dk_platform.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include <array>
 #include <stdexcept>
 #include <string>
 #include <typeinfo>
-#endif
 
 namespace dk {
 struct TILE_BITMAP;
 
 namespace mm_instant {
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 // The table lives in the engine address space; each word is a typed
 // EnginePlatform callback ID, never a PE or host instruction address.
 using WidgetSlot = portmaster::LegacyWord;
 template<class Function>
 using WidgetCallback = portmaster::CallbackRef<Function>;
-#else
-using WidgetSlot = std::uintptr_t;
-template<class Function>
-using WidgetCallback = Function;
-#endif
 using WidgetTable = StoredData<const WidgetSlot>;
 
 static_assert(sizeof(WidgetSlot) == 4);
 static_assert(sizeof(WidgetTable) == 4);
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 template<class Function>
 WidgetSlot widget_callback_id(Function function) {
     return portmaster::EnginePlatform::current().register_callback(function);
@@ -82,7 +73,6 @@ Function widget_method(const WidgetTable& table, std::size_t byte_offset) {
             ", callback " + std::to_string(id) + ", expected " + typeid(Function).name());
     }
 }
-#endif
 
 struct String {
     StoredData<char> data;

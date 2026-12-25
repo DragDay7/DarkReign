@@ -1,8 +1,6 @@
 #include "platform/audio_backend.h"
 #include "platform/dk_platform.h"
-#ifdef DARKREIGN_RUNTIME_DATA
 #include "core/dk_data.h"
-#endif
 #include "editor/me.h"
 #include "menus/mm_instant_poll.h"
 #include "platform/sdl_video_options.h"

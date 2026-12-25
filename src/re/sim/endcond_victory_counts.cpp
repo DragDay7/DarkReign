@@ -1,4 +1,3 @@
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "sim/endcond.h"
 
 #include "sim/building_actor_record.h"
@@ -191,4 +190,3 @@ int __fastcall Endcond_CheckDefaultWinCond(int team) {
 }
 
 } // namespace dk
-#endif

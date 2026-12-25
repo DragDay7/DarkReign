@@ -306,7 +306,7 @@ Parser* Textfile_Open(const char* filename, Word packed) {
     parser->last = reinterpret_cast<char*>(reinterpret_cast<Va>(parser->buffer) + parser->size - 1U);
     parser->eof = 0;
     parser->comment = 0;
-#if defined(DARKREIGN_RUNTIME_DATA) && !defined(DARKREIGN_PORTMASTER)
+#ifndef DARKREIGN_PORTMASTER
     std::strncpy(parser->filename, filename, sizeof(parser->filename) - 1);
     parser->filename[sizeof(parser->filename) - 1] = '\0';
 #else

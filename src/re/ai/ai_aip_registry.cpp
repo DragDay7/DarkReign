@@ -1,6 +1,5 @@
 #include "ai/ai.h"
 
-#if defined(DARKREIGN_RUNTIME_DATA)
 #include "ai/aip.h"
 #include "sim/endcond.h"
 #include "core/engine_trace.h"
@@ -120,4 +119,3 @@ void __fastcall Endcond_LoadAIPs() {
         portmaster::store_word(reinterpret_cast<std::byte*>(entry.state) + 0x34, entry.address);
 }
 }
-#endif

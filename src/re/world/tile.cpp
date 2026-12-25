@@ -19,7 +19,6 @@ const std::int32_t* tile_pack_class_storage{};
 inline auto& tile_pack_class() noexcept { return tile_pack_class_storage; }
 std::int32_t tile_count_storage{};
 inline auto& tile_count() noexcept { return tile_count_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 inline auto& animation_delay() noexcept {
     static std::int32_t value = original_data::animation_delay_initial;
     return value;
@@ -28,12 +27,6 @@ inline auto& animations_on_screen() noexcept {
     static std::int32_t value = original_data::animations_on_screen_initial;
     return value;
 }
-#else
-std::int32_t animation_delay_storage = original_data::animation_delay_initial;
-inline auto& animation_delay() noexcept { return animation_delay_storage; }
-std::int32_t animations_on_screen_storage = original_data::animations_on_screen_initial;
-inline auto& animations_on_screen() noexcept { return animations_on_screen_storage; }
-#endif
 std::uint8_t* mask_pixmaps_storage[4]{};
 inline auto& mask_pixmaps() noexcept { return mask_pixmaps_storage; }
 std::uint8_t texture_avg_colors_storage[128]{};

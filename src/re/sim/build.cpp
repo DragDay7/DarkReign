@@ -60,15 +60,10 @@ inline int& view_tile_x() noexcept { return ::dk::view_tile_coordinates.x; }
 inline int& view_tile_y() noexcept { return ::dk::view_tile_coordinates.y; }
 int build_state_storage{};
 inline auto& build_state() noexcept { return build_state_storage; }
-#ifdef DARKREIGN_RUNTIME_DATA
 BUILD_ID& business_cursor() noexcept {
     static BUILD_ID value{nullptr, original_data::business_cursor_initial[1]};
     return value;
 }
-#else
-BUILD_ID business_cursor_storage{nullptr, original_data::business_cursor_initial[1]};
-BUILD_ID& business_cursor() noexcept { return business_cursor_storage; }
-#endif
 int& rearm_step() noexcept { return g_rearm_step; }
 int& healing_step() noexcept { return g_healing_step; }
 int& healing_cost() noexcept { return g_healing_cost; }
