@@ -1,2 +1,5 @@
 # Keep the pinned codec source byte-for-byte as published.
 src/re/third_party/zlib-1.0.4/* -text whitespace=-trailing-space
+
+# Preserve upstream whitespace while keeping the vendored ANet files LF-only.
+src/re/third_party/anet/** text eol=lf whitespace=-trailing-space,-space-before-tab

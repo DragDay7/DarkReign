@@ -26,7 +26,7 @@ OMNI = "libs.aarch64/libomni_osk.so"
 LICENSES = tuple(f"licenses/LICENSE-{name}.txt" for name in
                  ("DarkReign", "libsmacker", "ANet", "zlib", "OmniOSK", "DearImGui"))
 PNG_FILES = ("screenshot.png", "cover.png")
-DEPENDENCY_PATCHES = ("libsmacker-bounded-records.patch", "anet-0.10-win64-static.patch")
+DEPENDENCY_PATCHES = ("libsmacker-bounded-records.patch",)
 REQUIRED = {GAME, SMACKER, ANET, OMNI, PNG_FILES[0]}
 EMPTY_DIRS = {"conf", "save"}
 SDL = "libSDL2-2.0.so.0"

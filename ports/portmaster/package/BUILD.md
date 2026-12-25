@@ -18,7 +18,8 @@ cmake --build artifacts/portmaster/build-zig --target darkreign-portmaster darkr
 `$zig` is the Zig executable; `$sdl` is the checked-out SDL2 source
 directory. `$sdlLib` and `$mixerLib` are absolute paths to the target shared
 libraries. `$mixerInclude` is the SDL2_mixer header directory. Use the
-libsmacker and ANet sources pinned and patched by `tools/project.py`. The
+libsmacker sources pinned and patched by `tools/project.py` and the patched ANet
+sources in `src/re/third_party/anet/`. The
 package must install both shared objects under their SONAMEs, `libsmacker.so.1`
 and `libanet.so.1`, as regular files so they can be replaced independently.
 Provide those binaries to the assembler as `libs.aarch64/libsmacker.so` and

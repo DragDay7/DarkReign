@@ -38,12 +38,6 @@ LIBSMACKER_REVISION = "76094fb9c8e98bd5fac982c504e8d9aeff3ece01"
 LIBSMACKER_PATCH = ROOT / "tools/patches/libsmacker-bounded-records.patch"
 LIBSMACKER_PRISTINE = "bcfc02e9f3b53685a9ca46f46399ecf8af1e73f88831f6cf788ecbda320b9e91"
 LIBSMACKER_PATCHED = "59c902282317f6e62bc76ab5fb24471c8509937584f0123fd55ecb5d991bb182"
-ANET = ARTIFACTS / "dependencies" / "anet"
-ANET_URL = "http://kegel.com/anet/anet-0.10.tar.gz"
-ANET_ARCHIVE = ARTIFACTS / "dependencies" / "anet-0.10.tar.gz"
-ANET_SHA256 = "e21cb8e30e482214949fbd99a35009e6f87a2a62e9489d07e426ab1509787851"
-ANET_PATCH = ROOT / "tools/patches/anet-0.10-win64-static.patch"
-ANET_PATCH_MARKER = "DarkReignRE: win64 static anet2 + Linux LP64 nonblocking UDP; portmaster-mp v3"
 
 NATIVE_REQUIRED_ROOT_FILES = ("dkreign.exe", "TACTICS.CFG")
 NATIVE_ROOT_FILES = (*NATIVE_REQUIRED_ROOT_FILES, "servers.dat")
@@ -328,47 +322,12 @@ def prepare_libsmacker():
     verify_hash(source, LIBSMACKER_PATCHED)
 
 
-def ensure_anet():
-    header = ANET / "h/anet.h"
-    marker = ANET_PATCH_MARKER.encode("ascii")
-    if header.is_file() and marker in header.read_bytes():
-        return
-    ANET.parent.mkdir(parents=True, exist_ok=True)
-    if not ANET_ARCHIVE.is_file():
-        with tempfile.TemporaryDirectory(dir=ANET.parent) as temp:
-            download = Path(temp) / ANET_ARCHIVE.name
-            run(["curl.exe" if os.name == "nt" else "curl", "--fail", "--silent", "--show-error", "--location",
-                 "--output", download, ANET_URL], timeout=120)
-            verify_hash(download, ANET_SHA256)
-            download.replace(ANET_ARCHIVE)
-    verify_hash(ANET_ARCHIVE, ANET_SHA256)
-    with tempfile.TemporaryDirectory(dir=ANET.parent) as temp:
-        extracted = Path(temp) / ANET.name
-        extracted.mkdir()
-        run(["tar", "-xzf", ANET_ARCHIVE, "-C", extracted, "--strip-components=1"], timeout=60)
-        patch = ANET_PATCH.read_bytes().replace(b"\r\n", b"\n")
-        run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=error",
-             f"--directory={extracted.relative_to(ROOT).as_posix()}", "-"], input=patch)
-        if marker not in (extracted / "h/anet.h").read_bytes():
-            raise RuntimeError(f"ANet patch did not produce the expected source: {header}")
-        old = Path(temp) / "old"
-        if ANET.exists():
-            ANET.rename(old)
-        try:
-            extracted.rename(ANET)
-        except OSError:
-            if old.exists():
-                old.rename(ANET)
-            raise
-
-
 def build(targets=None, parallel=None, generator="vs2022", config="Release", skip_configure=False):
     acquire_source(SDL2, "https://github.com/libsdl-org/SDL.git", SDL2_TAG, SDL2_REVISION)
     patch_sdl2_windows_video()
     acquire_source(SDL2_MIXER, "https://github.com/libsdl-org/SDL_mixer.git",
                    SDL2_MIXER_TAG, SDL2_MIXER_REVISION)
     prepare_libsmacker()
-    ensure_anet()
     cmake = cmake_path()
     jobs = default_parallel() if parallel is None else parallel
     if generator == "ninja":
@@ -492,7 +451,6 @@ def main():
         parser.error("package builds the VS2022 Release x64 native target only")
     if args.action == "deps":
         prepare_libsmacker()
-        ensure_anet()
         return 0
     install = args.install or DEFAULT_INSTALL
     if args.action == "setup":

@@ -83,9 +83,11 @@ freely, subject to the following restrictions:
   `tools/patches/libsmacker-bounded-records.patch` is applied locally. The
   local test package does not provide the source and relinking materials
   required to redistribute a statically linked build.
-- **ANet 0.10** (Activision / Dan Kegel) — LGPL 2.1 or later. Fetched by
-  `tools/project.py`, patched with `tools/patches/anet-0.10-win64-static.patch`,
-  and statically linked with its UDP drivers. Redistribution of the resulting
-  binary must satisfy the LGPL source and relinking requirements.
+- **ANet 0.10** (Activision / Dan Kegel) — [LGPL 2.1 or later](src/re/third_party/anet/LICENSE).
+  The required sources are vendored in `src/re/third_party/anet/` with the
+  DarkReignRE `portmaster-mp v3` changes applied (see commit `04b683a7`).
+  Windows and desktop Linux link ANet statically; PortMaster uses a replaceable
+  shared library. Redistribution must satisfy the applicable LGPL source and
+  relinking requirements.
 - **cnc-ddraw** (fetched by `tools/project.py deploy` for Windows Sandbox
   baseline and hybrid display compatibility) — zlib / MIT License.

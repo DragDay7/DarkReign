@@ -47,8 +47,11 @@ class AssembleTest(unittest.TestCase):
                 with ZipFile(self.output) as zipped:
                     port = json.loads(zipped.read(prefix + "port.json"))
                     self.assertEqual(port["attr"]["min_glibc"], "2.35")
-                    for name in assemble.DEPENDENCY_PATCHES:
-                        self.assertTrue(zipped.read(prefix + "patches/" + name))
+                    patches = prefix + "patches/"
+                    self.assertEqual(
+                        {name.removeprefix(patches) for name in zipped.namelist() if name.startswith(patches)},
+                        {"libsmacker-bounded-records.patch", "build-omniosk.bash"},
+                    )
                     for name in assemble.LICENSES:
                         self.assertTrue(zipped.read("darkreign/" + name))
                     self.assertIn("darkreign/libs.aarch64/libsmacker.so.1", zipped.namelist())
