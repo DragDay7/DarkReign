@@ -5,11 +5,6 @@ if (current_video_state() == 0) {
     Tactics_CloseGameSpecifics();
     return;
 }
-#if defined(DARKREIGN_STANDALONE)
-standalone_startup_stage("Tactics_MainGameLoop: scenario initialized");
-standalone_startup_stage(string_at(0x0074E718U));
-standalone_startup_stage(definition_root());
-#endif
 current_video_state() = 3;
 const auto multiplayer = orig_fn<int (__fastcall*)()>(0x0058D400U);
 while (current_video_state() == 3 || current_video_state() == 4) {
