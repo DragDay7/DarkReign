@@ -604,6 +604,13 @@ if(NOT DARKREIGN_PORTMASTER)
         "${audio_test_assets}" "${CMAKE_CURRENT_BINARY_DIR}/re-audio-music-scratch")
     set_tests_properties(re-audio-music-tests PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy" TIMEOUT 15)
 
+    add_executable(re-cd-track-tests tests/re_cd_track_tests.cpp)
+    target_link_libraries(re-cd-track-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects)
+    add_test(NAME re-cd-track-tests COMMAND re-cd-track-tests
+        "${audio_test_assets}" "${CMAKE_CURRENT_BINARY_DIR}/re-cd-track-scratch")
+    set_tests_properties(re-cd-track-tests PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy" TIMEOUT 15)
+
     if(UNIX)
         target_sources(re-audio-music-tests PRIVATE src/re/platform/dk_platform_posix.cpp)
         add_executable(re-legacy-audio-music-tests tests/re_audio_music_tests.cpp

@@ -505,9 +505,19 @@ void Sound_SetMinCDTrack(std::uint32_t track) {
 }
 
 std::uint32_t Sound_PlayCD(std::uint32_t track) {
-    if (!Sound_RedbookOn()) return 0;
-    if (track > audio::last_track() || track < min_cd_track())
-        track = audio::next_track(0, min_cd_track());
+    const auto last = Sound_GetCDTrackCount();
+    const auto minimum = min_cd_track();
+    if (!last || minimum > last) return 0;
+    if (track < minimum || track > last || !audio::has_track(track)) {
+        if (cd_track() > 0 && track == cd_track() - 1) {
+            track = (std::min)(track, last);
+            while (track >= minimum && !audio::has_track(track)) --track;
+            if (track < minimum) track = last;
+        } else {
+            track = audio::next_track(track, minimum);
+        }
+        if (!track) return 0;
+    }
     if (audio::start_music(track)) {
         cd_track() = track;
         if (const auto upcoming = audio::next_track(track, min_cd_track()))
