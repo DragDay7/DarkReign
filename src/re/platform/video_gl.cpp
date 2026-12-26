@@ -974,7 +974,7 @@ void main() {
     }
     vec3 bloom = vec3(0.0);
     if (u_bloom_active != 0 && fog.y < 0.95)
-        bloom = texture2D(u_bloom, v_uv).rgb * (0.18 * (1.0 - fog.y));
+        bloom = texture2D(u_bloom, v_uv).rgb * (0.26 * (1.0 - fog.y));
     if (alpha <= 0.0 && all(equal(bloom, vec3(0.0)))) discard;
     gl_FragColor = vec4(rgb + bloom, alpha);
 }
@@ -1046,11 +1046,11 @@ vec3 emissive(COORD vec2 world, COORD vec2 half_texel) {
     float peak = max(c.r, max(c.g, c.b));
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float saturation = (peak - min(c.r, min(c.g, c.b))) / max(peak, 0.001);
-    float threshold = mix(0.94, 0.84, saturation);
+    float threshold = mix(0.91, 0.77, saturation);
     // Require genuinely bright, colorful emissives so snow, sand, and team armor stay crisp.
-    float weight = smoothstep(threshold, threshold + 0.14, peak) *
-                   smoothstep(0.48, 0.72, luma) *
-                   smoothstep(0.20, 0.45, saturation);
+    float weight = smoothstep(threshold, threshold + 0.16, peak) *
+                   smoothstep(0.32, 0.56, luma) *
+                   smoothstep(0.18, 0.40, saturation);
     return c * weight;
 }
 void main() {
@@ -1086,7 +1086,7 @@ void main() {
     vec3 b = coverage.y * emissive(world_uv_at(vec2(hi.x, lo.y)), half_texel);
     vec3 c = coverage.z * emissive(world_uv_at(vec2(lo.x, hi.y)), half_texel);
     vec3 d = coverage.w * emissive(world_uv_at(hi), half_texel);
-    vec3 rgb = mix((a + b + c + d) * 0.25, max(max(a, b), max(c, d)), 0.15);
+    vec3 rgb = mix((a + b + c + d) * 0.25, max(max(a, b), max(c, d)), 0.28);
     gl_FragColor = vec4(rgb * ((1.0 - fog.y) * (1.0 - 0.85 * fog.x)), 1.0);
 }
 )GLSL";
@@ -1369,9 +1369,9 @@ struct Bloom {
                 const float peak = std::max({r, g, b});
                 const float luma = .2126f * r + .7152f * g + .0722f * b;
                 const float sat = (peak - std::min({r, g, b})) / std::max(peak, .001f);
-                const float threshold = .94f * (1.f - sat) + .84f * sat;
-                const float weight = smooth(threshold, threshold + .14f, peak) *
-                                     smooth(.48f, .72f, luma) * smooth(.20f, .45f, sat);
+                const float threshold = .91f * (1.f - sat) + .77f * sat;
+                const float weight = smooth(threshold, threshold + .16f, peak) *
+                                     smooth(.32f, .56f, luma) * smooth(.18f, .40f, sat);
                 lut[i] = {byte(r * weight), byte(g * weight), byte(b * weight), 255};
             }
             if (allocate) {
