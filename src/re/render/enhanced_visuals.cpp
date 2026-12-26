@@ -19,6 +19,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <list>
+#include <limits>
 #include <numbers>
 #include <unordered_map>
 #include <utility>
@@ -2349,6 +2350,129 @@ struct SkyLightning {
 
 SkyLightning sky_lightning;
 
+struct ShockWaveEarthquake {
+    struct Track {
+        int id{};
+        std::uint32_t seed{};
+        std::uint64_t seen{};
+        double refraction_at{}, dust_at{}, foliage_at{};
+    };
+
+    std::array<Track, shock_wave_visual_capacity> tracks{};
+    std::optional<double> last_frame;
+    std::uint64_t frame{};
+    int team = -1;
+    float strength{};
+
+    void advance(std::span<const ShockWaveVisual> waves, const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        if (team != viewer) {
+            *this = {};
+            team = viewer;
+        }
+        const float dt = static_cast<float>(std::clamp(now - last_frame.value_or(now), 0., .1));
+        last_frame = now;
+        ++frame;
+        for (auto& track : tracks) {
+            if (track.seen && std::ranges::none_of(waves, [&](const auto& wave) {
+                    return wave.id == track.id && wave.remaining > 0;
+                })) track = {};
+        }
+
+        const float half_w = view.width * .5f, half_h = view.height * .5f;
+        const Point center{view.x + half_w, view.y + half_h};
+        float target_strength = 0.f;
+        for (const auto& wave : waves) {
+            if (wave.remaining <= 0) continue;
+            std::array<Point, 16> candidates{};
+            std::size_t count = 0;
+            float closest_distance = std::numeric_limits<float>::max();
+            Point closest{};
+            for (const auto& node : std::span(wave.nodes).first(wave.node_count)) {
+                if (!visible(node.x, node.y, viewer)) continue;
+                if (node.x >= view.x && node.x < view.x + view.width &&
+                    node.y >= view.y && node.y < view.y + view.height)
+                    candidates[count++] = {node.x, node.y};
+                const Point delta{node.x - center.x, node.y - center.y};
+                const float distance = delta.x * delta.x + delta.y * delta.y;
+                if (distance < closest_distance) {
+                    closest_distance = distance;
+                    closest = delta;
+                }
+            }
+            // A wave with no visible node inside the gameplay viewport cannot rumble or add debris.
+            if (!count) continue;
+            const float edge = std::max(std::abs(closest.x) / (half_w + 120.f),
+                                        std::abs(closest.y) / (half_h + 120.f));
+            const float coverage = std::clamp(wave.node_count / 5.f, .45f, 1.f);
+            target_strength = std::max(target_strength, std::clamp(1.f - edge, 0.f, 1.f) * coverage);
+
+            auto track = std::ranges::find_if(tracks, [&](const Track& entry) {
+                return entry.seen && entry.id == wave.id;
+            });
+            if (track == tracks.end()) {
+                track = std::ranges::find_if(tracks, [](const Track& entry) { return !entry.seen; });
+                if (track == tracks.end()) continue;
+                track->id = wave.id;
+                track->seed = static_cast<std::uint32_t>(wave.id) * 0x9E3779B9U;
+            }
+            const auto random = [&] { return weather_sample(++track->seed); };
+            const auto pick = [&] { return static_cast<std::size_t>(random() * count); };
+            if (!track->seen || track->seen + 1 != frame) {
+                // Offset the channels independently when waves enter view together.
+                track->refraction_at = now + .08 * random();
+                track->dust_at = now + .04 * random();
+                track->foliage_at = now + .07 * random();
+            }
+            track->seen = frame;
+            if (now >= track->refraction_at) {
+                const auto origin = candidates[pick()];
+                const double duration = std::lerp(.42, .52, static_cast<double>(random()));
+                const float radius = std::lerp(64.f, 88.f, random());
+                const float intensity = std::lerp(.65f, .85f, random());
+                detonations.vehicles.add({origin, origin, now, duration, 12.f, radius, 0.f, 0.f,
+                                          intensity, video_gl::BlastQuad::Shockwave, viewer});
+                track->refraction_at = now + std::lerp(.20, .26, static_cast<double>(random()));
+            }
+            if (now >= track->dust_at) {
+                const auto emit = [&](Point origin) {
+                    const Point velocity{std::lerp(-12.f, 12.f, random()), std::lerp(-10.f, -18.f, random())};
+                    battlefield.dust(origin, velocity, now, .55, 3.5f, 9.f, .24f, viewer);
+                };
+                const auto first = pick();
+                emit(candidates[first]);
+                if (count > 1 && random() < .5f) {
+                    const auto next = static_cast<std::size_t>(random() * (count - 1));
+                    emit(candidates[next + (next >= first)]);
+                }
+                track->dust_at = now + std::lerp(.08, .11, static_cast<double>(random()));
+            }
+            if (now >= track->foliage_at) {
+                const auto origin = candidates[pick()];
+                wildlife::notify_heavy_blast(static_cast<int>(origin.x), static_cast<int>(origin.y), .45f, 135.f, false);
+                track->foliage_at = now + std::lerp(.16, .20, static_cast<double>(random()));
+            }
+        }
+        const float rate = target_strength > strength ? 10.f : 7.f;
+        strength = std::lerp(strength, target_strength, 1.f - std::exp(-rate * dt));
+    }
+
+    Point offset(double now) const {
+        if (strength <= .015f) return {};
+        // Ease the subpixel tail to exactly zero rather than carrying an endless exponential.
+        const float tail = std::clamp((strength - .015f) / .12f, 0.f, 1.f);
+        const float gain = strength * tail * tail * (3.f - 2.f * tail);
+        const auto axis = [now](double low, double mid, double high, double phase) {
+            return static_cast<float>(.44 * std::sin(low * now + phase) +
+                                      .31 * std::sin(mid * now + phase + 1.7) +
+                                      .25 * std::sin(high * now + phase + 3.9));
+        };
+        return {2.35f * gain * axis(13.0, 29.7, 63.5, 0.),
+                2.00f * gain * axis(11.3, 34.1, 57.9, .8)};
+    }
+};
+
+ShockWaveEarthquake shock_wave_earthquake;
+
 void damage_smoke(Point center, float size, float opacity, double now, int team, int ordinal = 0,
                   double duration = 0., bool vehicle = false) {
     const float phase = weather_sample(static_cast<std::uint32_t>(vehicle ? next_vehicle_smoke : next_smoke) + 13);
@@ -2758,7 +2882,21 @@ Point shake_offset(std::span<const ShakeImpulse> impulses, double now) {
 }
 
 Point presentation_shake() {
-    return shake_offset(shakes, visual_seconds());
+    if (!::dk::enhanced_visuals) return {};
+    const double now = visual_seconds();
+    const auto blast = shake_offset(shakes, now);
+    const auto seismic = shock_wave_earthquake.offset(now);
+    const float knee = std::min(.20f * shake_cap, std::hypot(seismic.x, seismic.y));
+    if (knee == 0.f) return blast;
+    Point total{blast.x + seismic.x, blast.y + seismic.y};
+    const float length = std::hypot(total.x, total.y);
+    if (const float excess = length - (shake_cap - knee); excess > 0.f) {
+        // A quadratic knee meets the unchanged region and the cap with continuous slope.
+        const float limited = excess >= 2.f * knee ? shake_cap : length - excess * excess / (4.f * knee);
+        total.x *= limited / length;
+        total.y *= limited / length;
+    }
+    return total;
 }
 
 Biome detect_biome(std::string_view terrain, std::string_view palette) {
@@ -3208,6 +3346,7 @@ void reset() {
     detonations = {};
     abilities = {};
     sky_lightning.reset();
+    shock_wave_earthquake = {};
 #ifndef DARKREIGN_PORTMASTER
     daylight_start.reset();
     interference = {};
@@ -3478,6 +3617,7 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
         atmosphere::battlefield.advance(view, team, now);
         const auto waves = std::span(frame.shock_waves).first(frame.shock_wave_count);
         atmosphere::sky_lightning.advance(vortices, waves, view, team, now);
+        atmosphere::shock_wave_earthquake.advance(waves, view, team, now);
         frame.battlefield_sampled = true;
     }
     overlay.lights = atmosphere::collect_lights(team, world_x, world_y, width, height, now);
@@ -3710,6 +3850,7 @@ void clear_cache() {
     discard_frame();
     terrain_texels.clear();
     atmosphere::trails = {};
+    atmosphere::shock_wave_earthquake = {};
 }
 
 video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width, int height, int pitch) {

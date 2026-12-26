@@ -986,8 +986,8 @@ void check_battlefield_effects() {
         for (int x = 0; x < tiles; ++x) map_rows()[y][x].tile_variants = x >= 5 ? 0 : 1;
     }
 
-    const auto capture = [&](double sky_seconds = 0.) {
-        visuals::record_sky(clip, 0, 0, side, side, sky_seconds);
+    const auto capture = [&](double sky_seconds = 0., int camera_x = 0) {
+        visuals::record_sky(clip, camera_x, 0, side, side, sky_seconds);
         visuals::record_gameplay(0);
         visuals::capture_world(bitmap, clip);
         return visuals::prepare_overlay(pixels.data(), side, side, side);
@@ -1564,7 +1564,8 @@ void check_battlefield_effects() {
     overlay = capture();
     CHECK(overlay.vortex_lightning.size() >= 6 && overlay.vortex_lightning.size() <= 10);
     CHECK(overlay.lights.size() == 1 && overlay.lights.front().strict_fog);
-    CHECK(overlay.battlefield.size() >= 3 && overlay.battlefield.size() <= 5);
+    const auto wave_sparks = std::ranges::count_if(overlay.battlefield, &video_gl::LightQuad::additive);
+    CHECK(wave_sparks >= 3 && wave_sparks <= 5);
     const auto wave_trunk = overlay.vortex_lightning.front().vertices;
     CHECK(wave_trunk.size() == 34 && wave_trunk.front().y <= -24.f);
     CHECK(overlay.vortex_lightning[1].vertices.size() == wave_trunk.size());
@@ -1610,6 +1611,85 @@ void check_battlefield_effects() {
     std::this_thread::sleep_for(std::chrono::milliseconds(275));
     overlay = capture();
     CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+
+    reset();
+    shock_state.waves.front().remaining = 90 << 8;
+    shock_state.waves.front().active_nodes = 5;
+    nodes = {{fixed(58), fixed(70), 0, 0}, {fixed(66), fixed(90), 0, 1},
+             {fixed(92), fixed(92), 0, 2}, {fixed(105), fixed(102), 0, 3}, {fixed(116), fixed(114), 0, 4}};
+    CHECK(Swaves_ApplyArchive(shock_state));
+    const auto shake_length = [] {
+        const auto offset = presentation_shake();
+        return std::hypot(offset.x, offset.y);
+    };
+    capture(0., 117); // One node is just outside the viewport; it still cannot cause a quake.
+    std::this_thread::sleep_for(std::chrono::milliseconds(35));
+    CHECK(capture(0., 117).blasts.empty() && shake_length() == 0.f);
+    for (const auto& node : nodes)
+        low_fog_grids[0][(node.y >> 8) / 24][(node.x >> 8) / 24] = 0;
+    capture();
+    std::this_thread::sleep_for(std::chrono::milliseconds(35));
+    overlay = capture();
+    CHECK(overlay.blasts.empty() && overlay.battlefield.empty() && shake_length() == 0.f);
+    for (const auto& node : nodes)
+        low_fog_grids[0][(node.y >> 8) / 24][(node.x >> 8) / 24] = 0x8001;
+
+    reset();
+    capture();
+    CHECK(shake_length() == 0.f); // The first visible frame starts from rest.
+    float quake_peak = 0.f;
+    int rumbling_frames = 0;
+    std::size_t max_refractions = 0, max_dust = 0;
+    const auto at_node = [&](float x, float y, float lateral, float rise) {
+        return std::ranges::any_of(nodes, [&](const auto& node) {
+            const float dx = x - static_cast<float>(node.x >> 8);
+            const float dy = static_cast<float>(node.y >> 8) - y;
+            return std::abs(dx) <= lateral && dy >= 0.f && dy <= rise;
+        });
+    };
+    for (int i = 0; i < 17; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        if (i == 3)
+            for (int blast_index = 0; blast_index < 4; ++blast_index)
+                wildlife::notify_heavy_blast(96, 96, .95f, 115.f, true);
+        overlay = capture();
+        const float amplitude = shake_length();
+        CHECK(amplitude <= shake_cap + .001f);
+        if (i >= 5) rumbling_frames += amplitude > .08f;
+        quake_peak = std::max(amplitude, quake_peak);
+        for (const auto& quad : overlay.blasts) {
+            CHECK(quad.kind == video_gl::BlastQuad::Shockwave && at_node(quad.x, quad.y, 0.f, 0.f));
+            CHECK(quad.radius_x >= 12.f && quad.radius_x <= 88.f && quad.intensity >= .65f && quad.intensity <= .85f);
+        }
+        std::size_t dust = 0;
+        for (const auto& puff : overlay.battlefield) {
+            if (puff.additive) continue;
+            ++dust;
+            CHECK(at_node(puff.x, puff.y, 6.7f, 10.f) && puff.radius >= 3.5f && puff.radius <= 9.f);
+        }
+        max_refractions = std::max(max_refractions, overlay.blasts.size());
+        max_dust = std::max(max_dust, dust);
+    }
+    CHECK(rumbling_frames >= 10 && quake_peak >= .9f);
+    CHECK(max_refractions >= 2 && max_dust >= 3);
+    CHECK(std::ranges::any_of(wildlife::active_waves(), [&](const auto& tremor) {
+        return tremor.radius == 135.f && at_node(tremor.origin.x, tremor.origin.y, 0.f, 0.f);
+    }));
+
+    shock_state.waves.front().remaining = 0;
+    CHECK(Swaves_ApplyArchive(shock_state));
+    capture();
+    CHECK(shake_length() > 0.f);
+    float early_decay = 0.f, late_decay = 0.f;
+    for (int i = 0; i < 23; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        overlay = capture();
+        const float amplitude = shake_length();
+        if (i < 4) early_decay = std::max(early_decay, amplitude);
+        if (i >= 13) late_decay = std::max(late_decay, amplitude);
+    }
+    CHECK(early_decay > late_decay + .15f && late_decay < .16f && shake_length() == 0.f);
+    CHECK(overlay.blasts.empty() && overlay.battlefield.empty());
     Swaves_ClearArchiveState();
     projectile_head_storage = previous_projectiles;
 
