@@ -236,10 +236,12 @@ void VORTEX_UpdateDisplay() {
         return;
     }
     GLL_First(effects());
-    const double rotation_steps = spin_clock.advance(VortexSpinClock::Clock::now());
+    const bool paused = ::dk::g_video_state == 4 || ::dk::tactics_run_options.paused;
+    const double rotation_steps = spin_clock.advance(VortexSpinClock::Clock::now(), paused);
     while (have_effect()) {
         auto* vortex = static_cast<VORTEX_EFFECT*>(GLL_Get(effects()));
-        VORTEX_apply_effect(vortex, static_cast<float>(vortex->rotation * rotation_steps));
+        VORTEX_apply_effect(vortex, static_cast<float>(
+            VortexSpinDelta(vortex->rotation, rotation_steps, original_data::vortex_pi)));
         GLL_Next(effects());
     }
 }

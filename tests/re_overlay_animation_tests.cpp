@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <limits>
+#include <numbers>
 
 #define CHECK(expression) do { \
     if (!(expression)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expression); return 1; } \
@@ -58,17 +59,27 @@ int test_map_tile_animation(int refresh) {
 
 int test_vortex_spin(int refresh) {
     dk::VortexSpinClock clock;
-    constexpr double rotation = -0.2;
-    CHECK(clock.advance(frame_time(0, refresh)) == 0.0);
+    constexpr double pi = std::numbers::pi_v<double>;
+    constexpr double rotation = -0.05;
+    constexpr auto wrapped = static_cast<float>(2.0 * pi + rotation);
+    CHECK(clock.advance(frame_time(0, refresh), false) == 0.0);
     double angle{};
     for (int frame = 1; frame <= refresh; ++frame) {
-        angle += rotation * clock.advance(frame_time(frame, refresh));
+        const double steps = clock.advance(frame_time(frame, refresh), false);
+        const double delta = dk::VortexSpinDelta(wrapped, steps, pi);
+        CHECK(std::abs(delta - rotation * 25.0 / refresh) < 1e-6);
+        angle += delta;
         CHECK(std::abs(angle - rotation * 25.0 * frame / refresh) < 1e-5);
     }
-    CHECK(clock.advance(frame_time(10 * refresh, refresh)) == 2.5);
-    CHECK(clock.advance(frame_time(10 * refresh, refresh)) == 0.0);
+    CHECK(clock.advance(frame_time(10 * refresh, refresh), false) == 2.5);
+    CHECK(clock.advance(frame_time(10 * refresh, refresh), false) == 0.0);
+    CHECK(clock.advance(frame_time(11 * refresh, refresh), true) == 0.0);
+    CHECK(clock.advance(frame_time(20 * refresh, refresh), true) == 0.0);
+    CHECK(clock.advance(frame_time(20 * refresh + 1, refresh), false) == 0.0);
+    const double resumed = clock.advance(frame_time(20 * refresh + 2, refresh), false);
+    CHECK(std::abs(resumed - 25.0 / refresh) < 1e-6);
     clock.reset();
-    CHECK(clock.advance(frame_time(20 * refresh, refresh)) == 0.0);
+    CHECK(clock.advance(frame_time(21 * refresh, refresh), false) == 0.0);
     return 0;
 }
 
