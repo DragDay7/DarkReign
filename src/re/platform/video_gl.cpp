@@ -974,13 +974,13 @@ void main() {
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
         float water = texture2D(u_water, (p - u_water_origin) / (24.0 * u_water_size)).r;
         if (water > 0.05) {
-            float a = texture2D(u_noise, noise_p / vec2(58.0, 38.0) + u_wave_a).r;
+            float a = texture2D(u_noise, noise_p / vec2(67.0, 28.0) + u_wave_a).r;
             float b = texture2D(u_noise, noise_p / vec2(39.0, 53.0) + u_wave_b).a;
             float wave = 0.6 * a + 0.4 * b;
             float sun = (1.0 - cloud) * (1.0 - fog.x) * (1.0 - fog.y);
             float ripple = smoothstep(0.45, 0.66, wave);
-            float glint = smoothstep(0.70, 0.86, wave);
-            float shimmer = smoothstep(0.05, 0.95, water) * sun * (0.045 * ripple + 0.065 * glint);
+            float glint = smoothstep(0.58, 0.75, wave);
+            float shimmer = smoothstep(0.05, 0.95, water) * sun * (0.045 * ripple + 0.14 * glint);
             rgb = mix(rgb, mix(vec3(0.34, 0.62, 0.76), vec3(0.78, 0.91, 0.99), glint), shimmer);
             alpha += (1.0 - alpha) * shimmer;
         }
@@ -1813,8 +1813,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     if (overlay.water) {
         vec(11, overlay.water_origin.x, overlay.water_origin.y);
         const double seconds = overlay.cloud_seconds, wx = overlay.world_origin.x, wy = overlay.world_origin.y;
-        phase(13, (wx + 5.5 * seconds) / 58., (wy - 2.5 * seconds) / 38.);
-        phase(14, (wx - 3.5 * seconds) / 39. + 21., (wy + 5.0 * seconds) / 53. - 34.);
+        phase(13, (wx + 14. * seconds) / 67., (wy - 6. * seconds) / 28.);
+        phase(14, (wx - 9. * seconds) / 39. + 21., (wy + 13. * seconds) / 53. - 34.);
     }
     api.glEnable(GL_BLEND);
     api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
