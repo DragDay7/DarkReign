@@ -104,6 +104,8 @@ inline auto& current_game_type() noexcept { return ::dk::g_scenario_directory_ty
 inline const char*& save_trace_file() noexcept { return ::dk::g_trace_file; }
 inline int& save_trace_line() noexcept { return ::dk::g_trace_line; }
 std::vector<PrereqPermissionState> saved_permissions;
+using ConstructQueue = std::vector<std::pair<int, int>>;
+static ConstructQueue saved_construct_queue;
 
 bool expansion_campaign_selected() {
     return campaign_mode_word() != 0;
@@ -714,6 +716,56 @@ bool read_projectiles_section(CFILE* file, ProjectileArchive& state) {
     return reader.good() && reader.edition_flags() == 0 && Projectile_ReadArchive(reader, state);
 }
 
+constexpr std::uint32_t construct_queue_tag = 0x45555143; // CQUE
+constexpr std::uint32_t construct_queue_limit = 80; // unitmisc.cpp queue capacity
+constexpr std::uint32_t construct_queue_section_limit = 12 + 4 + 4 + 8 * construct_queue_limit;
+
+bool at_file_end(CFILE* file) {
+    return std::feof(file->stream) && !std::ferror(file->stream);
+}
+
+bool write_construct_queue(CFILE* file) {
+    if (saved_construct_queue.size() > construct_queue_limit) return false;
+    SaveWriter writer(0);
+    writer.write_u32(construct_queue_tag);
+    writer.write_u32(static_cast<std::uint32_t>(saved_construct_queue.size()));
+    for (const auto& [type, building] : saved_construct_queue) {
+        writer.write_i32(type);
+        writer.write_i32(building);
+    }
+    return write_sized_section(file, writer, construct_queue_section_limit);
+}
+
+bool read_construct_queue(CFILE* file, ConstructQueue& queue) {
+    const int first = std::fgetc(file->stream);
+    if (first == EOF) return at_file_end(file); // Saves written before the queue section.
+    if (std::ungetc(first, file->stream) == EOF) return false;
+    const auto bytes = read_sized_section(file, construct_queue_section_limit);
+    SaveReader reader(bytes);
+    if (!reader.good() || reader.edition_flags() != 0 || reader.read_u32() != construct_queue_tag) return false;
+    const auto count = reader.read_u32();
+    if (!reader.good() || count > construct_queue_limit) return false;
+    ConstructQueue entries;
+    entries.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const int type = reader.read_i32();
+        const int building = reader.read_i32();
+        entries.emplace_back(type, building);
+    }
+    if (!reader.at_end() || std::fgetc(file->stream) != EOF || !at_file_end(file)) return false;
+    queue.swap(entries);
+    return true;
+}
+
+bool has_live_building(int id) {
+    for (const auto& team : teams()) {
+        for (const BUILDING* building = team.building_head; building; building = building->team_next) {
+            if (building->id == id) return true;
+        }
+    }
+    return false;
+}
+
 template<class Visit>
 void visit_tactics_fields(TacticsSaveState& state, Visit visit) {
     visit(state.reserved);
@@ -742,6 +794,7 @@ void initialize_mode() {
 }
 
 void reset() {
+    saved_construct_queue.clear();
     for (auto& type : save_types()) {
         type.written = 0;
         type.read = 0;
@@ -3042,6 +3095,10 @@ void Save_PreSave() {
     log(0x526, original_data::str_005EF0A4, original_data::str_005EF0C8);
     saved_permissions.resize(PREREQ_PermissionRowCount());
     PREREQ_CapturePermissions(saved_permissions);
+    saved_construct_queue.clear();
+    for (int i = 0, type, building; Units_ReadConstructQueueEntry(i, type, building); ++i) {
+        saved_construct_queue.emplace_back(type, building);
+    }
     Units_ClearConstructQueue();
     Path_CleanUp();
     PREREQ_Done();
@@ -3077,6 +3134,14 @@ void Save_PostSave() {
     PREREQ_ApplyPermissions(saved_permissions);
     for (std::uint8_t team = 0; team < 9; ++team) PREREQ_Update(team);
     saved_permissions.clear();
+    Units_ClearConstructQueue();
+    for (const auto& [type, building] : saved_construct_queue) {
+        if (type >= 0 && type < Units_UnitTypeCount() &&
+            (building == -1 || (building >= 0 && has_live_building(building)))) {
+            Units_AddToConstructQueue(type, building);
+        }
+    }
+    saved_construct_queue.clear();
     IGI_TriggerInterfaceEvent(1);
 }
 
@@ -3095,7 +3160,8 @@ int Save_WriteMain(CFILE* file) {
         check_save_stage(file, "gameplay globals", write_gameplay_globals(file)) &&
         check_save_stage(file, "map cells", write_map_cells(file)) &&
         write_effect_sections(file) && write_orders_section(file) &&
-        write_projectiles_section(file) && Save_WriteBlockList(file);
+        write_projectiles_section(file) && Save_WriteBlockList(file) &&
+        check_save_stage(file, "construction queue", write_construct_queue(file));
     SaveBlock_Shutdown();
     Save_PostSave();
     log(0x5D0, original_data::str_005EF1FC, original_data::str_005EF220);
@@ -3142,11 +3208,17 @@ int Save_ReadMain(CFILE* file) {
     SaveBlock_Stats();
     SaveBlock_Discard();
     if (!Save_ReadBlockList(file)) {
+        saved_construct_queue.clear();
         SaveBlock_Discard();
         SaveBlock_Shutdown();
         save_mode() |= saving;
         return 0;
     }
+    ConstructQueue construct_queue;
+    const bool construct_queue_valid = read_construct_queue(file, construct_queue);
+    // The block list has installed live records. Finish restoring them even if
+    // the trailer is corrupt, but never install entries from a bad trailer.
+    saved_construct_queue.swap(construct_queue);
     SaveBlock_Stats();
     const bool projectiles_restored = Projectile_ApplyArchive(projectiles);
     const bool vortices_restored = projectiles_restored && VORTEX_ApplyArchive(vortices);
@@ -3173,7 +3245,7 @@ int Save_ReadMain(CFILE* file) {
     const int bottom = map_height() - 1;
     Map_DirtyArea(0, 0, map_width() - 1, bottom);
     IGI_CalcGroupsFromUnitData();
-    return vortices_restored && waves_restored && search_restored && orders_restored ? 1 : 0;
+    return construct_queue_valid && vortices_restored && waves_restored && search_restored && orders_restored ? 1 : 0;
 }
 
 int Save_WriteHeader(CFILE* file, int shell_only) {

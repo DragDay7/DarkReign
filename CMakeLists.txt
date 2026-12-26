@@ -497,6 +497,19 @@ if(UNIX AND NOT DARKREIGN_PORTMASTER)
         "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=1;MESA_GLES_VERSION_OVERRIDE=2.0")
 endif()
 
+if(NOT DARKREIGN_PORTMASTER)
+    foreach(test IN ITEMS re-save-roundtrip-tests re-save-overwrite-tests)
+        string(REPLACE "-" "_" test_source "${test}")
+        add_executable(${test} "tests/${test_source}.cpp")
+        target_link_libraries(${test} PRIVATE darkreign-engine darkreign-instant-objects
+            darkreign-editor-objects)
+        target_compile_definitions(${test} PRIVATE DARKREIGN_TEST_ORIGINAL_EXE="${campaign_test_exe}")
+    endforeach()
+    add_test(NAME re-save-roundtrip-tests COMMAND re-save-roundtrip-tests)
+    add_test(NAME re-save-overwrite-tests COMMAND re-save-overwrite-tests
+        "${CMAKE_CURRENT_BINARY_DIR}/re-save-overwrite-scratch")
+endif()
+
 if(WIN32)
 add_executable(re-net-tests tests/re_net_tests.cpp)
 target_link_libraries(re-net-tests PRIVATE darkreign-engine darkreign-instant-objects
@@ -523,12 +536,6 @@ target_link_libraries(re-instant-desktop-tests PRIVATE winmm)
 target_compile_definitions(re-instant-desktop-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 add_executable(re-layout-tests tests/re_layout_tests.cpp)
-add_executable(re-save-roundtrip-tests tests/re_save_roundtrip_tests.cpp)
-target_link_libraries(re-save-roundtrip-tests PRIVATE darkreign-engine darkreign-instant-objects
-    darkreign-editor-objects)
-add_executable(re-save-overwrite-tests tests/re_save_overwrite_tests.cpp)
-target_link_libraries(re-save-overwrite-tests PRIVATE darkreign-engine darkreign-instant-objects
-    darkreign-editor-objects)
 target_link_libraries(re-layout-tests PRIVATE darkreign-engine darkreign-instant-objects
     darkreign-editor-objects)
 
@@ -551,7 +558,7 @@ foreach(test IN ITEMS re-editor-tests re-instant-desktop-tests re-standalone-dat
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endforeach()
 foreach(test IN ITEMS re-editor-tests re-instant-desktop-tests re-standalone-data-tests re-layout-tests
-    re-gl-present-tests re-dynamic-viewport-tests re-save-roundtrip-tests re-save-overwrite-tests)
+    re-gl-present-tests re-dynamic-viewport-tests)
     target_compile_definitions(${test} PRIVATE DARKREIGN_TEST_ORIGINAL_EXE="${test_original_exe}")
 endforeach()
 
@@ -567,10 +574,8 @@ foreach(target IN LISTS project_targets)
     endif()
 endforeach()
 
-add_test(NAME re-save-overwrite-tests COMMAND re-save-overwrite-tests
-    "${CMAKE_CURRENT_BINARY_DIR}/re-save-overwrite-scratch")
 add_test(NAME re-dynamic-viewport-tests COMMAND re-dynamic-viewport-tests)
-foreach(test IN ITEMS re-layout-tests re-gl-present-tests re-standalone-data-tests re-instant-desktop-tests re-editor-tests re-save-roundtrip-tests)
+foreach(test IN ITEMS re-layout-tests re-gl-present-tests re-standalone-data-tests re-instant-desktop-tests re-editor-tests)
     add_test(NAME ${test} COMMAND ${test})
 endforeach()
 # The desktop fixture opens the shipped preview via a repository-relative path.

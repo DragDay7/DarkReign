@@ -23,7 +23,10 @@
 #include "ai/aibuild.h"
 #include "render/sortdisp.h"
 #include "sim/unitlist.h"
+#include "sim/unitmisc.h"
+#include "sim/prereq.h"
 #include "sim/weapon.h"
+#include "world/mapgrid.h"
 
 #include <algorithm>
 #include <array>
@@ -31,8 +34,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "platform/dk_platform_posix.h"
+#include <unistd.h>
+#endif
 
 namespace dk {
 void standalone_startup_stage(const char*) {}
@@ -43,6 +52,15 @@ namespace {
 #define CHECK(expression) do { \
     if (!(expression)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expression); std::abort(); } \
 } while (false)
+
+std::string save_path(const char* label) {
+#ifdef _WIN32
+    const auto pid = GetCurrentProcessId();
+#else
+    const auto pid = getpid();
+#endif
+    return std::string("re-save-") + label + "-" + std::to_string(pid) + ".sav";
+}
 
 enum Tag : std::uint32_t { unit = 1, building, order };
 
@@ -210,7 +228,7 @@ void embedded_object_round_trip() {
 }
 
 void shell_progress_round_trip() {
-    const auto path = "re-save-progress-" + std::to_string(GetCurrentProcessId()) + ".sav";
+    const auto path = save_path("progress");
     dk::shell_progress = {};
     dk::shell_progress.progress_only = 1;
     dk::shell_progress.mission_unlocked = 203;
@@ -609,7 +627,7 @@ void linked_records_round_trip() {
     dk::END_TREE tree{&states, 1, 20, 200, description};
     auto* tree_root = &tree;
 
-    const auto path = "re-save-linked-" + std::to_string(GetCurrentProcessId()) + ".sav";
+    const auto path = save_path("linked");
     auto* file = dk::Cfile_Construct();
     CHECK(file && dk::Cfile_Create(file, path.c_str(), 0));
     dk::SavePtr_Init();
@@ -937,7 +955,7 @@ void overlay_explosion_round_trip() {
     overlay.explosion = {&explosion, explosion.id};
     overlay.element = &element;
 
-    const auto path = "re-save-effects-" + std::to_string(GetCurrentProcessId()) + ".sav";
+    const auto path = save_path("effects");
     auto* file = dk::Cfile_Construct();
     CHECK(file && dk::Cfile_Create(file, path.c_str(), 0));
     const auto register_roots = [&] {
@@ -1198,7 +1216,7 @@ void fog_grids_round_trip() {
 }
 
 void truncated_gameplay_keeps_live_state() {
-    const auto path = "re-save-truncated-" + std::to_string(GetCurrentProcessId()) + ".sav";
+    const auto path = save_path("truncated");
     auto* file = dk::Cfile_Construct();
     CHECK(file && dk::Cfile_Create(file, path.c_str(), 0));
     dk::g_single_player = 1;
@@ -1229,10 +1247,115 @@ void discard_shared_allocation_once() {
     dk::SaveBlock_Shutdown();
 }
 
+void construct_queue_round_trip() {
+    using namespace dk;
+
+    // A one-cell live map with one unit type and one production building.
+    MAPCELL map_cell{};
+    MAPCELL* map_data[]{&map_cell};
+    PATH_CELL path_cell{};
+    PATH_CELL* path_data[]{&path_cell};
+    std::uint32_t frontier_entries[2]{};
+    PATH_FRONTIER frontier{0, 1, frontier_entries};
+    std::uint8_t pixel{}, row_mark{};
+    g_map_width = g_map_height = 1;
+    map_rows() = map_data;
+    path_cell_rows() = path_data;
+    path_frontier() = &frontier;
+    path_search_state.row_marks = &row_mark;
+    igi_minimap.pixels = &pixel;
+    Mapgrid_Init();
+    Fog_Init(0, "", 0, 0);
+    Region_Init();
+    Sortdisp_Init();
+    Orders_Init();
+    Units_InitConstructQueues();
+
+    auto& unit_type = unit_types()[0];
+    unit_type = {};
+    unit_type.prerequisite_id = unit_type.equivalence_id = 1;
+    unit_type_count() = 1;
+    BUILDING_TYPE building_type{};
+    building_type.prerequisite_id = building_type.equivalence_id = 2;
+    native_building_types() = &building_type;
+    native_building_type_count() = 1;
+    PREREQ_Init();
+
+    auto* factory = static_cast<BUILDING*>(dk_calloc(1, sizeof(BUILDING)));
+    CHECK(factory);
+    constexpr int factory_id = 42;
+    factory->id = factory_id;
+    factory->type = &building_type;
+    teams()[0].building_head = factory;
+    teams()[0].relations[0] = 1;
+    Mapgrid_PutBuilding(factory, 0, 0);
+
+    std::strcpy(scenario_paths.name, "queue-test");
+    g_original_authorized = 1;
+    igi_build_panel.mode = -1; // No HUD widgets in this fixture.
+    shell_progress = {};
+    shell_progress.scenario_mode = 0xEB;
+    const auto path = save_path("construct-queue");
+    const auto check_queue = [&](bool populated) {
+        int type{}, building{};
+        if (populated) {
+            CHECK(Units_ReadConstructQueueEntry(0, type, building) && type == 0 && building == -1);
+            CHECK(Units_ReadConstructQueueEntry(1, type, building) && type == 0 && building == factory_id);
+        }
+        CHECK(!Units_ReadConstructQueueEntry(populated ? 2 : 0, type, building));
+        CHECK(Units_NumberOnConstructQueue(0) == (populated ? 2 : 0));
+        CHECK(Units_NumberOnConstructQueueForBuilding(0, -1) == (populated ? 1 : 0));
+        CHECK(Units_NumberOnConstructQueueForBuilding(0, factory_id) == (populated ? 1 : 0));
+    };
+
+    CHECK(Units_AddToConstructQueue(0, -1) && Units_AddToConstructQueue(0, factory_id));
+    CHECK(Save_WriteGame(path.c_str(), 0));
+    check_queue(true);
+
+    Units_ClearConstructQueue();
+    CHECK(Units_AddToConstructQueue(0, factory_id));
+    CHECK(Save_ReadGame(path.c_str(), 1) == 0);
+    CHECK(teams()[0].building_head && teams()[0].building_head->id == factory_id);
+    check_queue(true);
+
+    const auto size = std::filesystem::file_size(path);
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::app);
+        output.put('\0');
+        output.close();
+        CHECK(!output.fail());
+    }
+    CHECK(Save_ReadGame(path.c_str(), 1) == 1); // Bytes after a valid trailer.
+    std::filesystem::resize_file(path, size - 1);
+    CHECK(Save_ReadGame(path.c_str(), 1) == 1); // Truncated trailer.
+
+    constexpr auto trailer_size = 4 + 12 + 4 + 4 + 2 * 8; // Size, DRSV header, tag, count, entries.
+    CHECK(size >= trailer_size);
+    std::filesystem::resize_file(path, size - trailer_size);
+    CHECK(Units_AddToConstructQueue(0, -1));
+    CHECK(Save_ReadGame(path.c_str(), 1) == 0); // Save from before the trailer was added.
+    check_queue(false);
+    CHECK(std::remove(path.c_str()) == 0);
+
+    Mapgrid_RemoveBuilding(teams()[0].building_head, 0, 0);
+    void* allocation = teams()[0].building_head;
+    dk_free(&allocation);
+    teams()[0].building_head = nullptr;
+    PREREQ_Done();
+    Orders_Close();
+    Sortdisp_FreeLists();
+    Region_Shutdown();
+    Fog_Done();
+    Mapgrid_Done();
+}
+
 } // namespace
 
 int main() {
     if (!LoadTestOriginalData(DARKREIGN_TEST_ORIGINAL_EXE)) return 1;
+#ifndef _WIN32
+    dk::posix::ConfigureRoots(".", ".", ".");
+#endif
     round_trip();
     rejects_bad_data();
     embedded_object_round_trip();
@@ -1250,4 +1373,5 @@ int main() {
     fog_grids_round_trip();
     truncated_gameplay_keeps_live_state();
     discard_shared_allocation_once();
+    construct_queue_round_trip();
 }
