@@ -14,6 +14,7 @@
 
 #include "world/cre.h"
 #include "core/dk_globals.h"
+#include "render/enhanced_visuals.h"
 #include "render/expl.h"
 #include "world/fog.h"
 #include "audio/gamemsg.h"
@@ -841,6 +842,8 @@ void Units_SetHitpoints(UNIT* unit, int hitpoints) {
     const int current = times100(hitpoints) / maximum;
     const int previous = times100(unit->hp) / maximum;
     trigger_health(unit, previous, current);
+    if (::dk::enhanced_visuals && unit->hp > 0 && hitpoints <= 0)
+        atmosphere::notify_unit_destroyed(*unit);
     unit->hp = hitpoints;
 }
 

@@ -1048,11 +1048,11 @@ void notify_heavy_blast(int x, int y, float power) {
     }
 }
 
-void notify_heavy_blast(int x, int y, float power, float radius) {
+void notify_heavy_blast(int x, int y, float power, float radius, bool shake) {
     if (!::dk::enhanced_visuals || !visible(x, y)) return;
     const double now = visual_seconds();
     scene().blast({static_cast<float>(x), static_cast<float>(y)}, power, now, radius);
-    atmosphere::queue_blast_shake(power, x, y, now);
+    if (shake) atmosphere::queue_blast_shake(power, x, y, now);
 }
 
 void observe_tree(int x, int y, float canopy) {
@@ -1113,11 +1113,15 @@ constexpr std::size_t blast_pulse_capacity = 16, cooling_pulse_capacity = 4;
 constexpr std::size_t completion_capacity = 8;
 constexpr double shake_duration = .28;
 std::array<LightPulse, light_capacity> pulses{};
+std::array<LightPulse, 6> vehicle_flashes{};
+std::array<LightPulse, 2> vehicle_embers{};
+std::size_t next_vehicle_flash{}, next_vehicle_ember{};
 std::array<ShakeImpulse, 8> shakes{};
 std::array<video_gl::LightQuad, light_capacity> light_quads{};
 std::array<SmokePuff, smoke_capacity> smoke_puffs{};
+std::array<SmokePuff, 8> vehicle_smoke{};
 std::array<video_gl::SmokeQuad, smoke_capacity> smoke_quads{};
-std::size_t next_smoke{};
+std::size_t next_smoke{}, next_vehicle_smoke{};
 
 bool visible(float x, float y, int team);
 
@@ -1143,19 +1147,23 @@ void spawn_smoke(int x, int y, float power, double now) {
 std::span<const video_gl::SmokeQuad> collect_smoke(int team, int world_x, int world_y, int width, int height,
                                                    double now) {
     std::size_t count = 0;
-    for (std::size_t i = 0; i < smoke_capacity; ++i) {
-        const auto& puff = smoke_puffs[(next_smoke + i) % smoke_capacity];
-        const auto pose = smoke_pose(puff, now);
-        if (!pose) continue;
-        const auto [center, radius, opacity] = *pose;
-        const bool strict = puff.viewer >= 0;
-        if (strict && (puff.viewer != team || !visible(puff.emitter.x, puff.emitter.y, team) ||
-                       !visible(center.x, center.y, team))) continue;
-        const float x = center.x - world_x, y = center.y - world_y;
-        if (x + radius <= 0.f || x - radius >= width || y + radius <= 0.f || y - radius >= height) continue;
-        smoke_quads[count++] = {x, y, radius, opacity, puff.phase + static_cast<float>(now - puff.start) * .04f,
-                                strict};
-    }
+    const auto collect = [&](const auto& pool, std::size_t next) {
+        for (std::size_t i = 0; i < pool.size() && count < smoke_quads.size(); ++i) {
+            const auto& puff = pool[(next + i) % pool.size()];
+            const auto pose = smoke_pose(puff, now);
+            if (!pose) continue;
+            const auto [center, radius, opacity] = *pose;
+            const bool strict = puff.viewer >= 0;
+            if (strict && (puff.viewer != team || !visible(puff.emitter.x, puff.emitter.y, team) ||
+                           !visible(center.x, center.y, team))) continue;
+            const float x = center.x - world_x, y = center.y - world_y;
+            if (x + radius <= 0.f || x - radius >= width || y + radius <= 0.f || y - radius >= height) continue;
+            smoke_quads[count++] = {x, y, radius, opacity, puff.phase + static_cast<float>(now - puff.start) * .04f,
+                                    strict};
+        }
+    };
+    collect(smoke_puffs, next_smoke);
+    collect(vehicle_smoke, next_vehicle_smoke);
     return {smoke_quads.data(), count};
 }
 std::size_t next_pulse{}, next_cooling{}, next_local{}, next_shake{};
@@ -1259,7 +1267,7 @@ std::string_view name_view(const char (&name)[N]) {
     return {name, static_cast<std::size_t>(std::find(std::begin(name), std::end(name), '\0') - std::begin(name))};
 }
 
-constexpr std::size_t trail_capacity = 64, trail_point_capacity = 14, building_debris_draw_cap = 36;
+constexpr std::size_t trail_capacity = 64, trail_point_capacity = 14, destruction_debris_draw_cap = 36;
 constexpr double trail_lifetime(TrailKind kind) {
     if (kind == TrailKind::Tracer) return .085;
     return kind == TrailKind::Energy ? .14 : kind == TrailKind::FierySmoke ? 1.2 : 1.1;
@@ -1305,7 +1313,7 @@ bool visible_segment(Point from, Point to, int team) {
 struct Trails {
     std::array<ProjectileTrail, trail_capacity> pool{};
     std::array<std::array<video_gl::TrailVertex, 2 * trail_point_capacity>, trail_capacity> vertices{};
-    std::array<video_gl::TrailRibbon, trail_capacity + building_debris_draw_cap> ribbons{};
+    std::array<video_gl::TrailRibbon, trail_capacity + destruction_debris_draw_cap> ribbons{};
     int team = -1;
     double now{};
 
@@ -1458,22 +1466,22 @@ bool welding(const BUILDING& building) {
     return constructing(building.category) || (building.hp > 0 && building.category == 0 && building.repairing);
 }
 
-struct BuildingBounds {
+struct SpriteBounds {
     Point center;
     float half_width, half_height;
 };
 
-std::optional<BuildingBounds> sprite_bounds(const DISPLAY_ELEMENT* element, bool interpolated = false) {
+std::optional<SpriteBounds> sprite_bounds(const DISPLAY_ELEMENT* element, bool interpolated = false) {
     if (!element || !element->sprite) return std::nullopt;
     int left{}, top{}, right{}, bottom{};
     Sortdisp_GetExtent(element, &left, &top, &right, &bottom);
     if (right <= left || bottom <= top) return std::nullopt;
     const auto offset = interpolated ? motion::offset(element) : motion::Position{};
-    return BuildingBounds{{left + (right - left) * .5f + offset.x, top + (bottom - top) * .5f + offset.y},
-                          (right - left) * .5f, (bottom - top) * .5f};
+    return SpriteBounds{{left + (right - left) * .5f + offset.x, top + (bottom - top) * .5f + offset.y},
+                        (right - left) * .5f, (bottom - top) * .5f};
 }
 
-std::optional<BuildingBounds> building_sprite_bounds(const BUILDING& building, bool on_screen = false) {
+std::optional<SpriteBounds> building_sprite_bounds(const BUILDING& building, bool on_screen = false) {
     // The body is on overlay 1. Overlay 0 may be all that's available.
     for (const auto* overlay : {building.overlays[1], building.overlays[0]}) {
         const auto* element = overlay ? overlay->element : nullptr;
@@ -1483,7 +1491,7 @@ std::optional<BuildingBounds> building_sprite_bounds(const BUILDING& building, b
     return std::nullopt;
 }
 
-BuildingBounds building_bounds(const BUILDING& building) {
+SpriteBounds building_bounds(const BUILDING& building) {
     if (const auto bounds = building_sprite_bounds(building)) return *bounds;
     // Without a sprite, keep the footprint estimate centered on the hotspot.
     const auto* footprint = building.type->footprint;
@@ -1513,7 +1521,7 @@ bool intersects(Point center, float radius, const GRAPH_CLIP_RECT& view) {
     return intersects(center, radius, radius, view);
 }
 
-struct BuildingBlast {
+struct DestructionBlast {
     enum Kind { Dome, Shockwave };
     Point emitter, origin;
     double start{}, duration{};
@@ -1522,85 +1530,103 @@ struct BuildingBlast {
     int viewer = -1;
 };
 
-struct BuildingDetonations {
+template<std::size_t BlastCapacity, std::size_t DebrisCapacity>
+struct DetonationLayer {
     struct Debris { WeldingSpark arc; int viewer = -1; };
-    std::array<BuildingBlast, video_gl::blast_capacity> pool{};
-    std::array<Debris, 64> debris{};
-    std::array<video_gl::BlastQuad, video_gl::blast_capacity> quads{};
-    std::array<std::array<video_gl::TrailVertex, 4>, building_debris_draw_cap> streaks{};
-    std::array<video_gl::TrailRibbon, building_debris_draw_cap> ribbons{};
+    std::array<DestructionBlast, BlastCapacity> pool{};
+    std::array<Debris, DebrisCapacity> debris{};
     std::size_t next_blast{}, next_debris{};
 
-    void add(BuildingBlast blast) {
-        blast.seed = weather_sample(static_cast<std::uint32_t>(next_blast) + 311);
+    void add(DestructionBlast blast) {
+        blast.seed = weather_sample(static_cast<std::uint32_t>(next_blast) + 311 + BlastCapacity);
         pool[next_blast] = blast;
         next_blast = (next_blast + 1) % pool.size();
     }
 
-    void burst(Point center, float scale, double now, int viewer) {
-        const int count = 10 + static_cast<int>(std::lround(8.f * scale));
+    void burst(Point center, int count, float speed, float lift, double duration, double now, int viewer) {
         for (int i = 0; i < count; ++i) {
             const float phase = weather_sample(static_cast<std::uint32_t>(next_debris) + 143);
             const float angle = 2.f * std::numbers::pi_v<float> * (i + phase * .6f) / count;
-            const float speed = std::lerp(75.f, 155.f, scale) * std::lerp(.60f, 1.f, phase);
-            const Point velocity{std::cos(angle) * speed, std::sin(angle) * speed * .50f - 43.f};
-            debris[next_debris] = {{center, center, velocity, now, .56 + phase * .30}, viewer};
+            const float speed_at_phase = speed * std::lerp(.60f, 1.f, phase);
+            const Point velocity{std::cos(angle) * speed_at_phase, std::sin(angle) * speed_at_phase * .50f - lift};
+            debris[next_debris] = {{center, center, velocity, now, duration * (.66 + phase * .34)}, viewer};
             next_debris = (next_debris + 1) % debris.size();
         }
     }
+};
+
+struct Detonations {
+    // Reserve the entire original building budget. A vehicle burst can never overwrite it.
+    static constexpr std::size_t vehicle_capacity = 8;
+    DetonationLayer<video_gl::blast_capacity - vehicle_capacity, 64> buildings;
+    DetonationLayer<vehicle_capacity, 36> vehicles;
+    std::array<video_gl::BlastQuad, video_gl::blast_capacity> quads{};
+    std::array<std::array<video_gl::TrailVertex, 4>, destruction_debris_draw_cap> streaks{};
+    std::array<video_gl::TrailRibbon, destruction_debris_draw_cap> ribbons{};
 
     std::span<const video_gl::BlastQuad> collect(const GRAPH_CLIP_RECT& view, int viewer, double now) {
         std::size_t count = 0;
-        for (std::size_t i = 0; i < pool.size(); ++i) {
-            const auto& blast = pool[(next_blast + i) % pool.size()];
-            const double seconds = now - blast.start;
-            if (blast.viewer != viewer || seconds < 0. || seconds >= blast.duration ||
-                !visible(blast.emitter.x, blast.emitter.y, viewer)) continue;
-            const float age = static_cast<float>(seconds / blast.duration);
-            const float growth = 1.f - (1.f - age) * (1.f - age);
-            const float rx = std::lerp(blast.initial_radius, blast.final_radius, growth);
-            const float ry = rx * (blast.kind == BuildingBlast::Dome ? .78f : .65f);
-            const Point center{blast.origin.x, blast.origin.y - blast.rise * age};
-            if (!intersects(center, 1.16f * rx, 1.16f * ry, view)) continue;
-            quads[count++] = {center.x - view.x, center.y - view.y, rx, ry,
-                              age, blast.seed, blast.kind, blast.intensity};
-        }
+        const auto collect_layer = [&](const auto& layer) {
+            const auto& pool = layer.pool;
+            for (std::size_t i = 0; i < pool.size(); ++i) {
+                const auto& blast = pool[(layer.next_blast + i) % pool.size()];
+                const double seconds = now - blast.start;
+                if (blast.viewer != viewer || seconds < 0. || seconds >= blast.duration ||
+                    !visible(blast.emitter.x, blast.emitter.y, viewer)) continue;
+                const float age = static_cast<float>(seconds / blast.duration);
+                const float growth = 1.f - (1.f - age) * (1.f - age);
+                const float rx = std::lerp(blast.initial_radius, blast.final_radius, growth);
+                const float ry = rx * (blast.kind == DestructionBlast::Dome ? .78f : .65f);
+                const Point center{blast.origin.x, blast.origin.y - blast.rise * age};
+                if (!intersects(center, 1.16f * rx, 1.16f * ry, view)) continue;
+                quads[count++] = {center.x - view.x, center.y - view.y, rx, ry,
+                                  age, blast.seed, blast.kind, blast.intensity};
+            }
+        };
+        collect_layer(buildings);
+        collect_layer(vehicles);
         return {quads.data(), count};
     }
 
     std::span<const video_gl::TrailRibbon> collect_debris(const GRAPH_CLIP_RECT& view, int viewer, double now) {
         std::size_t count = 0;
-        for (std::size_t i = 0; i < debris.size() && count < streaks.size(); ++i) {
-            const auto& spark = debris[(next_debris + debris.size() - 1 - i) % debris.size()];
-            const auto& arc = spark.arc;
-            if (spark.viewer != viewer || !visible(arc.emitter.x, arc.emitter.y, viewer)) continue;
-            const auto pose = welding_spark_pose(arc, now);
-            if (!pose || !visible(pose->center.x, pose->center.y, viewer) ||
-                !intersects(pose->center, 15.f, view)) continue;
-            // Differentiate the welding arc (y = vy*t + 130*t²) to align each streak with its motion.
-            const float vx = arc.velocity.x, vy = arc.velocity.y + 260.f * static_cast<float>(now - arc.start);
-            const float speed = std::hypot(vx, vy);
-            if (speed < 1.f) continue;
-            const float len = std::clamp(speed * .075f, 4.f, 12.f);
-            const float dx = vx / speed, dy = vy / speed;
-            const float width = .65f + .4f * pose->opacity;
-            const float ox = -dy * width, oy = dx * width;
-            const Point head{pose->center.x - view.x, pose->center.y - view.y};
-            const Point tail{head.x - len * dx, head.y - len * dy};
-            auto& out = streaks[count];
-            out = {{
-                {tail.x, tail.y, ox * .5f, oy * .5f, .85f, .19f, .035f, 0.f, -1.f},
-                {tail.x, tail.y, -ox * .5f, -oy * .5f, .85f, .19f, .035f, 0.f, 1.f},
-                {head.x, head.y, ox, oy, pose->r / 255.f, pose->g / 255.f, pose->b / 255.f, pose->opacity, -1.f},
-                {head.x, head.y, -ox, -oy, pose->r / 255.f, pose->g / 255.f, pose->b / 255.f, pose->opacity, 1.f}
-            }};
-            ribbons[count++] = {out, true, true};
-        }
+        const auto collect_layer = [&](const auto& layer) {
+            const auto& debris = layer.debris;
+            for (std::size_t i = 0; i < debris.size() && count < streaks.size(); ++i) {
+                const auto& spark = debris[(layer.next_debris + debris.size() - 1 - i) % debris.size()];
+                const auto& arc = spark.arc;
+                if (spark.viewer != viewer || !visible(arc.emitter.x, arc.emitter.y, viewer)) continue;
+                const auto pose = welding_spark_pose(arc, now);
+                if (!pose || !visible(pose->center.x, pose->center.y, viewer) ||
+                    !intersects(pose->center, 15.f, view)) continue;
+                // Differentiate the welding arc (y = vy*t + 130*t²) to align each streak with its motion.
+                const float vx = arc.velocity.x, vy = arc.velocity.y + 260.f * static_cast<float>(now - arc.start);
+                const float speed = std::hypot(vx, vy);
+                if (speed < 1.f) continue;
+                const float len = std::clamp(speed * .075f, 4.f, 12.f);
+                const float dx = vx / speed, dy = vy / speed;
+                const float width = .65f + .4f * pose->opacity;
+                const float ox = -dy * width, oy = dx * width;
+                const Point head{pose->center.x - view.x, pose->center.y - view.y};
+                const Point tail{head.x - len * dx, head.y - len * dy};
+                const float r = pose->r / 255.f, g = pose->g / 255.f, b = pose->b / 255.f;
+                auto& out = streaks[count];
+                out = {{
+                    {tail.x, tail.y, ox * .5f, oy * .5f, .85f, .19f, .035f, 0.f, -1.f},
+                    {tail.x, tail.y, -ox * .5f, -oy * .5f, .85f, .19f, .035f, 0.f, 1.f},
+                    {head.x, head.y, ox, oy, r, g, b, pose->opacity, -1.f},
+                    {head.x, head.y, -ox, -oy, r, g, b, pose->opacity, 1.f}
+                }};
+                ribbons[count++] = {out, true, true};
+            }
+        };
+        collect_layer(buildings);
+        collect_layer(vehicles);
         return {ribbons.data(), count};
     }
 };
 
-BuildingDetonations detonations;
+Detonations detonations;
 
 constexpr std::size_t ring_capacity = 8, particle_capacity = 112, particle_draw_cap = 64;
 constexpr std::size_t damage_emitter_cap = 14, vehicle_emitter_cap = 16;
@@ -1747,12 +1773,16 @@ void add_pulse(LightPulse pulse, PulsePriority priority) {
     }
 }
 
-void damage_smoke(Point center, float size, float opacity, double now, int team, int ordinal = 0) {
-    const float phase = weather_sample(static_cast<std::uint32_t>(next_smoke) + 13);
+void damage_smoke(Point center, float size, float opacity, double now, int team, int ordinal = 0,
+                  double duration = 0., bool vehicle = false) {
+    const float phase = weather_sample(static_cast<std::uint32_t>(vehicle ? next_vehicle_smoke : next_smoke) + 13);
     const float wind = foliage::wind_at(center.x, center.y, now);
     const Point origin{center.x + (phase - .5f) * size, center.y - ordinal * size * .5f};
-    add_smoke({origin, {wind * 7.f, -5.f - ordinal * 2.f}, now, ordinal ? 3.2 : 2.4,
-               opacity, phase, size * .55f, size * 1.45f, center, team});
+    const SmokePuff puff{origin, {wind * 7.f, -5.f - ordinal * 2.f}, now,
+                         duration > 0. ? duration : (ordinal ? 3.2 : 2.4),
+                         opacity, phase, size * .55f, size * 1.45f, center, team};
+    if (vehicle) vehicle_smoke[next_vehicle_smoke++ % vehicle_smoke.size()] = puff;
+    else add_smoke(puff);
 }
 
 void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
@@ -1778,7 +1808,7 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
         const float dx = p.x - (view.x + view.width * .5f), dy = p.y - (view.y + view.height * .5f);
         return dx * dx + dy * dy;
     };
-    const auto candidate = [&](const BuildingBounds& bounds) {
+    const auto candidate = [&](const SpriteBounds& bounds) {
         return intersects(bounds.center, 0.f, view) && visible(bounds.center.x, bounds.center.y, viewer);
     };
     const auto damage = [&](EmitterKey key, Point center, int hp, int maximum) {
@@ -1881,7 +1911,7 @@ struct Assembly {
         return (rng >> 8U) * (1.f / 16777216.f);
     }
 
-    void weld(const BuildingBounds& bounds) {
+    void weld(const SpriteBounds& bounds) {
         const auto [center, w, h] = bounds;
         const int count = 2 + static_cast<int>(random() * 3.f);
         for (int i = 0; i < count && spark_count < sparks.size(); ++i) {
@@ -2002,6 +2032,11 @@ std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int w
     for (std::size_t i = blast_pulse_capacity + cooling_pulse_capacity;
          i < pulses.size() && count < light_capacity; ++i)
         draw_pulse(pulses[i]);
+    // Keep the existing light budget and give buildings and weapon effects first claim.
+    for (std::size_t i = 0; i < vehicle_flashes.size() && count < light_capacity; ++i)
+        draw_pulse(vehicle_flashes[(next_vehicle_flash + vehicle_flashes.size() - 1 - i) % vehicle_flashes.size()]);
+    for (std::size_t i = 0; i < vehicle_embers.size() && count < light_capacity; ++i)
+        draw_pulse(vehicle_embers[i], true);
     return {light_quads.data(), count};
 }
 
@@ -2247,6 +2282,67 @@ bool accepts_battlefield(Point origin) {
     return ::dk::enhanced_visuals && visible(origin.x, origin.y, g_viewing_team);
 }
 
+struct BlastRange {
+    float low, high;
+    float at(float t) const { return std::lerp(low, high, t); }
+};
+
+struct DestructionTier {
+    float upper, initial_radius;
+    BlastRange radius, rise, duration;
+    float intensity, ring_start;
+    BlastRange ring_radius;
+    float ring_duration, ring_intensity;
+    BlastRange streaks, foliage_power, foliage_radius;
+};
+
+constexpr DestructionTier building_tiers[]{
+    {.upper = .15f, .initial_radius = 10.f, .radius = {24.f, 32.f}, .rise = {5.f, 7.f}, .duration = {.48f, .58f},
+     .intensity = .85f, .ring_start = 8.f, .ring_radius = {35.f, 50.f}, .ring_duration = .33f, .ring_intensity = .50f,
+     .streaks = {5.f, 7.f}, .foliage_power = {.25f, .35f}, .foliage_radius = {120.f, 170.f}},
+    {.upper = .40f, .initial_radius = 12.f, .radius = {34.f, 52.f}, .rise = {7.f, 11.f}, .duration = {.62f, .78f},
+     .intensity = .93f, .ring_start = 9.f, .ring_radius = {55.f, 95.f}, .ring_duration = .42f, .ring_intensity = .68f,
+     .streaks = {8.f, 11.f}, .foliage_power = {.45f, .65f}, .foliage_radius = {200.f, 300.f}},
+    {.upper = .75f, .initial_radius = 14.f, .radius = {54.f, 76.f}, .rise = {11.f, 16.f}, .duration = {.80f, 1.f},
+     .intensity = 1.f, .ring_start = 10.f, .ring_radius = {100.f, 150.f}, .ring_duration = .48f, .ring_intensity = .88f,
+     .streaks = {12.f, 15.f}, .foliage_power = {.68f, .88f}, .foliage_radius = {320.f, 450.f}},
+    {.upper = 1.f, .initial_radius = 14.f, .radius = {78.f, 98.f}, .rise = {16.f, 22.f}, .duration = {1.f, 1.25f},
+     .intensity = 1.f, .ring_start = 10.f, .ring_radius = {155.f, 200.f}, .ring_duration = .55f, .ring_intensity = 1.f,
+     .streaks = {15.f, 18.f}, .foliage_power = {.90f, 1.f}, .foliage_radius = {460.f, 580.f}},
+};
+
+constexpr DestructionTier vehicle_tiers[]{
+    {.upper = .30f, .initial_radius = 8.f, .radius = {16.f, 26.f}, .rise = {4.f, 6.f}, .duration = {.38f, .50f},
+     .intensity = .78f, .ring_start = 0.f, .ring_radius = {}, .ring_duration = 0.f, .ring_intensity = 0.f,
+     .streaks = {4.f, 6.f}, .foliage_power = {}, .foliage_radius = {}},
+    {.upper = .65f, .initial_radius = 10.f, .radius = {26.f, 38.f}, .rise = {6.f, 10.f}, .duration = {.50f, .65f},
+     .intensity = .88f, .ring_start = 8.f, .ring_radius = {36.f, 62.f}, .ring_duration = .32f, .ring_intensity = .48f,
+     .streaks = {6.f, 9.f}, .foliage_power = {.18f, .34f}, .foliage_radius = {95.f, 165.f}},
+    {.upper = 1.f, .initial_radius = 12.f, .radius = {38.f, 52.f}, .rise = {10.f, 13.f}, .duration = {.65f, .80f},
+     .intensity = .95f, .ring_start = 10.f, .ring_radius = {62.f, 92.f}, .ring_duration = .38f, .ring_intensity = .65f,
+     .streaks = {9.f, 12.f}, .foliage_power = {.36f, .56f}, .foliage_radius = {165.f, 245.f}},
+};
+
+float normalized_scale(float value, float minimum, float range) {
+    return std::clamp((value - minimum) / range, 0.f, 1.f);
+}
+
+template<std::size_t N>
+std::size_t tier_index(const DestructionTier (&tiers)[N], float scale) {
+    for (std::size_t i = 0; i < N - 1; ++i)
+        if (scale < tiers[i].upper) return i;
+    return N - 1;
+}
+
+void emit_primary_blast(auto& layer, Point center, const DestructionTier& tier, float t,
+                        double now, int viewer, bool ring) {
+    if (ring)
+        layer.add({center, center, now, tier.ring_duration, tier.ring_start, tier.ring_radius.at(t), 0.f, 0.f,
+                   tier.ring_intensity, DestructionBlast::Shockwave, viewer});
+    layer.add({center, center, now, tier.duration.at(t), tier.initial_radius, tier.radius.at(t), tier.rise.at(t),
+               0.f, tier.intensity, DestructionBlast::Dome, viewer});
+}
+
 bool combat_projectile(const WEAPON_TYPE& weapon) {
     return (weapon.kind == 0 || weapon.kind == 1) &&
            (weapon.offense.base > 0 || weapon.alternate_damage > 0) && !excluded_weapon(name_view(weapon.name));
@@ -2266,36 +2362,96 @@ void emp_effect(Point center) {
 } // namespace
 
 void notify_building_destroyed(const BUILDING& building) {
-    if (!::dk::enhanced_visuals) return;
+    if (!::dk::enhanced_visuals || !building.type) return;
     const auto bounds = building_sprite_bounds(building);
     if (!bounds || !accepts_battlefield(bounds->center)) return;
     const auto [center, w, h] = *bounds;
-    const float footprint = 2.f * std::max(w, h);
-    const float scale = std::clamp((footprint - 24.f) / 108.f, 0.f, 1.f);
+    const auto& type = *building.type;
+    const auto* footprint = type.footprint;
+    const float area = footprint ? static_cast<float>(footprint->width) * footprint->height : 1.f;
+    const float size_t = .5f * (normalized_scale(2.f * std::max(w, h), 24.f, 108.f) +
+                               normalized_scale(area, 1.f, 15.f));
+    const float tier_t = .5f * (normalized_scale(static_cast<float>(type.max_hp), 150.f, 1850.f) +
+                               normalized_scale(static_cast<float>(type.cost), 150.f, 2350.f));
+    const float scale = std::clamp(.55f * size_t + .45f * tier_t, 0.f, 1.f);
+    const auto index = tier_index(building_tiers, scale);
+    const auto& tier = building_tiers[index];
+    const float low = index ? building_tiers[index - 1].upper : 0.f;
+    const float t = normalized_scale(scale, low, tier.upper - low);
     const double now = visual_seconds();
     const int viewer = g_viewing_team;
-    const float radius = std::lerp(42.f, 92.f, scale), rise = std::lerp(8.f, 20.f, scale);
-    const double duration = std::lerp(.75, 1.15, static_cast<double>(scale));
-    // The ground pressure front sits behind the staggered fireballs in the draw batch.
-    detonations.add({center, center, now, .50, 10.f, std::lerp(75.f, 185.f, scale), 0.f, 0.f, .92f,
-                     BuildingBlast::Shockwave, viewer});
-    detonations.add({center, center, now, duration, 14.f, radius, rise, 0.f, 1.f, BuildingBlast::Dome, viewer});
-    if (scale >= .25f) {
-        detonations.add({center, {center.x - .42f * w, center.y + .22f * h}, now + .08, duration * .83,
-                         10.f, radius * .67f, rise * .75f, 0.f, .84f, BuildingBlast::Dome, viewer});
-        if (scale >= .55f)
-            detonations.add({center, {center.x + .46f * w, center.y - .30f * h}, now + .17, duration * .75,
-                             9.f, radius * .57f, rise * .65f, 0.f, .78f, BuildingBlast::Dome, viewer});
+    const float radius = tier.radius.at(t), rise = tier.rise.at(t);
+    const double duration = tier.duration.at(t);
+    const auto name = name_view(type.name);
+    const bool wall = starts_with_ascii(name, "smallwall") || starts_with_ascii(name, "largewall") ||
+                      starts_with_ascii(name, "wall");
+    auto& layer = detonations.buildings;
+    emit_primary_blast(layer, center, tier, t, now, viewer, index != 0 || !wall);
+    if (scale >= .30f) {
+        layer.add({center, {center.x - .42f * w, center.y + .22f * h}, now + .08, duration * .83,
+                   10.f, radius * .67f, rise * .75f, 0.f, .84f, DestructionBlast::Dome, viewer});
+        if (index == 3 || (index == 2 && t >= .5f))
+            layer.add({center, {center.x + .46f * w, center.y - .30f * h}, now + .17, duration * .75,
+                       9.f, radius * .57f, rise * .65f, 0.f, .78f, DestructionBlast::Dome, viewer});
     }
-    ability_pulse(center, {1.f, .84f, .54f}, std::lerp(45.f, 120.f, scale), std::lerp(.45f, .75f, scale), .55, now);
-    add_pulse({{center, std::lerp(16.f, 47.f, scale), 1.f, .29f, .10f, .19f}, now, 3.5, viewer},
-              PulsePriority::Cooling);
-    const int smoke_count = scale >= .4f ? 2 : 1;
+    ability_pulse(center, {1.f, .84f, .54f}, radius * 1.22f, std::lerp(.32f, .75f, scale),
+                  std::lerp(.28, .55, static_cast<double>(scale)), now);
+    if (index >= 2)
+        add_pulse({{center, std::lerp(16.f, 47.f, scale), 1.f, .29f, .10f, .19f}, now, index == 3 ? 3.5 : 2.4, viewer},
+                  PulsePriority::Cooling);
+    const int smoke_count = index < 2 ? 1 : index == 3 && t >= .45f ? 3 : 2;
     for (int i = 0; i < smoke_count; ++i)
-        damage_smoke(center, std::lerp(12.f, 24.f, scale), .42f, now + .28 + i * .23, viewer, i);
-    detonations.burst(center, scale, now, viewer);
+        damage_smoke(center, std::lerp(7.f, 24.f, scale), std::lerp(.26f, .42f, scale),
+                     now + .28 + i * .23, viewer, i, std::lerp(1.2, 3.2, static_cast<double>(scale)));
+    layer.burst(center, static_cast<int>(std::lround(tier.streaks.at(t))), std::lerp(58.f, 155.f, scale),
+                std::lerp(22.f, 43.f, scale), std::lerp(.43, .86, static_cast<double>(scale)), now, viewer);
     wildlife::notify_heavy_blast(static_cast<int>(center.x), static_cast<int>(center.y),
-                                 std::lerp(.72f, 1.f, scale), std::lerp(300.f, 560.f, scale));
+                                 tier.foliage_power.at(t), tier.foliage_radius.at(t), index == 3);
+}
+
+void notify_unit_destroyed(const UNIT& unit) {
+    if (!::dk::enhanced_visuals || !unit.type || (unit.type->flags & 0x400U) || unit.type->mass < 5) return;
+    const auto [center, w, h] = sprite_bounds(unit_element(unit)).value_or(
+        SpriteBounds{{static_cast<float>(unit.pixel_x), static_cast<float>(unit.pixel_y)}, 10.f, 10.f});
+    if (!accepts_battlefield(center)) return;
+    const auto& type = *unit.type;
+    const float size_t = normalized_scale(2.f * std::max(w, h), 20.f, 48.f);
+    const float tier_t = .5f * (normalized_scale(static_cast<float>(type.max_hp), 100.f, 1100.f) +
+                               normalized_scale(static_cast<float>(type.material_cost), 200.f, 1800.f));
+    const float scale = std::clamp(.45f * size_t + .55f * tier_t, 0.f, 1.f);
+    const auto index = tier_index(vehicle_tiers, scale);
+    const auto& tier = vehicle_tiers[index];
+    const float low = index ? vehicle_tiers[index - 1].upper : 0.f;
+    const float t = normalized_scale(scale, low, tier.upper - low);
+    const double now = visual_seconds();
+    const int viewer = g_viewing_team;
+    auto& layer = detonations.vehicles;
+    emit_primary_blast(layer, center, tier, t, now, viewer, index != 0);
+    if (index == 2) {
+        layer.add({center, {center.x + .35f * w, center.y - .35f * h}, now + .07, tier.duration.at(t) * .79,
+                   8.f, tier.radius.at(t) * .62f, tier.rise.at(t) * .70f, 0.f, .78f, DestructionBlast::Dome, viewer});
+        vehicle_embers[next_vehicle_ember++ % vehicle_embers.size()] =
+            {{center, 18.f + 8.f * t, 1.f, .29f, .10f, .12f}, now, 1.6, viewer};
+    }
+
+    constexpr BlastRange light_radii[]{{24.f, 34.f}, {34.f, 52.f}, {52.f, 70.f}};
+    constexpr BlastRange light_levels[]{{.32f, .42f}, {.42f, .55f}, {.55f, .65f}};
+    constexpr double light_durations[]{.28, .35, .42};
+    vehicle_flashes[next_vehicle_flash++ % vehicle_flashes.size()] =
+        {{center, light_radii[index].at(t), 1.f, .78f, .49f, light_levels[index].at(t)},
+         now, light_durations[index], viewer};
+
+    constexpr float smoke_opacity[]{.22f, .30f, .34f};
+    constexpr double smoke_durations[]{.90, 1.4, 1.9};
+    const int smoke_count = index == 2 && t >= .5f ? 2 : 1;
+    for (int i = 0; i < smoke_count; ++i)
+        damage_smoke(center, std::lerp(4.f, 12.f, scale), smoke_opacity[index],
+                     now + .13 + i * .18, viewer, i, smoke_durations[index], true);
+    layer.burst(center, static_cast<int>(std::lround(tier.streaks.at(t))), std::lerp(46.f, 110.f, scale),
+                std::lerp(22.f, 34.f, scale), std::lerp(.32, .62, static_cast<double>(scale)), now, viewer);
+    if (index != 0)
+        wildlife::notify_heavy_blast(static_cast<int>(center.x), static_cast<int>(center.y),
+                                     tier.foliage_power.at(t), tier.foliage_radius.at(t), index == 2);
 }
 
 void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon) {
@@ -2420,9 +2576,12 @@ void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GR
 
 void reset() {
     pulses = {};
+    vehicle_flashes = {};
+    vehicle_embers = {};
     shakes = {};
     light_quads = {};
     smoke_puffs = {};
+    vehicle_smoke = {};
     smoke_quads = {};
     battlefield = {};
     detonations = {};
@@ -2430,6 +2589,7 @@ void reset() {
     weather = {};
     active_biome.reset();
     next_pulse = next_cooling = next_local = next_shake = next_smoke = 0;
+    next_vehicle_flash = next_vehicle_ember = next_vehicle_smoke = 0;
 }
 
 } // namespace atmosphere

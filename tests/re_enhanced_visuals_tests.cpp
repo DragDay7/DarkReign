@@ -19,6 +19,8 @@
 #include "render/sortdisp.h"
 #include "render/vortex.h"
 #include "sim/build.h"
+#include "sim/buildid.h"
+#include "sim/unitmisc.h"
 #include "world/fog.h"
 #include "world/map.h"
 #include "world/mapgrid.h"
@@ -965,6 +967,11 @@ void check_battlefield_effects() {
     const auto previous_team = g_viewing_team;
     const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
     const auto previous_sound_radius = tactics_settings.sound_effect_radius;
+    const auto* previous_clip = map_clip_rectangle;
+    const auto previous_view = view_tile_coordinates, previous_offset = view_subtile_offset;
+    constexpr GRAPH_CLIP_RECT shake_clip{0, 32, side, side};
+    map_clip_rectangle = &shake_clip;
+    view_tile_coordinates = view_subtile_offset = {};
     const auto sync_seed = random_sync_seed(), client_seed = random_non_sync_seed();
     g_viewing_team = 0;
     tactics_settings.sound_effect_radius = 10;
@@ -995,7 +1002,10 @@ void check_battlefield_effects() {
     type.max_hp = 100;
     std::ranges::fill(type.action_frames, -1);
     std::snprintf(type.base_sprite_name, sizeof(type.base_sprite_name), "test_battle");
-    type.footprint = Effects_AddOvlEffect(type.base_sprite_name, 0, 0, nullptr);
+    Effects_AddOvlEffect(type.base_sprite_name, 0, 0, nullptr);
+    std::array<std::uint8_t, 4 * 4 * 2> footprint_cells{};
+    OVERLAY_EFFECT footprint{nullptr, 1, 1, footprint_cells.data()};
+    type.footprint = &footprint;
     Sound_ClearEffect(&type.destruction_sound);
     BuildingSprite body{62, 54, 60, 44, 13, 9};
     DISPLAY_ELEMENT base_element{};
@@ -1037,9 +1047,9 @@ void check_battlefield_effects() {
     CHECK(building_head() == target && capture().lights.empty() && wildlife::active_waves().empty());
     Build_DoDamaged(target, 0);
     auto overlay = capture();
-    CHECK(!building_head() && overlay.lights.size() == 2 && overlay.blasts.size() == 2);
+    CHECK(!building_head() && overlay.lights.size() == 1 && overlay.blasts.size() == 2);
     CHECK(overlay.lights[0].x == 79.f && overlay.lights[0].y == 67.f && overlay.lights[0].strict_fog);
-    CHECK(overlay.lights[0].intensity <= .55f + .001f);
+    CHECK(overlay.lights[0].intensity < .40f);
     CHECK(overlay.smoke.empty() && overlay.battlefield.empty());
     const auto& ring = overlay.blasts[0];
     const auto& dome = overlay.blasts[1];
@@ -1047,7 +1057,7 @@ void check_battlefield_effects() {
     CHECK(std::abs(ring.radius_y / ring.radius_x - .65f) < .001f);
     CHECK(dome.kind == 0 && dome.x == 79.f && dome.y <= 67.f);
     CHECK(std::abs(dome.radius_y / dome.radius_x - .78f) < .001f);
-    CHECK(overlay.trails.size() == 13);
+    CHECK(overlay.trails.size() >= 5 && overlay.trails.size() <= 7);
     for (const auto& ribbon : overlay.trails) {
         CHECK(ribbon.additive && ribbon.strict_fog && ribbon.vertices.size() == 4);
         const auto& tail = ribbon.vertices[0];
@@ -1056,8 +1066,20 @@ void check_battlefield_effects() {
         CHECK(std::abs((head.x - tail.x) * head.offset_x + (head.y - tail.y) * head.offset_y) < .001f);
     }
     CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].origin.x == 79.f);
-    CHECK(std::abs(wildlife::active_waves()[0].radius - std::lerp(300.f, 560.f, 1.f / 3.f)) < .01f);
-    CHECK(std::abs(wildlife::active_waves()[0].strength - 3.4f * std::lerp(.72f, 1.f, 1.f / 3.f)) < .01f);
+    CHECK(wildlife::active_waves()[0].radius >= 120.f && wildlife::active_waves()[0].radius <= 170.f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(205));
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 2);
+    const auto peak_radius = [](const video_gl::BlastQuad& quad, float initial) {
+        const float growth = quad.age * (2.f - quad.age);
+        return initial + (quad.radius_x - initial) / growth;
+    };
+    const float tiny_dome_radius = peak_radius(overlay.blasts[1], 10.f);
+    const float tiny_ring_radius = peak_radius(overlay.blasts[0], 8.f);
+    CHECK(tiny_dome_radius >= 24.f && tiny_dome_radius <= 32.f);
+    CHECK(tiny_ring_radius >= 35.f && tiny_ring_radius <= 50.f);
+    const auto tiny_shake = atmosphere::presentation_shake();
+    CHECK(tiny_shake.x == 0.f && tiny_shake.y == 0.f);
     low_fog_grids[0][2][3] = 0x8000;
     overlay = capture();
     CHECK(overlay.lights.empty() && overlay.smoke.empty() && overlay.blasts.empty() && overlay.trails.empty());
@@ -1066,7 +1088,18 @@ void check_battlefield_effects() {
     CHECK(wildlife::active_waves().empty() && capture().blasts.empty());
     low_fog_grids[0][2][3] = 0x8001;
 
-    body.sprite.width = 120;
+    std::snprintf(type.name, sizeof(type.name), "SmallWall1");
+    body.sprite.width = 24;
+    Build_DoDamaged(make_building(), 0);
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 1 && overlay.blasts[0].kind == 0);
+    reset();
+
+    std::snprintf(type.name, sizeof(type.name), "HQ");
+    body.sprite.width = 132;
+    footprint.width = footprint.height = 4;
+    type.max_hp = 2000;
+    type.cost = 2500;
     Build_DoDamaged(make_building(), 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(205));
     overlay = capture();
@@ -1076,14 +1109,129 @@ void check_battlefield_effects() {
     const auto& first = overlay.blasts[2];
     const auto& second = overlay.blasts[3];
     CHECK(pressure.kind == 1 && main.kind == 0 && first.kind == 0 && second.kind == 0);
-    CHECK(main.x == 109.f && first.x < main.x && second.x > main.x);
+    CHECK(main.x == 115.f && first.x < main.x && second.x > main.x);
     CHECK(main.age > first.age && first.age > second.age);
     CHECK(main.seed != first.seed && first.seed != second.seed && main.seed != second.seed);
     CHECK(main.radius_x > first.radius_x && first.radius_x > second.radius_x);
-    std::this_thread::sleep_for(std::chrono::milliseconds(110));
-    CHECK(capture().smoke.size() == 1 && capture().smoke.front().strict_fog);
+    CHECK(peak_radius(main, 14.f) > 2.5f * tiny_dome_radius);
+    CHECK(peak_radius(pressure, 10.f) > 3.5f * tiny_ring_radius);
+    CHECK(wildlife::active_waves()[0].radius >= 460.f);
+    const auto flagship_shake = atmosphere::presentation_shake();
+    CHECK(std::hypot(flagship_shake.x, flagship_shake.y) > 0.f);
+
+    // Flood the independent vehicle pools while the HQ still has four active shader quads.
+    const std::array building_seeds{pressure.seed, main.seed, first.seed, second.seed};
+    UNIT_TYPE flood_type{};
+    flood_type.mass = 10;
+    flood_type.max_hp = 1200;
+    flood_type.material_cost = 2000;
+    UNIT flood_vehicle{};
+    flood_vehicle.type = &flood_type;
+    flood_vehicle.pixel_x = 150;
+    flood_vehicle.pixel_y = 140;
+    for (int i = 0; i < 40; ++i) atmosphere::notify_unit_destroyed(flood_vehicle);
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 12 && overlay.blasts.size() <= video_gl::blast_capacity);
+    for (std::size_t i = 0; i < building_seeds.size(); ++i)
+        CHECK(overlay.blasts[i].seed == building_seeds[i]);
+    CHECK(overlay.lights[0].x == 115.f);
+
     reset();
     body.sprite.width = 60;
+    type.max_hp = 100;
+    footprint.width = footprint.height = 1;
+
+    UNIT_TYPE vehicle_type{};
+    vehicle_type.max_hp = 100;
+    vehicle_type.material_cost = 200;
+    vehicle_type.mass = 5;
+    UNIT vehicle{};
+    vehicle.type = &vehicle_type;
+    vehicle.category = 3;
+    vehicle.pixel_x = 150;
+    vehicle.pixel_y = 140;
+    const auto destroy_vehicle = [&] {
+        const auto previous_total = g_unit_initialization_state;
+        vehicle.hp = vehicle_type.max_hp;
+        g_unit_initialization_state = static_cast<unsigned>(vehicle.hp);
+        Units_SetHitpoints(&vehicle, -1);
+        CHECK(vehicle.hp == 0);
+        g_unit_initialization_state = previous_total;
+    };
+    vehicle_type.flags = 0x400U;
+    destroy_vehicle();
+    CHECK(capture().blasts.empty() && wildlife::active_waves().empty());
+    vehicle_type.flags = 0;
+    vehicle_type.mass = 4;
+    destroy_vehicle();
+    CHECK(capture().blasts.empty());
+    vehicle_type.mass = 5;
+    low_fog_grids[0][5][6] = 0x8000;
+    destroy_vehicle();
+    CHECK(capture().blasts.empty() && capture().trails.empty());
+    low_fog_grids[0][5][6] = 0x8001;
+    SetEnhancedVisuals(false);
+    destroy_vehicle();
+    CHECK(capture().blasts.empty());
+    SetEnhancedVisuals(true);
+
+    destroy_vehicle();
+    std::this_thread::sleep_for(std::chrono::milliseconds(90));
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 1 && overlay.lights.size() == 1 && overlay.trails.size() == 4);
+    CHECK(overlay.blasts[0].kind == 0 && overlay.blasts[0].x == 150.f && overlay.blasts[0].y < 140.f);
+    const float light_vehicle_radius = overlay.blasts[0].radius_x;
+    const auto light_shake = atmosphere::presentation_shake();
+    CHECK(light_shake.x == 0.f && light_shake.y == 0.f && wildlife::active_waves().empty());
+    Units_SetHitpoints(&vehicle, 0);
+    CHECK(capture().blasts.size() == 1);
+    reset();
+
+    BuildingSprite hull{118, 90, 50, 34, 11, 9};
+    PART_TYPE hull_type{};
+    PART vehicle_part{};
+    vehicle_part.type = &hull_type;
+    vehicle_part.element = &hull.element;
+    vehicle.primary_part = &vehicle_part;
+    vehicle.category = 1; // Hover.
+    vehicle_type.max_hp = 450;
+    vehicle_type.material_cost = 800;
+    destroy_vehicle();
+    std::this_thread::sleep_for(std::chrono::milliseconds(90));
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 2 && overlay.lights.size() == 1);
+    CHECK(overlay.blasts[0].kind == 1 && overlay.blasts[1].kind == 0 && overlay.blasts[1].x == 132.f);
+    const float medium_vehicle_radius = overlay.blasts[1].radius_x;
+    CHECK(medium_vehicle_radius > light_vehicle_radius);
+    CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].radius <= 165.f);
+    const auto medium_shake = atmosphere::presentation_shake();
+    CHECK(medium_shake.x == 0.f && medium_shake.y == 0.f);
+    reset();
+
+    hull.sprite.width = 70;
+    vehicle.category = 0; // Aircraft.
+    vehicle_type.max_hp = 1200;
+    vehicle_type.material_cost = 2000;
+    destroy_vehicle();
+    CHECK(capture().blasts.size() == 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(90));
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 3 && overlay.lights.size() == 2);
+    CHECK(overlay.blasts[0].kind == 1 && overlay.blasts[1].kind == 0 && overlay.blasts[2].kind == 0);
+    CHECK(overlay.blasts[1].radius_x > medium_vehicle_radius && overlay.blasts[2].x > overlay.blasts[1].x);
+    CHECK(overlay.blasts[2].age < overlay.blasts[1].age && overlay.blasts[2].seed != overlay.blasts[1].seed);
+    CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].radius > 165.f);
+    const auto heavy_shake = atmosphere::presentation_shake();
+    CHECK(std::hypot(heavy_shake.x, heavy_shake.y) > 0.f);
+    reset();
+
+    BUILDING shelter{};
+    shelter.id = 42;
+    BuildId_Setup(&vehicle.service_building, &shelter);
+    vehicle.hp = vehicle_type.max_hp;
+    Units_SetHitpoints(&vehicle, 0);
+    CHECK(vehicle.hp == vehicle_type.max_hp && capture().blasts.empty());
+    BuildId_Clear(&vehicle.service_building);
 
     UNIT_TYPE heavy{};
     heavy.max_hp = 100;
@@ -1251,6 +1399,9 @@ void check_battlefield_effects() {
     fog_visibility_enabled = previous_fog;
     fog_shroud_enabled = previous_shroud;
     tactics_settings.sound_effect_radius = previous_sound_radius;
+    map_clip_rectangle = previous_clip;
+    view_tile_coordinates = previous_view;
+    view_subtile_offset = previous_offset;
     CHECK(random_sync_seed() == sync_seed && random_non_sync_seed() == client_seed);
 }
 

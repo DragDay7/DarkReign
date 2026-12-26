@@ -138,7 +138,7 @@ private:
 
 void reset();
 std::span<const Wave> active_waves();
-void notify_heavy_blast(int x, int y, float power, float radius);
+void notify_heavy_blast(int x, int y, float power, float radius, bool shake = true);
 float weapon_blast_power(int damage, int blast_radius_px);
 void notify_heavy_blast(int world_x, int world_y, int damage, int blast_radius_px);
 void notify_heavy_blast(int world_x, int world_y, float power);
@@ -234,6 +234,7 @@ private:
 void notify_explosion_light(int size, int x, int y);
 // Capture the sprite footprint before its display elements are removed.
 void notify_building_destroyed(const BUILDING& building);
+void notify_unit_destroyed(const UNIT& unit);
 void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon);
 void notify_impact(const PROJECTILE& projectile, bool actor_hit = false);
 void notify_vortex(float x, float y);

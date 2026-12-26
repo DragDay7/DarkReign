@@ -46,7 +46,7 @@ struct SmokeQuad {
     bool strict_fog{};
 };
 
-inline constexpr std::size_t blast_capacity = 24;
+inline constexpr std::size_t blast_capacity = 32;
 struct BlastQuad {
     float x{}, y{}, radius_x{}, radius_y{}; // Clip-local logical pixels.
     float age{}, seed{}; // Normalized age and tileable noise phase.
