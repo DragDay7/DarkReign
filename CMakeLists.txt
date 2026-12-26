@@ -422,6 +422,10 @@ target_link_libraries(${darkreign_executable} PRIVATE darkreign-editor-objects)
 
 enable_testing()
 if(NOT DARKREIGN_PORTMASTER)
+    add_executable(re-overlay-animation-tests tests/re_overlay_animation_tests.cpp)
+    target_include_directories(re-overlay-animation-tests PRIVATE src/re)
+    add_test(NAME re-overlay-animation-tests COMMAND re-overlay-animation-tests)
+
     if(WIN32)
         set(campaign_test_exe "${CMAKE_SOURCE_DIR}/runtime/future-of-war/dkreign.exe")
     else()

@@ -1,4 +1,5 @@
 #include "render/ovl.h"
+#include "render/ovl_animation_clock.h"
 #include "render/anim.h"
 #include "render/backbuf.h"
 #include "sim/build.h"
@@ -11,6 +12,7 @@
 #include "render/hlthexpl.h"
 #include "core/id.h"
 #include "core/line.h"
+#include "core/timer.h"
 #include "world/map.h"
 #include "world/mapgrid.h"
 #include "save/save.h"
@@ -40,6 +42,7 @@ inline auto& ovl_preserve_heights() noexcept { return ::dk::g_editing_flags; }
 
 using Element = DISPLAY_ELEMENT;
 
+OverlayAnimationClock overlay_animation_clock;
 
 
 void assert_native(bool condition, int line, const char* file, const char* expression) {
@@ -79,10 +82,12 @@ void release_overlay(OVERLAY* overlay) {
 }
 
 void delete_all_overlays() {
+    overlay_animation_clock.reset();
     while (overlay_head()) release_overlay(overlay_head());
 }
 
 void delete_all_types() {
+    overlay_animation_clock.reset();
     for (int i = 0; i < overlay_type_count(); ++i) {
         auto& type = overlay_types()[i];
         if (type.menu_image.pixels) ::dk::Graph_BmpDispose(&type.menu_image);
@@ -289,15 +294,18 @@ void Ovl_MakeAllOverlaysVisible() {
 }
 
 void Ovl_ProcessOverlaysOnScreen() {
+    const bool paused = ::dk::g_video_state == 4 || ::dk::tactics_run_options.paused;
+    bool advance = overlay_animation_clock.advance(::dk::Timer_get_ms(), paused);
     const int x = ovl_view_x();
     const int y = ovl_view_y();
     ::dk::Mapgrid_IterateOverlaysInPixelRect(
-        &::dk::Ovl_ProcessOverlay, nullptr, x, y,
+        &::dk::Ovl_ProcessOverlay, &advance, x, y,
         add(x, Map_ViewPixelXSize() + 24), add(y, Map_ViewPixelYSize() + 24));
 }
 
-void Ovl_ProcessOverlay(OVERLAY* overlay, void*) {
-    if (!overlay->pending_delete && overlay->type != -1) {
+void Ovl_ProcessOverlay(OVERLAY* overlay, void* context) {
+    const bool advance = !context || *static_cast<const bool*>(context);
+    if (advance && !overlay->pending_delete && overlay->type != -1) {
         const auto update = &::dk::Anim_IteratorUpdate;
         update(&overlay->animation);
         if (overlay_types()[overlay->type].secondary_animation) update(&overlay->secondary_animation);
