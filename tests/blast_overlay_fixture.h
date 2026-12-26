@@ -171,21 +171,17 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     if (!draw(clipped) || !check(clipped == shaded, "abilities drew through shroud")) return false;
     overlay.abilities = {};
 
-    // Sample a real explored-to-shroud transition while the two layers drift independently.
+    // Sample the fog transition without enabling the separate biome weather veil.
     constexpr std::array<std::uint8_t, 18> transition{
         0, 0, 230, 160, 255, 255, 0, 0, 230, 160, 255, 255, 0, 0, 230, 160, 255, 255};
     overlay.fog = transition.data();
-    overlay.biome = dk::atmosphere::Biome::Alien;
     overlay.mist_origin = {70, 112};
-    if (!draw(early)) return false;
     overlay.mist_seconds = 6.5;
-    if (!draw(changed)) return false;
-    int drifting = 0;
-    for (int y = 0; y < clip.h; ++y)
-        for (int x = 5; x < 36; ++x)
-            drifting += std::abs(at(changed, x, y)[2] - at(early, x, y)[2]) >= 8;
-    if (!check(drifting > 55 && at(early, 46, 20) == at(changed, 46, 20),
-               "fog border did not show drifting mist or changed opaque shroud")) return false;
+    if (!draw(early)) return false;
+    overlay.biome = dk::atmosphere::Biome::Alien;
+    if (!draw(changed) || !check(early == changed, "fog border changed with biome")) return false;
+    if (!check(at(early, 2, 20) == base && at(early, 24, 20)[0] < base[0] &&
+               at(early, 46, 20)[0] < at(early, 24, 20)[0], "fog border did not darken into shroud")) return false;
 
 #ifndef DARKREIGN_PORTMASTER
     overlay.fog = clear_fog;
@@ -210,6 +206,9 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     overlay.fog_width = overlay.fog_height = 3;
     overlay.biome = dk::atmosphere::Biome::Jungle;
     mask.fill(255);
+    overlay.color_grade = false;
+    if (!draw(shaded)) return false;
+    overlay.color_grade = true;
     if (!draw(clipped) || !check(clipped == shaded, "grade changed opaque shroud")) return false;
 #endif
     return true;

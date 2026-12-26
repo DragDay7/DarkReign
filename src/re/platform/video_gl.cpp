@@ -1049,19 +1049,16 @@ void main() {
     COORD vec2 p = uv * u_clip_size;
     COORD vec2 noise_p = p * u_inv_noise_period;
     vec2 fog = scene_fog(uv);
-    vec3 dark = vec3(7.0, 9.0, 13.0) / 255.0;
+    float mist = 0.0;
+    if (fog.x > 0.0 || fog.y > 0.0) {
+        float broad = texture2D(u_noise, noise_p / 132.0 + u_mist_broad).r;
+        float fine = texture2D(u_noise, noise_p / 61.0 + u_mist_detail).a;
+        mist = clamp(2.0 * (broad + 0.35 * fine) - 1.35, -1.0, 1.0);
+    }
+    vec3 dark = (vec3(7.0, 9.0, 13.0) + mist * 2.5) / 255.0;
     if (fog.y >= 0.98) {
         gl_FragColor = vec4(dark, 1.0);
         return;
-    }
-    float mist = 0.0, bank = 0.0;
-    if (fog.x > 0.0 || fog.y > 0.0) {
-        float broad = texture2D(u_noise, noise_p / vec2(142.0, 68.0) + u_mist_broad).r;
-        float fine = texture2D(u_noise, noise_p / vec2(57.0, 27.0) + u_mist_detail).a;
-        mist = clamp((broad - 0.5) * 2.4 + (fine - 0.5) * 1.5, -1.0, 1.0);
-        float transition = smoothstep(0.05, 0.26, fog.y) * (1.0 - smoothstep(0.65, 0.95, fog.y));
-        float explored_edge = 4.0 * fog.x * (1.0 - fog.x) * (1.0 - fog.y);
-        bank = max(transition * smoothstep(0.02, 0.15, fog.x), 0.65 * explored_edge);
     }
 
     COORD vec2 world = p + u_world;
@@ -1073,19 +1070,12 @@ void main() {
         float density = 0.65 * (2.0 * (broad + 0.35 * detail) - 1.35);
         cloud = 0.34 * smoothstep(0.06, 0.34, density);
     }
-    float dim = clamp(fog.x * (0.60 - 0.045 * mist) + bank * (0.09 + 0.16 * mist), 0.0, 0.94);
+    float dim = fog.x * (0.61 - 0.07 * mist);
     float alpha = mix(cloud + (1.0 - cloud) * dim, 1.0, fog.y);
     // Stack the three layers and submit their premultiplied color.
     vec3 shadow = vec3(0.0, 2.0, 6.0) / 255.0;
-    vec3 slate = vec3(0.19, 0.25, 0.34);
-    if (u_biome == 1) slate = vec3(0.24, 0.37, 0.47);
-    if (u_biome == 2) slate = vec3(0.38, 0.27, 0.18);
-    if (u_biome == 3) slate = vec3(0.15, 0.32, 0.31);
-    if (u_biome == 4) slate = vec3(0.26, 0.24, 0.48);
-    vec3 dark_mist = vec3(0.0, 2.0, 7.0) / 255.0;
-    float wisp = bank * smoothstep(-0.45, 0.75, mist);
-    vec3 rgb = mix(cloud * shadow * (1.0 - dim) + dim * mix(dark_mist, slate, wisp),
-                   dark + 0.13 * slate * wisp, fog.y);
+    vec3 slate = vec3(0.0, 2.0, 7.0) / 255.0;
+    vec3 rgb = mix(cloud * shadow * (1.0 - dim) + dim * slate, dark, fog.y);
     float water = 0.0;
     if (u_water_size.x > 0.0 && fog.y < 0.95 &&
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
@@ -2283,8 +2273,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     phase(7, cx / 240. + 53.8, cy / 240. - 19.4);
     phase(8, cx / 110. - 37.2, cy / 110. + 71.6);
     const double mx = overlay.mist_origin.x, my = overlay.mist_origin.y, time = overlay.mist_seconds;
-    phase(9, (mx - 6. * time) / 142., (my - 3. * time) / 68.);
-    phase(10, (mx - 19. * time) / 57. + 17.4, (my + 8. * time) / 27. - 9.2);
+    phase(9, (mx - 6. * time) / 132., (my - 2. * time) / 132.);
+    phase(10, (mx - 10. * time) / 61. + 17.4, (my - 3. * time) / 61. - 9.2);
     vec(12, overlay.water_shimmer ? overlay.water_width : 0, overlay.water_shimmer ? overlay.water_height : 0);
     if (overlay.water_shimmer) {
         vec(11, overlay.water_origin.x, overlay.water_origin.y);
