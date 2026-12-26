@@ -1,4 +1,5 @@
 #include "ui/igidisp.h"
+#include "ui/scroll_stepper.h"
 #ifdef DARKREIGN_PORTMASTER
 #include "platform/handheld_input.h"
 #endif
@@ -166,6 +167,7 @@ inline auto& critical_percent() noexcept { return ::dk::health_thresholds[0]; }
 std::uint8_t scroll_latch_storage{};
 inline auto& scroll_latch() noexcept { return scroll_latch_storage; }
 inline auto& scroll_speed() noexcept { return ::dk::igi_shared.scroll_speed; }
+EdgeScrollStepper edge_scroll_stepper;
 inline auto& mouse_x() noexcept { return ::dk::igi_shared.mouse_x; }
 inline auto& mouse_y() noexcept { return ::dk::igi_shared.mouse_y; }
 inline auto& display_flags() noexcept { return ::dk::igi_shared.display_flags; }
@@ -2214,27 +2216,34 @@ void IGI_DisplayMainViewDetail() {
 
 void IGI_DoEdgeScroll(int left, int right, int top, int bottom) {
     if (scroll_latch()) return;
-    const int x = view_x(), y = view_y();
+    int direction_x = 0, direction_y = 0;
     if (mouse_edge_scroll
 #ifdef DARKREIGN_PORTMASTER
         && !Handheld_StickOwnsPointer()
 #endif
     ) {
-        if (left >= mouse_x()) Map_ScrollBy(-scroll_speed(), 0);
-        else if (right <= mouse_x()) Map_ScrollBy(scroll_speed(), 0);
-        if (top >= mouse_y()) Map_ScrollBy(0, -scroll_speed());
-        else if (bottom <= mouse_y()) Map_ScrollBy(0, scroll_speed());
+        if (left >= mouse_x()) --direction_x;
+        else if (right <= mouse_x()) ++direction_x;
+        if (top >= mouse_y()) --direction_y;
+        else if (bottom <= mouse_y()) ++direction_y;
     }
     if (!popup()) {
-        if (Key_Pressed(0xCB)) Map_ScrollBy(-scroll_speed(), 0);
-        else if (Key_Pressed(0xCD)) Map_ScrollBy(scroll_speed(), 0);
-        if (Key_Pressed(0xC8)) Map_ScrollBy(0, -scroll_speed());
-        else if (Key_Pressed(0xD0)) Map_ScrollBy(0, scroll_speed());
+        if (Key_Pressed(0xCB)) --direction_x;
+        else if (Key_Pressed(0xCD)) ++direction_x;
+        if (Key_Pressed(0xC8)) --direction_y;
+        else if (Key_Pressed(0xD0)) ++direction_y;
     }
-    if (x == view_x() && y == view_y()) {
+    const int x = view_x(), y = view_y();
+    const auto step = edge_scroll_stepper.advance(EdgeScrollStepper::Clock::now(),
+                                                  direction_x, direction_y, scroll_speed());
+    if (step.x || step.y) Map_ScrollBy(step.x, step.y);
+    // A subpixel step is still active; do not throw away its accumulated motion.
+    const bool subpixel = !step.x && !step.y && (direction_x || direction_y) && scroll_speed();
+    if (!subpixel && x == view_x() && y == view_y()) {
+        edge_scroll_stepper.reset_motion();
         ::dk::IGI_SliderUpdateUserValue(83);
     } else {
-        if (scroll_speed() > 5) scroll_speed() = static_cast<std::uint16_t>((std::min)(50, scroll_speed() + 1));
+        scroll_speed() = static_cast<std::uint16_t>(step.speed);
         scroll_latch() = 1;
     }
 }
@@ -2617,6 +2626,7 @@ void IGI_InitDisplayInfo() {
     ::dk::igi_button_art[0].height = 22;
     ::dk::igi_button_art[0].source_x = 0;
     scroll_latch() = 0;
+    edge_scroll_stepper = {};
     ::dk::igi_display_skip = 0;
     ::dk::igi_button_art[0].width = 71;
     ::dk::igi_button_art[0].text_y = 5;
