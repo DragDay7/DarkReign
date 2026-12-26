@@ -210,7 +210,7 @@ void VORTEX_free(void* allocation) {
 }
 
 int VORTEX_Create(PROJECTILE* projectile) {
-    if (::dk::enhanced_visuals) atmosphere::notify_vortex(projectile->x, projectile->y);
+    if (::dk::enhanced_visuals) atmosphere::notify_vortex(projectile->x, projectile->y, projectile->id);
     Anim_SetupAnimIterator(&projectile->animation);
     auto* vortex = static_cast<VORTEX_EFFECT*>(dk_malloc(sizeof(VORTEX_EFFECT)));
     vortex->projectile = projectile;
@@ -257,7 +257,7 @@ std::size_t VORTEX_CollectVisuals(std::span<VortexVisual> output) {
         if (!vortex || vortex->remaining <= 0 || !std::isfinite(vortex->scale) || vortex->scale <= 0.f) continue;
         const float center = original_data::vortex_center;
         output[count++] = {vortex->x + center, vortex->y + center, vortex->scale,
-                           vortex->angle, vortex->remaining};
+                           vortex->angle, vortex->remaining, vortex->projectile->id};
     }
     return count;
 }

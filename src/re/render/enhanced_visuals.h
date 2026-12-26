@@ -238,7 +238,7 @@ void notify_building_destroyed(const BUILDING& building);
 void notify_unit_destroyed(const UNIT& unit);
 void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon);
 void notify_impact(const PROJECTILE& projectile, bool actor_hit = false);
-void notify_vortex(float x, float y);
+void notify_vortex(float x, float y, std::optional<int> projectile_id = std::nullopt);
 void notify_phase(const UNIT& unit);
 void notify_emp(const UNIT& unit);
 void notify_power_spike(const BUILDING& building);

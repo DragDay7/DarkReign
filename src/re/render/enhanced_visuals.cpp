@@ -6,6 +6,7 @@
 #include "render/graph.h"
 #include "render/graph_blit.h"
 #include "render/sortdisp.h"
+#include "render/swave.h"
 #include "render/vortex.h"
 #include "world/fog.h"
 #include "world/map.h"
@@ -1946,6 +1947,408 @@ void add_pulse(LightPulse pulse, PulsePriority priority) {
     }
 }
 
+constexpr std::size_t shock_wave_visual_capacity = 8;
+
+struct SkyLightning {
+#ifdef DARKREIGN_PORTMASTER
+    static constexpr std::size_t bolt_capacity = 1, fork_capacity = 2;
+#else
+    static constexpr std::size_t bolt_capacity = 3, fork_capacity = 4;
+#endif
+    static constexpr int trunk_segments = 16;
+    static constexpr std::size_t ribbon_capacity = (1 + shock_wave_visual_capacity) *
+                                                   bolt_capacity * (1 + fork_capacity) * 2;
+
+    struct Path {
+        std::array<Point, trunk_segments + 1> points{};
+        int segments{}, root{}; // Forks share the jitter of this trunk joint.
+    };
+    struct Bolt {
+        std::array<Path, 1 + fork_capacity> paths{};
+        std::size_t forks{};
+        int id{};
+        double start{}, duration{};
+        std::uint32_t seed{};
+        bool hero{};
+    };
+    struct Opening { int id{}, viewer = -1; double time{}; };
+    struct Cadence { int id{}, burst{}; double next{}; bool active{}; };
+    struct WaveBolt {
+        Bolt bolt;
+        int node{};
+        Point offset, tip;
+    };
+    struct WaveTrack {
+        std::array<WaveBolt, bolt_capacity> bolts{};
+        int id{}, last_node = -1;
+        double next{};
+        bool active{};
+    };
+
+    std::array<Bolt, bolt_capacity> bolts{};
+    std::array<Cadence, video_gl::vortex_lens_capacity> cadence{};
+    std::array<Opening, video_gl::vortex_lens_capacity> openings{};
+    std::array<WaveTrack, shock_wave_visual_capacity> wave_tracks{};
+    std::array<std::array<video_gl::TrailVertex, 2 * (trunk_segments + 1)>, ribbon_capacity> vertices{};
+    std::array<video_gl::TrailRibbon, ribbon_capacity> ribbons{};
+    std::size_t next_opening{};
+    std::uint32_t sequence{}, wave_sequence{};
+    int team = -1;
+    double next_rumble{};
+
+    void reset() {
+        bolts = {};
+        cadence = {};
+        openings = {};
+        wave_tracks = {};
+        next_opening = sequence = wave_sequence = 0;
+        team = -1;
+        next_rumble = 0.;
+    }
+
+    void open_vortex(int id, int viewer, double now) {
+        openings[next_opening++ % openings.size()] = {id, viewer, now};
+    }
+
+    static Point unit_vector(Point from, Point to) {
+        const float dx = to.x - from.x, dy = to.y - from.y;
+        const float length = std::max(.001f, std::hypot(dx, dy));
+        return {dx / length, dy / length};
+    }
+
+    static void displace(Path& path, Point start, Point end, float amplitude, std::uint32_t& seed) {
+        path.points[0] = start;
+        path.points[path.segments] = end;
+        // Fill middles of progressively smaller segments. Keep both anchors fixed.
+        for (int step = path.segments; step > 1; step /= 2) {
+            for (int left = 0; left < path.segments; left += step) {
+                const int mid = left + step / 2;
+                const auto a = path.points[left], b = path.points[left + step];
+                const auto dir = unit_vector(a, b);
+                const float taper = std::sqrt(1.f - static_cast<float>(mid) / path.segments);
+                const float limit = .40f * std::hypot(b.x - a.x, b.y - a.y);
+                const float offset = (2.f * weather_sample(++seed) - 1.f) * std::min(limit, amplitude * taper);
+                path.points[mid] = {(a.x + b.x) * .5f - dir.y * offset,
+                                    (a.y + b.y) * .5f + dir.x * offset};
+            }
+            amplitude *= .50f + .08f * weather_sample(++seed);
+        }
+    }
+
+    static void build_paths(Bolt& bolt, Point center, Point eye, const GRAPH_CLIP_RECT& view,
+                            std::uint32_t& cursor) {
+        const auto random = [&] { return weather_sample(++cursor); };
+        const Point sky{center.x + std::lerp(-95.f, 95.f, random()),
+                        std::min(center.y - 260.f, view.y - 24.f)};
+        auto& trunk = bolt.paths[0];
+        trunk.segments = trunk_segments;
+        const float displacement = std::lerp(28.f, 42.f, random());
+        displace(trunk, sky, eye, displacement, cursor);
+        for (std::size_t i = 0; i < bolt.forks; ++i) {
+            auto& fork = bolt.paths[i + 1];
+            // Spread the junctions over the middle of the trunk and alternate sides.
+            fork.root = 5 + static_cast<int>(7.f * (static_cast<float>(i) + random()) / bolt.forks);
+            fork.segments = random() < .5f ? 4 : 8;
+            const auto root = trunk.points[fork.root];
+            const float sign = ((bolt.seed + i) & 1U) ? -1.f : 1.f;
+            const float angle = sign * std::lerp(22.f, 48.f, random()) * (std::numbers::pi_v<float> / 180.f);
+            const float drop = std::max(16.f, eye.y - root.y) * std::lerp(.28f, .55f, random());
+            const Point tip{root.x + std::tan(angle) * drop, root.y + drop};
+            const float amplitude = std::min(.34f * drop, 18.f);
+            displace(fork, root, tip, amplitude, cursor);
+        }
+    }
+
+    bool strike_vortex(const VortexVisual& vortex, const GRAPH_CLIP_RECT& view, double now, bool hero) {
+        auto out = std::ranges::find_if(bolts, [](const Bolt& bolt) { return bolt.duration == 0.; });
+        if (out == bolts.end()) {
+            if (!hero) return false;
+            out = std::ranges::min_element(bolts, {}, &Bolt::start);
+        }
+        const auto seed = ++sequence * 0x9E3779B9U;
+        auto cursor = seed;
+        const auto random = [&] { return weather_sample(++cursor); };
+        auto& bolt = *out;
+        bolt.id = vortex.projectile_id;
+        bolt.start = now;
+        bolt.duration = hero ? .32 : std::lerp(.20, .30, static_cast<double>(random()));
+        bolt.seed = seed;
+        bolt.hero = hero;
+        bolt.forks = hero ? fork_capacity : 2 + static_cast<unsigned>(random() * (fork_capacity - 1));
+        const Point center{vortex.x, vortex.y};
+        const Point eye{center.x + (hero ? 0.f : std::lerp(-5.f, 5.f, random())),
+                        center.y + (hero ? 0.f : std::lerp(-5.f, 5.f, random()))};
+        build_paths(bolt, center, eye, view, cursor);
+
+        const float scale = std::clamp(vortex.scale, 0.f, 1.f);
+        const float radius = hero ? std::max(55.f, 95.f * scale) : std::lerp(55.f, 95.f, scale) * scale;
+        const float intensity = hero ? .95f : std::lerp(.65f, .88f, scale);
+        add_pulse({{center, radius, .54f, .87f, 1.f, intensity}, now, .14, team}, PulsePriority::Blast);
+        battlefield.sparks(center, 4 + static_cast<int>(seed % 4), 108.f, .26, now, team, true);
+        battlefield.ring({center, {.36f, .83f, 1.f}, now, .18, 5.f, 28.f, .47f, 1.8f, team});
+        if (hero && now >= next_rumble && intersects(center, 0.f, view)) {
+            // Reuse the blast envelope, but keep the rumble below the normal weapon threshold.
+            auto impulse = blast_shake(.35f, center, view, now);
+            impulse.amplitude *= .20f / .35f;
+            shakes[next_shake] = impulse;
+            next_shake = (next_shake + 1) % shakes.size();
+            next_rumble = now + .75;
+        }
+        return true;
+    }
+
+    void advance_vortices(std::span<const VortexVisual> vortices, const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        const auto in_scene = [&](const VortexVisual& v) {
+            return visible(v.x, v.y, viewer) && intersects({v.x, v.y}, 160.f, view);
+        };
+        for (auto& bolt : bolts) {
+            const auto vortex = std::ranges::find(vortices, bolt.id, &VortexVisual::projectile_id);
+            if (now - bolt.start >= bolt.duration || vortex == vortices.end() || !in_scene(*vortex))
+                bolt.duration = 0.;
+        }
+        for (auto& track : cadence)
+            if (track.active && std::ranges::find(vortices, track.id, &VortexVisual::projectile_id) == vortices.end())
+                track = {};
+        for (auto& opening : openings) {
+            if (opening.viewer != viewer) continue;
+            const auto vortex = std::ranges::find(vortices, opening.id, &VortexVisual::projectile_id);
+            if (now - opening.time >= .32) {
+                opening.viewer = -1;
+            } else if (vortex != vortices.end()) {
+                if (vortex->remaining > 28 && in_scene(*vortex)) strike_vortex(*vortex, view, now, true);
+                opening.viewer = -1;
+            }
+        }
+        for (const auto& vortex : vortices) {
+            auto track = std::ranges::find_if(cadence, [&](const Cadence& entry) {
+                return entry.active && entry.id == vortex.projectile_id;
+            });
+            if (track == cadence.end()) {
+                track = std::ranges::find_if(cadence, [](const Cadence& entry) { return !entry.active; });
+                if (track == cadence.end()) continue;
+                const bool just_opened = std::ranges::any_of(bolts, [&](const Bolt& bolt) {
+                    return bolt.duration > 0. && bolt.hero && bolt.id == vortex.projectile_id;
+                });
+                *track = {vortex.projectile_id, 0, now + (just_opened ? .32 : 0.), true};
+            }
+            if (vortex.remaining <= 28 || !in_scene(vortex)) {
+                track->burst = 0;
+                track->next = now + .16;
+                continue;
+            }
+            if (vortex.scale < .35f || now < track->next) continue;
+            if (!strike_vortex(vortex, view, now, false)) continue;
+            const float size = std::clamp((vortex.scale - .35f) / .65f, 0.f, 1.f);
+            const float roll = weather_sample(sequence + 851U);
+            if (!track->burst && bolt_capacity > 1) {
+                if (roll < size * .85f) track->burst = size >= .65f && roll < size * .42f ? 2 : 1;
+            } else if (track->burst) {
+                --track->burst;
+            }
+            track->next = now + (track->burst ? std::lerp(.055f, .10f, roll)
+                : std::lerp(.38f, .18f, size) + std::lerp(-.02f, .04f, roll));
+        }
+    }
+
+    bool wave_target_visible(Point p, const GRAPH_CLIP_RECT& view) const {
+        return visible(p.x, p.y, team) && intersects(p, 140.f, view);
+    }
+
+    void strike_wave(WaveTrack& track, const ShockWaveVisual& wave, const GRAPH_CLIP_RECT& view, double now) {
+        auto out = std::ranges::find_if(track.bolts, [](const WaveBolt& strike) { return strike.bolt.duration == 0.; });
+        if (out == track.bolts.end()) return;
+
+        std::array<const ShockWaveVisual::Node*, 16> candidates{};
+        std::size_t count = 0, previous = candidates.size();
+        for (const auto& node : std::span(wave.nodes).first(wave.node_count)) {
+            if (!wave_target_visible({node.x, node.y}, view)) continue;
+            if (node.index == track.last_node) previous = count;
+            candidates[count++] = &node;
+        }
+        if (!count) return;
+        // Avoid hitting the same lane twice in a row when another one is visible.
+        if (count > 1 && previous < count) candidates[previous] = candidates[--count];
+        const auto seed = (++wave_sequence * 0x9E3779B9U) ^ static_cast<std::uint32_t>(wave.id);
+        auto cursor = seed;
+        const auto random = [&] { return weather_sample(++cursor); };
+        const auto& node = *candidates[static_cast<std::size_t>(random() * count)];
+        Point offset{std::lerp(-10.f, 10.f, random()), std::lerp(-10.f, 10.f, random())};
+        Point tip{node.x + offset.x, node.y + offset.y};
+        if (!wave_target_visible(tip, view)) {
+            // Jitter must not send a visible lane's strike into hidden terrain.
+            offset = {};
+            tip = {node.x, node.y};
+        }
+
+        out->node = node.index;
+        out->offset = offset;
+        out->tip = tip;
+        auto& bolt = out->bolt;
+        bolt.start = now;
+        bolt.duration = std::lerp(.18, .26, static_cast<double>(random()));
+        bolt.seed = seed;
+        bolt.hero = false;
+        bolt.forks = 2 + static_cast<unsigned>(random() * (fork_capacity - 1));
+        build_paths(bolt, tip, tip, view, cursor);
+        track.last_node = node.index;
+        track.next = now + std::lerp(.10, .22, static_cast<double>(random()));
+
+        const float radius = std::lerp(44.f, 68.f, random());
+        add_pulse({{tip, radius, .54f, .87f, 1.f, .65f}, now, .12, team}, PulsePriority::Blast);
+        battlefield.sparks(tip, 3 + static_cast<int>(seed % 3), 108.f, .23, now, team, true);
+    }
+
+    void advance_wave_lightning(std::span<const ShockWaveVisual> waves, const GRAPH_CLIP_RECT& view, double now) {
+        for (auto& track : wave_tracks) {
+            if (!track.active) continue;
+            const auto wave = std::ranges::find(waves, track.id, &ShockWaveVisual::id);
+            bool alive = false;
+            for (auto& strike : track.bolts) {
+                if (now - strike.bolt.start >= strike.bolt.duration) {
+                    strike.bolt.duration = 0.;
+                    continue;
+                }
+                if (wave != waves.end()) {
+                    const auto nodes = std::span(wave->nodes).first(wave->node_count);
+                    const auto node = std::ranges::find(nodes, strike.node, &ShockWaveVisual::Node::index);
+                    if (node == nodes.end() || !wave_target_visible({node->x, node->y}, view)) {
+                        strike.bolt.duration = 0.;
+                        continue;
+                    }
+                    strike.tip = {node->x + strike.offset.x, node->y + strike.offset.y};
+                }
+                // A finished wave can leave a short afterglow, but never through the shroud.
+                if (wave_target_visible(strike.tip, view)) alive = true;
+                else strike.bolt.duration = 0.;
+            }
+            if (!alive && wave == waves.end()) track = {};
+        }
+
+        for (const auto& wave : waves) {
+            if (wave.remaining <= 0 || !wave.node_count) continue;
+            auto track = std::ranges::find_if(wave_tracks, [&](const WaveTrack& entry) {
+                return entry.active && entry.id == wave.id;
+            });
+            if (track == wave_tracks.end()) {
+                track = std::ranges::find_if(wave_tracks, [](const WaveTrack& entry) { return !entry.active; });
+                if (track == wave_tracks.end()) {
+                    // Give live waves priority over detached afterglows if all slots are occupied.
+                    track = std::ranges::find_if(wave_tracks, [&](const WaveTrack& entry) {
+                        return std::ranges::find(waves, entry.id, &ShockWaveVisual::id) == waves.end();
+                    });
+                    if (track == wave_tracks.end()) continue;
+                }
+                *track = {};
+                track->id = wave.id;
+                track->active = true;
+            }
+            if (now >= track->next) strike_wave(*track, wave, view, now);
+        }
+    }
+
+    void advance(std::span<const VortexVisual> vortices, std::span<const ShockWaveVisual> waves,
+                 const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        if (team != viewer) {
+            bolts = {};
+            cadence = {};
+            wave_tracks = {};
+            next_rumble = 0.;
+            team = viewer;
+        }
+        advance_vortices(vortices, view, viewer, now);
+        advance_wave_lightning(waves, view, now);
+    }
+
+    static float envelope(double elapsed, double duration) {
+        const auto ease = [](double x) {
+            const float t = static_cast<float>(std::clamp(x, 0., 1.));
+            return t * t * (3.f - 2.f * t);
+        };
+        if (elapsed < .03) return 1.f;
+        if (elapsed < .08) return std::lerp(1.f, .23f, ease((elapsed - .03) / .05));
+        if (elapsed < .12) return std::lerp(.23f, .86f, ease((elapsed - .08) / .04));
+        const float tail = 1.f - ease((elapsed - .12) / (duration - .12));
+        return .86f * tail * tail;
+    }
+
+    std::span<const video_gl::TrailRibbon> collect(const GRAPH_CLIP_RECT& view, double now) {
+        std::size_t count = 0;
+        const auto draw_bolt = [&](const Bolt& bolt, Point motion, bool on_wave) {
+            const double elapsed = now - bolt.start;
+            if (elapsed < 0. || elapsed >= bolt.duration) return;
+            const float fade = envelope(elapsed, bolt.duration) * (bolt.hero ? 1.f : .88f);
+            const auto tick = static_cast<std::uint32_t>(elapsed * 62.);
+            const auto jitter = [&](int joint) {
+                if (joint == 0 || joint == trunk_segments) return 0.f;
+                const float strength = elapsed >= .09 && elapsed <= .16 ? 1.8f : .65f;
+                return strength * (1.f - static_cast<float>(joint) / trunk_segments) *
+                       (2.f * weather_sample(bolt.seed + tick * 31U + joint) - 1.f);
+            };
+            for (std::size_t p = 0; p <= bolt.forks; ++p) {
+                const auto& path = bolt.paths[p];
+                const bool trunk = p == 0;
+                auto points = path.points;
+                for (int i = 0; i <= path.segments; ++i) {
+                    const float t = static_cast<float>(i) / path.segments;
+                    points[i].x += trunk ? jitter(i) : (1.f - t) * jitter(path.root);
+                    if (on_wave) {
+                        // Pin the sky end, move the lower trunk toward the live node, and keep forks attached.
+                        const float trunk_t = trunk ? t : static_cast<float>(path.root) / trunk_segments;
+                        const float follow = trunk_t * trunk_t * (3.f - 2.f * trunk_t);
+                        points[i].x += motion.x * follow;
+                        points[i].y += motion.y * follow;
+                    }
+                }
+                auto& sheath = vertices[count];
+                auto& core = vertices[count + 1];
+                for (int i = 0; i <= path.segments; ++i) {
+                    const float t = static_cast<float>(i) / path.segments;
+                    const float taper = trunk ? 1.f : std::pow(1.f - t, .75f);
+                    const auto here = points[i];
+                    const auto before = unit_vector(points[i > 0 ? i - 1 : i], points[i > 0 ? i : 1]);
+                    const auto after = unit_vector(points[i < path.segments ? i : i - 1],
+                                                   points[i < path.segments ? i + 1 : i]);
+                    const auto bisector = unit_vector({}, {-before.y - after.y, before.x + after.x});
+                    const float dot = -bisector.x * after.y + bisector.y * after.x;
+                    const Point miter = dot > .4f ? Point{bisector.x / std::max(.80f, dot),
+                                                          bisector.y / std::max(.80f, dot)}
+                                                  : Point{-after.y, after.x};
+                    const auto write = [&](auto& out, float width, Tint color, float alpha) {
+                        const float ox = miter.x * width * taper, oy = miter.y * width * taper;
+                        const float x = here.x - view.x, y = here.y - view.y;
+                        const auto [r, g, b] = color;
+                        out[i * 2] = {x, y, ox, oy, r, g, b, alpha * fade * taper, -1.f};
+                        out[i * 2 + 1] = {x, y, -ox, -oy, r, g, b, alpha * fade * taper, 1.f};
+                    };
+                    const float eye = trunk ? t * t : 0.f;
+                    const float sheath_width = on_wave ? (trunk ? std::lerp(3.8f, 5.8f, eye) : 2.8f)
+                                                       : (trunk ? std::lerp(4.2f, 6.5f, eye) : 3.4f);
+                    const float core_width = on_wave ? (trunk ? std::lerp(.9f, 1.35f, eye) : .7f)
+                                                     : (trunk ? std::lerp(.95f, 1.45f, eye) : .75f);
+                    write(sheath, sheath_width,
+                          {std::lerp(.36f, .24f, eye), std::lerp(.56f, .86f, eye), 1.f}, trunk ? .50f : .42f);
+                    write(core, core_width, {.94f, .99f, 1.f}, trunk ? 1.f : .90f);
+                }
+                const auto length = 2U * (path.segments + 1);
+                ribbons[count++] = {{sheath.data(), length}, true, false};
+                ribbons[count++] = {{core.data(), length}, true, false};
+            }
+        };
+        for (const auto& bolt : bolts) draw_bolt(bolt, {}, false);
+        for (const auto& track : wave_tracks) {
+            if (!track.active) continue;
+            for (const auto& strike : track.bolts) {
+                if (strike.bolt.duration == 0.) continue;
+                const auto origin = strike.bolt.paths[0].points[trunk_segments];
+                draw_bolt(strike.bolt, {strike.tip.x - origin.x, strike.tip.y - origin.y}, true);
+            }
+        }
+        return {ribbons.data(), count};
+    }
+};
+
+SkyLightning sky_lightning;
+
 void damage_smoke(Point center, float size, float opacity, double now, int team, int ordinal = 0,
                   double duration = 0., bool vehicle = false) {
     const float phase = weather_sample(static_cast<std::uint32_t>(vehicle ? next_vehicle_smoke : next_smoke) + 13);
@@ -2683,10 +3086,11 @@ void notify_impact(const PROJECTILE& projectile, bool actor_hit) {
     }
 }
 
-void notify_vortex(float x, float y) {
+void notify_vortex(float x, float y, std::optional<int> projectile_id) {
     const Point center{x, y};
     if (!accepts_battlefield(center)) return;
     const double now = visual_seconds();
+    if (projectile_id) sky_lightning.open_vortex(*projectile_id, g_viewing_team, now);
 #ifndef DARKREIGN_PORTMASTER
     interference = {center, now, .95, 1.f, 1.f, g_viewing_team};
 #endif
@@ -2803,6 +3207,7 @@ void reset() {
     battlefield = {};
     detonations = {};
     abilities = {};
+    sky_lightning.reset();
 #ifndef DARKREIGN_PORTMASTER
     daylight_start.reset();
     interference = {};
@@ -2989,6 +3394,8 @@ struct EnhancedCompositeFrame {
     std::optional<SkyFrame> sky;
     std::array<VortexVisual, video_gl::vortex_lens_capacity> vortices{};
     std::size_t vortex_count{};
+    std::array<ShockWaveVisual, atmosphere::shock_wave_visual_capacity> shock_waves{};
+    std::size_t shock_wave_count{};
     mist::View view{};
     const mist::FadeGrid* fog{};
     double mist_seconds{};
@@ -3066,16 +3473,19 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
     overlay.water_origin = {left * tile_size - world_x, top * tile_size - world_y};
     const double now = visual_seconds();
     const GRAPH_CLIP_RECT view{world_x, world_y, width, height};
+    const auto vortices = std::span(frame.vortices).first(frame.vortex_count);
     if (!frame.battlefield_sampled) {
         atmosphere::battlefield.advance(view, team, now);
+        const auto waves = std::span(frame.shock_waves).first(frame.shock_wave_count);
+        atmosphere::sky_lightning.advance(vortices, waves, view, team, now);
         frame.battlefield_sampled = true;
     }
     overlay.lights = atmosphere::collect_lights(team, world_x, world_y, width, height, now);
     overlay.smoke = atmosphere::collect_smoke(team, world_x, world_y, width, height, now);
     overlay.battlefield = atmosphere::battlefield.collect(view, team, now);
     overlay.blasts = atmosphere::detonations.collect(view, team, now);
-    overlay.abilities = atmosphere::abilities.collect(view, team, now,
-        std::span(frame.vortices).first(frame.vortex_count));
+    overlay.abilities = atmosphere::abilities.collect(view, team, now, vortices);
+    overlay.vortex_lightning = atmosphere::sky_lightning.collect(view, now);
 #ifndef DARKREIGN_PORTMASTER
     overlay.screen_pulse = atmosphere::interference.collect(view, team, now);
     atmosphere::actor_lighting.collect(overlay, view, team, now);
@@ -3263,6 +3673,8 @@ void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
     next_sky.reset();
     frame.gameplay_team = std::exchange(next_gameplay_team, -1);
     frame.vortex_count = frame.gameplay_team >= 0 ? VORTEX_CollectVisuals(frame.vortices) : 0;
+    frame.shock_wave_count = frame.gameplay_team >= 0
+        ? Swaves_CollectVisuals(frame.shock_waves.data(), frame.shock_waves.size()) : 0;
     const auto bounds = intersect(clip, {0, 0, world.width, world.height});
     if ((!frame.sky && !fog) || bounds.width <= 0 || bounds.height <= 0) return;
     frame.world_snapshot.resize(static_cast<std::size_t>(bounds.width) * bounds.height);

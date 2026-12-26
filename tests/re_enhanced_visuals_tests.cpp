@@ -1,6 +1,7 @@
 #include "re_test_original_data.h"
 
 #include "audio/sound.h"
+#include "core/dk_data.h"
 #include "core/dk_globals.h"
 #include "core/line.h"
 #include "io/tfbuild.h"
@@ -17,6 +18,7 @@
 #include "render/ovl.h"
 #include "render/phaseeff.h"
 #include "render/sortdisp.h"
+#include "render/swave.h"
 #include "render/vortex.h"
 #include "sim/build.h"
 #include "sim/buildid.h"
@@ -1460,7 +1462,7 @@ void check_battlefield_effects() {
     projectile.x = projectile.y = 96.f;
     VORTEX_Create(&projectile);
     overlay = capture();
-    CHECK(overlay.lights.size() == 4 && rings(overlay) == 2 && overlay.battlefield.size() >= 18);
+    CHECK(overlay.lights.size() == 5 && rings(overlay) == 3 && overlay.battlefield.size() >= 22);
     CHECK(overlay.blasts.size() == 1 && overlay.blasts[0].kind == video_gl::BlastQuad::VortexShockwave);
 #ifndef DARKREIGN_PORTMASTER
     CHECK(overlay.screen_pulse.kind == 1.f && overlay.screen_pulse.strength == 1.f &&
@@ -1468,14 +1470,148 @@ void check_battlefield_effects() {
 #endif
     CHECK(overlay.abilities.size() == 4 && overlay.abilities[0].kind == video_gl::BlastQuad::VortexLens &&
           std::abs(overlay.abilities[0].x - 96.f) <= 1.f && std::abs(overlay.abilities[0].y - 96.f) <= 1.f);
+    const Point eye{overlay.abilities[0].x, overlay.abilities[0].y};
+    CHECK(std::ranges::any_of(overlay.lights, [&](const auto& light) {
+        return light.x == eye.x && light.y == eye.y && light.strict_fog &&
+               light.g == .87f && light.b == 1.f && light.intensity > .65f;
+    }));
+#ifdef DARKREIGN_PORTMASTER
+    CHECK(overlay.vortex_lightning.size() == 6);
+#else
+    CHECK(overlay.vortex_lightning.size() == 10);
+#endif
+    const auto trunk = overlay.vortex_lightning[0].vertices;
+    CHECK(trunk.size() == 34 && trunk.front().y <= eye.y - 260.f && trunk.front().y <= -24.f);
+    CHECK(trunk.back().x == eye.x && trunk.back().y == eye.y);
+    bool jagged = false;
+    for (std::size_t i = 2; i < trunk.size() - 2; i += 2) {
+        const auto before = trunk[i - 2], joint = trunk[i], after = trunk[i + 2];
+        jagged |= std::abs((joint.x - before.x) * (after.y - joint.y) -
+                           (joint.y - before.y) * (after.x - joint.x)) > 20.f;
+    }
+    CHECK(jagged);
+    for (std::size_t i = 0; i < overlay.vortex_lightning.size(); i += 2) {
+        const auto& sheath = overlay.vortex_lightning[i];
+        const auto& core = overlay.vortex_lightning[i + 1];
+        CHECK(sheath.additive && core.additive && !sheath.strict_fog && !core.strict_fog);
+        CHECK(sheath.vertices.size() == core.vertices.size());
+        const auto outer = sheath.vertices.front(), inner = core.vertices.front();
+        CHECK(outer.x == inner.x && outer.y == inner.y && outer.alpha < inner.alpha && outer.r < inner.r);
+        const auto half_width = [](const auto& vertex) { return std::hypot(vertex.offset_x, vertex.offset_y); };
+        CHECK(std::abs(half_width(outer) - (i == 0 ? 4.2f : 3.4f)) < .01f);
+        CHECK(std::abs(half_width(inner) - (i == 0 ? .95f : .75f)) < .01f);
+        if (i == 0) {
+            CHECK(std::abs(half_width(sheath.vertices.back()) - 6.5f) < .01f);
+            CHECK(std::abs(half_width(core.vertices.back()) - 1.45f) < .01f);
+        }
+        if (i > 0) {
+            CHECK(std::ranges::any_of(trunk, [&](const auto& joint) { return joint.x == outer.x && joint.y == outer.y; }));
+            CHECK(sheath.vertices.back().y > outer.y && sheath.vertices.back().alpha == 0.f &&
+                  core.vertices.back().offset_x == 0.f && core.vertices.back().offset_y == 0.f);
+        }
+    }
     CHECK(std::ranges::all_of(overlay.battlefield, &video_gl::LightQuad::additive));
     CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].origin.x == 96.f);
     for (int i = 0; i < 12; ++i) notify_vortex(96.f, 96.f);
     CHECK(capture().blasts.size() == 13);
+
+    reset();
+    auto* previous_projectiles = projectile_head_storage;
+    projectile_head_storage = &projectile;
+    const auto corner = static_cast<int>(96.f - original_data::vortex_center);
+    VortexSaveState lightning_state{0, {{projectile.id, corner, corner, 100, 0.f, 1.f, 0.f, 1.f}}};
+    CHECK(VORTEX_ApplyArchive(lightning_state));
+    auto& eye_fog = low_fog_grids[0][static_cast<int>(eye.y) / 24][static_cast<int>(eye.x) / 24];
+    eye_fog = 0x8000;
+    overlay = capture();
+    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+    eye_fog = 0x8001;
+    reset();
+    overlay = capture(); // A visible peak-phase vortex can strike without an opening notification.
+    CHECK(!overlay.vortex_lightning.empty() && overlay.lights.size() == 1 && rings(overlay) == 1);
+    const auto peak_tip = overlay.vortex_lightning.front().vertices.back();
+    CHECK(std::abs(peak_tip.x - eye.x) <= 5.f && std::abs(peak_tip.y - eye.y) <= 5.f);
+    lightning_state.entries.front().remaining = 28;
+    CHECK(VORTEX_ApplyArchive(lightning_state));
+    CHECK(!capture().vortex_lightning.empty()); // An active bolt is allowed to decay.
+    std::this_thread::sleep_for(std::chrono::milliseconds(335));
+    overlay = capture();
+    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
     VORTEX_Done();
     CHECK(std::ranges::none_of(capture().abilities, [](const auto& quad) {
         return quad.kind == video_gl::BlastQuad::VortexLens;
     }));
+
+    reset();
+    const auto fixed = [](std::uint32_t value) { return value << 8; };
+    ShockWaveSaveState shock_state{{{projectile.id, 0., fixed(3), fixed(75), fixed(80), 90 << 8,
+                                    fixed(3), 0, 20, 3,
+                                    {{fixed(42), fixed(74), 0, 0}, {fixed(96), fixed(92), 0, 1},
+                                     {fixed(130), fixed(83), 0, -1}, {fixed(67), fixed(100), 0, 2}}}}};
+    CHECK(Swaves_ApplyArchive(shock_state));
+    ShockWaveVisual wave{};
+    CHECK(Swaves_CollectVisuals(&wave, 1) == 1 && wave.id == projectile.id && wave.remaining == (90 << 8));
+    CHECK(wave.center_x == 75.f && wave.center_y == 80.f && wave.node_count == 2);
+    CHECK(wave.nodes[0].index == 0 && wave.nodes[0].x == 42.f && wave.nodes[0].y == 74.f);
+    CHECK(wave.nodes[1].index == 1 && wave.nodes[1].x == 96.f && wave.nodes[1].y == 92.f);
+    auto& left_fog = low_fog_grids[0][3][1];
+    auto& right_fog = low_fog_grids[0][3][4];
+    left_fog = right_fog = 0x8000;
+    overlay = capture();
+    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+    left_fog = right_fog = 0x8001;
+
+    overlay = capture();
+    CHECK(overlay.vortex_lightning.size() >= 6 && overlay.vortex_lightning.size() <= 10);
+    CHECK(overlay.lights.size() == 1 && overlay.lights.front().strict_fog);
+    CHECK(overlay.battlefield.size() >= 3 && overlay.battlefield.size() <= 5);
+    const auto wave_trunk = overlay.vortex_lightning.front().vertices;
+    CHECK(wave_trunk.size() == 34 && wave_trunk.front().y <= -24.f);
+    CHECK(overlay.vortex_lightning[1].vertices.size() == wave_trunk.size());
+    CHECK(std::ranges::all_of(overlay.vortex_lightning, [](const auto& ribbon) {
+        return ribbon.additive && !ribbon.strict_fog;
+    }));
+    const auto start = wave_trunk.front(), mid = wave_trunk[16], tip = wave_trunk.back();
+    const int first_lane = tip.x < 69.f ? 0 : 1;
+    CHECK(std::abs(tip.x - wave.nodes[first_lane].x) <= 10.f &&
+          std::abs(tip.y - wave.nodes[first_lane].y) <= 10.f);
+    CHECK(overlay.lights.front().x == tip.x && overlay.lights.front().y == tip.y &&
+          overlay.lights.front().radius >= 44.f && overlay.lights.front().radius <= 68.f);
+    CHECK(std::abs(std::hypot(tip.offset_x, tip.offset_y) - 5.8f) < .01f);
+
+    auto& nodes = shock_state.waves.front().nodes;
+    nodes[first_lane].x += fixed(6);
+    nodes[first_lane].y += fixed(8);
+    const auto alternate = nodes[1 - first_lane];
+    nodes[1 - first_lane].x = fixed(130); // Land filtering compacts the snapshot, not the native node IDs.
+    CHECK(Swaves_ApplyArchive(shock_state));
+    CHECK(Swaves_CollectVisuals(&wave, 1) == 1 && wave.node_count == 1 && wave.nodes[0].index == first_lane);
+    overlay = capture();
+    CHECK(!overlay.vortex_lightning.empty());
+    const auto moved = overlay.vortex_lightning.front().vertices;
+    CHECK(moved.front().x == start.x && moved.front().y == start.y);
+    CHECK(std::abs(moved[16].y - mid.y - 4.f) < .001f);
+    CHECK(std::abs(moved.back().x - tip.x - 6.f) < .001f && std::abs(moved.back().y - tip.y - 8.f) < .001f);
+    const auto fork_root = overlay.vortex_lightning[2].vertices.front();
+    CHECK(std::ranges::any_of(moved, [&](const auto& joint) { return joint.x == fork_root.x && joint.y == fork_root.y; }));
+
+    nodes[1 - first_lane] = alternate;
+    CHECK(Swaves_ApplyArchive(shock_state));
+    std::this_thread::sleep_for(std::chrono::milliseconds(275));
+    overlay = capture();
+    CHECK(!overlay.vortex_lightning.empty() && overlay.lights.size() == 1);
+    const auto second_tip = overlay.vortex_lightning.front().vertices.back();
+    CHECK(std::abs(second_tip.x - static_cast<float>(alternate.x >> 8)) <= 10.f &&
+          std::abs(second_tip.y - static_cast<float>(alternate.y >> 8)) <= 10.f);
+    CHECK(overlay.lights.front().x == second_tip.x && overlay.lights.front().y == second_tip.y);
+    shock_state.waves.front().remaining = 0;
+    CHECK(Swaves_ApplyArchive(shock_state));
+    CHECK(!capture().vortex_lightning.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(275));
+    overlay = capture();
+    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+    Swaves_ClearArchiveState();
+    projectile_head_storage = previous_projectiles;
 
     teams()[0].unit_head = nullptr;
     SetEnhancedVisuals(false);

@@ -109,6 +109,7 @@ struct EnhancedOverlay {
     std::span<const BlastQuad> blasts;
     std::span<const BlastQuad> abilities;
     std::span<const TrailRibbon> trails;
+    std::span<const TrailRibbon> vortex_lightning; // Shared sky lightning for vortices and shock waves.
     bool gameplay{};
     bool color_grade{};
     atmosphere::Biome biome{};

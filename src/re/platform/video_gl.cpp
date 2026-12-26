@@ -978,30 +978,49 @@ COORD vec2 weather_hash(COORD vec2 cell) {
     return fract((h.xx + h.yz) * h.zy);
 }
 
-float rain_streak(COORD vec2 world, COORD vec2 size, float rate, float length_px, float width_px) {
-    COORD vec2 grid = vec2(world.x - 0.32 * world.y, world.y) / size;
-    COORD vec2 seed = weather_hash(floor(grid));
-    float fall = fract(u_weather_time.x * rate + seed.y);
-    COORD vec2 local = fract(grid) * size;
-    float dx = local.x - size.x * mix(0.11, 0.89, seed.x);
-    float dy = local.y - mix(length_px + 1.0, size.y - 2.0, fall);
-    float line = 1.0 - smoothstep(0.20, width_px, abs(dx));
-    float tail = smoothstep(-length_px, -0.5 * length_px, dy) * (1.0 - smoothstep(-1.0, 0.7, dy));
-    float life = smoothstep(0.0, 0.12, fall) * (1.0 - smoothstep(0.82, 1.0, fall));
-    return line * tail * life;
+float rain_streak(COORD vec2 world, vec2 size, float speed, vec2 lengths,
+                  float half_width, float layer, float sparsity) {
+    COORD vec2 slanted = vec2(world.x - 0.24 * world.y, world.y);
+    COORD float col = floor(slanted.x / size.x);
+    COORD vec2 col_seed = weather_hash(vec2(col, layer));
+    COORD float sy = slanted.y - u_weather_time.x * speed * mix(0.82, 1.22, col_seed.x) + col_seed.y * 900.0;
+    COORD vec2 cell = vec2(col, floor(sy / size.y)) + layer * vec2(41.7, 73.1);
+    vec2 seed = weather_hash(cell);
+    if (seed.x < sparsity) return 0.0;
+    float dx = mod(slanted.x, size.x) - size.x * mix(0.15, 0.85, seed.y);
+    if (abs(dx) >= half_width + 0.36) return 0.0;
+    // Keep the entire stroke in its moving cell, so no drops pop at cell edges.
+    float dy = mod(sy, size.y) - mix(lengths.y + 1.0, size.y - 1.0,
+                                    weather_hash(cell + vec2(47.3, 29.8)).x);
+    if (dy <= -lengths.y || dy >= 0.65) return 0.0;
+    vec2 shape = weather_hash(cell + vec2(19.2, 8.7));
+    float length_px = mix(lengths.x, lengths.y, shape.x);
+    float head = smoothstep(-length_px, 0.0, dy);
+    float width = half_width * mix(0.48, 1.0, head);
+    float line = 1.0 - smoothstep(max(0.0, width - 0.36), width + 0.36, abs(dx));
+    float tip = 1.0 - smoothstep(0.0, 0.65, dy);
+    return line * head * tip * mix(0.55, 1.0, shape.y);
 }
 
 float rain_splash(COORD vec2 world, float water) {
     COORD vec2 size = vec2(27.0, 22.0);
     COORD vec2 grid = (world + vec2(6.7, 14.8)) / size;
-    COORD vec2 seed = weather_hash(floor(grid) + vec2(31.0, 67.0));
-    float age = fract(u_weather_time.x * mix(1.35, 2.10, seed.x) + seed.y) * 2.3;
+    COORD vec2 cell = floor(grid);
+    COORD vec2 base_seed = weather_hash(cell + vec2(31.0, 67.0));
+    COORD float rate = mix(1.2, 1.9, base_seed.x);
+    COORD float t = u_weather_time.x * rate + base_seed.y;
+    COORD float cycle = floor(t);
+    float phase = fract(t);
+    bool on_water = water > 0.05;
+    float age = phase / (rate * (on_water ? 0.43 : 0.35));
     if (age >= 1.0) return 0.0;
-    COORD vec2 origin = mix(vec2(5.5, 4.0), size - vec2(5.5, 4.0), seed);
-    COORD vec2 p = (fract(grid) * size - origin) * vec2(1.0, 1.7);
-    float radius = mix(0.7, 4.8, age);
-    float ring = 1.0 - smoothstep(0.28, mix(1.02, 0.82, water), abs(length(p) - radius));
-    return ring * (1.0 - smoothstep(0.1, 1.0, age)) * mix(0.23, 0.39, water);
+    COORD vec2 cycle_cell = cell + cycle * vec2(57.7, 11.3);
+    if (weather_hash(cycle_cell + vec2(91.4, 17.6)).x >= (on_water ? 0.65 : 0.35)) return 0.0;
+    COORD vec2 origin = mix(vec2(4.5, 3.0), size - vec2(4.5, 3.0), weather_hash(cycle_cell));
+    COORD vec2 p = (fract(grid) * size - origin) * vec2(1.0, on_water ? 1.8 : 1.0);
+    float radius = on_water ? mix(0.6, 3.6, age) : mix(0.4, 2.3, age);
+    float ring = 1.0 - smoothstep(0.07, 0.45, abs(length(p) - radius));
+    return ring * (1.0 - smoothstep(0.05, 1.0, age)) * (on_water ? 0.28 : 0.16);
 }
 
 // RGB is the veil tint; alpha is coverage, converted to premultiplied color at the blend.
@@ -1009,9 +1028,10 @@ vec4 weather_veil(COORD vec2 world, float water) {
     COORD float time = u_weather_time.x;
     float gust = u_weather_time.y;
     if (u_biome == 3) {
-        float distant = rain_streak(world, vec2(17.0, 35.0), 5.3, 10.0, 0.94);
-        float near = rain_streak(world + vec2(57.2, 17.4), vec2(22.0, 51.0), 6.7, 19.0, 1.16);
-        float rain = 1.0 - (1.0 - 0.33 * distant) * (1.0 - 0.48 * near);
+        float distant = 0.13 * rain_streak(world, vec2(14.0, 64.0), 230.0, vec2(6.0, 9.0), 0.34, 1.0, 0.38);
+        float middle = 0.20 * rain_streak(world, vec2(21.0, 88.0), 330.0, vec2(9.0, 13.0), 0.42, 2.0, 0.43);
+        float near = 0.26 * rain_streak(world, vec2(33.0, 124.0), 440.0, vec2(12.0, 16.0), 0.50, 3.0, 0.55);
+        float rain = (1.0 - (1.0 - distant) * (1.0 - middle) * (1.0 - near)) * mix(0.82, 1.08, gust);
         float splash = rain_splash(world, water);
         return vec4(0.76, 0.88, 0.96, 1.0 - (1.0 - rain) * (1.0 - splash));
     }
@@ -1113,7 +1133,7 @@ R"GLSL(
     float weather_alpha = 0.0;
     if (u_biome >= 1 && u_biome <= 4 && fog.y < 0.95 &&
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
-        vec4 veil = weather_veil(world, smoothstep(0.05, 0.75, water));
+        vec4 veil = weather_veil(world, water);
         weather_alpha = veil.a * (1.0 - smoothstep(0.65, 0.95, fog.y)) * (1.0 - 0.63 * fog.x);
         rgb = rgb * (1.0 - weather_alpha) + veil.rgb * weather_alpha;
         alpha += (1.0 - alpha) * weather_alpha;
@@ -2003,7 +2023,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #endif
     auto& lights = overlay_->lights;
     bool has_lights = !overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty();
-    bool has_trails = !overlay.trails.empty();
+    bool has_trails = !overlay.trails.empty() || !overlay.vortex_lightning.empty();
 #ifndef DARKREIGN_PORTMASTER
     has_lights |= !overlay.shadows.empty();
     has_trails |= !overlay.afterburners.empty();
@@ -2491,6 +2511,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
 #ifndef DARKREIGN_PORTMASTER
     draw_trails(overlay.afterburners, true);
 #endif
+    draw_trails(overlay.vortex_lightning, true);
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);
 #ifndef DARKREIGN_PORTMASTER

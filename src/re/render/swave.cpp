@@ -344,6 +344,26 @@ int swavenode_isactive(SHOCK_WAVE*, const SHOCK_WAVE_NODE* node, int check_fog) 
     return active;
 }
 
+std::size_t Swaves_CollectVisuals(ShockWaveVisual* output, std::size_t capacity) {
+    if (!map_rows() || map_width() <= 0 || map_height() <= 0) return 0;
+    std::size_t count = 0;
+    for (auto* wave = head(); wave && count < capacity; wave = wave->next) {
+        if (!wave->projectile || !wave->nodes) continue;
+        auto& visual = output[count++];
+        visual.id = wave->projectile->id;
+        visual.remaining = wave->remaining;
+        visual.center_x = static_cast<float>(wave->x >> 8);
+        visual.center_y = static_cast<float>(wave->y >> 8);
+        visual.node_count = 0;
+        for (std::uint8_t i = 0; i < wave->active_nodes && visual.node_count < visual.nodes.size(); ++i) {
+            const auto* node = &wave->nodes[i];
+            if (swavenode_isactive(wave, node, 0))
+                visual.nodes[visual.node_count++] = {static_cast<float>(node->x >> 8), static_cast<float>(node->y >> 8), i};
+        }
+    }
+    return count;
+}
+
 void Swaves_DrawMini(TILE_BITMAP* bitmap) {
     const GRAPH_CLIP_RECT clip{0, 0, bitmap->width, bitmap->height};
     for (auto* wave = head(); wave; wave = wave->next) {

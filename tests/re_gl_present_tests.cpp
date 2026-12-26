@@ -400,6 +400,36 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     REQUIRE(at(c, 93, 2) == at(a, 93, 2));
     overlay.screen_pulse.age = .999f;
     REQUIRE(draw(d) && d == a);
+
+    // Feed the lightning-only ribbon span (no projectile trails) through the additive pass.
+    constexpr std::array<Point, 6> path{{{28, -8}, {41, 12}, {34, 34}, {52, 53}, {45, 70}, {45, 72}}};
+    std::array<TrailVertex, path.size() * 2> sheath{}, core{};
+    const auto fill_ribbon = [&](auto& out, float half_width, float r, float g, float alpha) {
+        for (std::size_t i = 0; i < path.size(); ++i) {
+            const float x = path[i].x + .5f, y = path[i].y + .5f;
+            out[2 * i] = {x, y, -half_width, 0.f, r, g, 1.f, alpha, -1.f};
+            out[2 * i + 1] = {x, y, half_width, 0.f, r, g, 1.f, alpha, 1.f};
+        }
+    };
+    fill_ribbon(sheath, 10.f, .36f, .56f, .50f);
+    fill_ribbon(core, 2.4f, .94f, .99f, .95f);
+    const std::array<TrailRibbon, 2> lightning{{{sheath, true, false}, {core, true, false}}};
+    overlay.screen_pulse = {};
+    overlay.color_grade = true;
+    mask.fill(255);
+    hide(30, 30, 10, 9);
+    for (int i = 0; i < 2 * overlay.fog_width; ++i) fog[i * 2 + 1] = 255;
+    pixels.fill(0xFF202020);
+    REQUIRE(draw(a));
+    overlay.vortex_lightning = lightning;
+    REQUIRE(draw(b));
+    for (const auto joint : {Point{52, 53}, Point{45, 70}}) {
+        const auto bolt = at(b, joint.x, joint.y);
+        REQUIRE(bolt[0] > 170 && bolt[1] > 205 && bolt[2] >= bolt[1]);
+    }
+    REQUIRE(at(b, 47, 53)[2] > at(a, 47, 53)[2] + 30);
+    REQUIRE(at(b, 34, 34) == at(a, 34, 34) && at(b, 41, 12) == at(a, 41, 12));
+    REQUIRE(at(b, 80, 53) == at(a, 80, 53));
     return true;
 }
 #endif
@@ -478,10 +508,44 @@ bool WeatherVeilReadback(Presenter& context, int drawable_height) {
                 }
             }
         }
-        if (visible <= 90 || animated <= 75)
+        const bool rain = biome == Biome::Jungle;
+        const int min_visible = rain ? 15 : 90, min_animated = rain ? 45 : 75;
+        if (visible <= min_visible || animated <= min_animated)
             std::fprintf(stderr, "Weather biome %d: %d visible, %d animated pixels\n",
                          static_cast<int>(biome), visible, animated);
-        REQUIRE(visible > 90 && animated > 75);
+        REQUIRE(visible > min_visible && animated > min_animated);
+
+        if (rain) {
+            Image before{}, translated{};
+            int down = 0, up = 0, still = 0;
+            // Use several frame pairs so sparse streaks in one frame don't dominate the measurement.
+            for (const double time : {0.75, 0.985, 1.31, 2.08}) {
+                overlay.weather_seconds = time;
+                REQUIRE(draw(before));
+                overlay.weather_seconds = time + 0.025; // Roughly 5–14 px of downward motion.
+                REQUIRE(draw(translated));
+                for (int y = 21; y < 51; ++y) {
+                    for (int x = 33; x < 77; ++x) {
+                        if (difference(at(before, x, y), base) < 9) continue;
+                        const auto matches = [&](int direction) {
+                            for (int dy = 5; dy <= 14; ++dy) {
+                                const int dx = static_cast<int>(std::lround(0.24 * dy));
+                                if (difference(at(translated, x + direction * dx, y + direction * dy), base) >= 9)
+                                    return true;
+                            }
+                            return false;
+                        };
+                        down += matches(1);
+                        up += matches(-1);
+                        still += difference(at(translated, x, y), base) >= 9;
+                    }
+                }
+            }
+            if (down < 20 || down <= 2 * up || 2 * down <= 3 * still)
+                std::fprintf(stderr, "Rain translation: %d down, %d up, %d stationary\n", down, up, still);
+            REQUIRE(down >= 20 && down > 2 * up && 2 * down > 3 * still);
+            overlay.weather_seconds = 4.4;
+        }
 
         overlay.world_origin = {-5, -3};
         REQUIRE(draw(panned));

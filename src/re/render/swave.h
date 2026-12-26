@@ -1,6 +1,9 @@
 #pragma once
 
 #include "core/dk_structs.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace dk {
@@ -14,6 +17,19 @@ struct SHOCK_WAVE_NODE {
     std::uint16_t frame;
     std::int16_t lane;
 };
+
+struct ShockWaveVisual {
+    struct Node {
+        float x, y;
+        std::uint8_t index; // Native node slot, stable even when other nodes leave land.
+    };
+    std::int32_t id{}, remaining{};
+    float center_x{}, center_y{};
+    std::array<Node, 16> nodes{};
+    std::size_t node_count{};
+};
+
+std::size_t Swaves_CollectVisuals(ShockWaveVisual* output, std::size_t capacity);
 
 struct ShockWaveSaveState {
     struct Wave {

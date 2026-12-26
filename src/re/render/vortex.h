@@ -31,7 +31,7 @@ int VORTEX_Create(PROJECTILE* projectile);
 void VORTEX_UpdateDisplay();
 struct VortexVisual {
     float x, y, scale, angle;
-    int remaining;
+    int remaining, projectile_id;
 };
 std::size_t VORTEX_CollectVisuals(std::span<VortexVisual> output);
 void VORTEX_UpdateDamage();
