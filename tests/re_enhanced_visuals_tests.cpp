@@ -1106,6 +1106,18 @@ void check_battlefield_effects() {
         CHECK(overlay.gameplay && overlay.color_grade && overlay.biome == Biome::Snow);
 #ifndef DARKREIGN_PORTMASTER
         CHECK(overlay.weather_seconds == 3.75);
+        CHECK(overlay.ambient_tint.darkness == 0.f);
+        const auto sunset = capture(3.75 + 54.).ambient_tint;
+        const auto twilight = capture(3.75 + 126.).ambient_tint;
+        const auto dawn = capture(3.75 + 212.4).ambient_tint;
+        CHECK(sunset.r > sunset.g && sunset.g > sunset.b && std::abs(sunset.darkness - .14f) < .001f);
+        CHECK(twilight.b > twilight.g && twilight.g > twilight.r && twilight.darkness >= .38f);
+        CHECK(dawn.r > dawn.b && dawn.darkness < sunset.darkness);
+        CHECK(capture(3.75 + 360.).ambient_tint.darkness == 0.f);
+        for (int second = 0; second <= 360; second += 4) {
+            const auto ambient = capture(3.75 + second).ambient_tint;
+            CHECK(ambient.darkness >= 0.f && ambient.darkness <= .44f);
+        }
 #endif
         std::copy(previous.begin(), previous.end(), std::begin(terrain));
         reset();
@@ -1120,6 +1132,10 @@ void check_battlefield_effects() {
     std::this_thread::sleep_for(std::chrono::milliseconds(205));
     overlay = capture();
     CHECK(overlay.blasts.size() == 5);
+#ifndef DARKREIGN_PORTMASTER
+    CHECK(overlay.screen_pulse.kind == 0.f && overlay.screen_pulse.strength == .95f &&
+          overlay.screen_pulse.age > 0.f && overlay.screen_pulse.age < 1.f);
+#endif
     const auto& pressure = overlay.blasts[0];
     const auto& hq_haze = overlay.blasts[1];
     const auto& main = overlay.blasts[2];
@@ -1306,6 +1322,41 @@ void check_battlefield_effects() {
     projectile.impact_x = 92.f;
     projectile.impact_y = 55.f;
     projectile.id = 3;
+#ifndef DARKREIGN_PORTMASTER
+    heavy.mass = 15;
+    int l{}, t{}, r{}, b{};
+    Sortdisp_GetExtent(&body.element, &l, &t, &r, &b);
+    const float cx = (l + r) * .5f, cy = (t + b) * .5f;
+    unit.map_level = 1;
+    overlay = capture();
+    CHECK(overlay.shadows.size() == 1 && overlay.afterburners.empty());
+    CHECK(std::abs(overlay.shadows.front().y - (cy + (b - t) * .44f)) < .01f);
+    unit.map_level = 2;
+    part.angle = 0;
+    overlay = capture();
+    CHECK(overlay.shadows.size() == 1 && overlay.afterburners.size() == 1);
+    CHECK(overlay.shadows.front().x == cx + 14.f && overlay.shadows.front().y == cy + 28.f);
+    CHECK(std::abs(overlay.shadows.front().radius_y - (b - t) * .34f) < .01f);
+    auto plume = overlay.afterburners.front().vertices;
+    const float idle_alpha = plume.front().alpha;
+    CHECK(overlay.afterburners.front().additive && overlay.afterburners.front().strict_fog);
+    CHECK(plume[0].x < cx && plume[4].x < plume[0].x && plume[4].y == cy);
+    part.angle = 0xAB400000U; // The high byte is not part of the quarter turn.
+    motion::begin_sim_tick(15);
+    motion::record_update(&body.element, body.element.x, body.element.y + 2);
+    motion::end_sim_tick();
+    plume = capture().afterburners.front().vertices;
+    CHECK(std::abs(plume[0].x - cx) < .01f && plume[0].y > cy && plume[4].y > plume[0].y);
+    CHECK(plume[0].alpha > idle_alpha);
+    motion::erase(&body.element);
+    low_fog_grids[0][2][3] = 0x8000;
+    overlay = capture();
+    CHECK(overlay.shadows.empty() && overlay.afterburners.empty());
+    low_fog_grids[0][2][3] = 0x8001;
+    unit.map_level = 0;
+    heavy.mass = 10;
+    reset();
+#endif
     notify_muzzle(87.f, 65.f, gun);
     notify_impact(projectile, true);
     overlay = capture();
@@ -1394,17 +1445,27 @@ void check_battlefield_effects() {
     notify_emp(unit);
     overlay = capture();
     CHECK(rings(overlay) == 1 && overlay.abilities.size() == 2 && overlay.abilities[1].radius_x == 55.f);
+#ifndef DARKREIGN_PORTMASTER
+    CHECK(overlay.screen_pulse.kind == 1.f && overlay.screen_pulse.strength == .85f);
+#endif
     BUILDING power_plant{};
     power_plant.overlays[1] = &body.overlay;
     notify_power_spike(power_plant);
     overlay = capture();
     CHECK(rings(overlay) == 2 && overlay.abilities.size() == 3 && overlay.abilities[2].radius_x == 63.f);
+#ifndef DARKREIGN_PORTMASTER
+    CHECK(overlay.screen_pulse.kind == 1.f && overlay.screen_pulse.strength == .85f);
+#endif
     CHECK(VORTEX_ApplyArchive({}));
     projectile.x = projectile.y = 96.f;
     VORTEX_Create(&projectile);
     overlay = capture();
     CHECK(overlay.lights.size() == 4 && rings(overlay) == 2 && overlay.battlefield.size() >= 18);
     CHECK(overlay.blasts.size() == 1 && overlay.blasts[0].kind == video_gl::BlastQuad::VortexShockwave);
+#ifndef DARKREIGN_PORTMASTER
+    CHECK(overlay.screen_pulse.kind == 1.f && overlay.screen_pulse.strength == 1.f &&
+          overlay.screen_pulse.u == .5f && overlay.screen_pulse.v == .5f);
+#endif
     CHECK(overlay.abilities.size() == 4 && overlay.abilities[0].kind == video_gl::BlastQuad::VortexLens &&
           std::abs(overlay.abilities[0].x - 96.f) <= 1.f && std::abs(overlay.abilities[0].y - 96.f) <= 1.f);
     CHECK(std::ranges::all_of(overlay.battlefield, &video_gl::LightQuad::additive));

@@ -40,6 +40,9 @@ struct LightQuad {
     bool strict_fog{};
     float ring_width{}; // Fraction of radius. Zero uses the ordinary radial falloff.
     bool additive{}; // Used for battlefield quads; point lights are always additive.
+#ifndef DARKREIGN_PORTMASTER
+    float radius_y{}; // Zero uses a circular quad.
+#endif
 };
 
 struct SmokeQuad {
@@ -57,6 +60,15 @@ struct BlastQuad {
 };
 
 inline constexpr std::size_t vortex_lens_capacity = 8, electric_arc_capacity = 16;
+#ifndef DARKREIGN_PORTMASTER
+struct AmbientTint {
+    float r{1.f}, g{1.f}, b{1.f}, darkness{};
+};
+
+struct ScreenPulse {
+    float u{}, v{}, age{}, strength{}, kind{}; // Top-down clip UV; 0 = shock, 1 = interference.
+};
+#endif
 
 struct TrailVertex {
     float x{}, y{}, offset_x{}, offset_y{}; // Clip-local logical pixels, before camera shake.
@@ -82,6 +94,10 @@ struct EnhancedOverlay {
     double cloud_seconds{}, mist_seconds{};
 #ifndef DARKREIGN_PORTMASTER
     double weather_seconds{}; // Monotonic visual clock, shared with the captured sky.
+    AmbientTint ambient_tint;
+    ScreenPulse screen_pulse;
+    std::span<const LightQuad> shadows;
+    std::span<const TrailRibbon> afterburners;
 #endif
     std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.
     const std::uint8_t* terrain{}; // Luminance: water coverage. Alpha: current tile visibility.

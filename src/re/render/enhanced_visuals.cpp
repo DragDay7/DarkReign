@@ -219,6 +219,17 @@ Position offset(const DISPLAY_ELEMENT* element) {
     return {rendered.x - element->x, rendered.y - element->y};
 }
 
+#ifndef DARKREIGN_PORTMASTER
+static bool moving(const DISPLAY_ELEMENT* element) {
+    const auto it = history.find(element);
+    if (it == history.end() || it->second.tick != tick || it->second.spawned) return false;
+    const auto& entry = it->second;
+    const auto dx = static_cast<std::int64_t>(entry.latest.x) - entry.previous.x;
+    const auto dy = static_cast<std::int64_t>(entry.latest.y) - entry.previous.y;
+    return (dx != 0 || dy != 0) && std::abs(dx) <= max_step && std::abs(dy) <= max_step;
+}
+#endif
+
 void erase(const DISPLAY_ELEMENT* element) {
     if (!history.empty()) history.erase(element);
 }
@@ -1678,6 +1689,118 @@ struct AbilityEffects {
 
 AbilityEffects abilities;
 
+#ifndef DARKREIGN_PORTMASTER
+std::optional<double> daylight_start;
+
+video_gl::AmbientTint ambient_at(double seconds) {
+    if (!daylight_start || seconds < *daylight_start) daylight_start = seconds;
+    const float phase = static_cast<float>(std::fmod((seconds - *daylight_start) / 360. + .35, 1.));
+    struct Key { float phase; video_gl::AmbientTint light; };
+    constexpr Key keys[]{
+        {.42f, {}}, {.50f, {1.f, .72f, .44f, .14f}}, {.58f, {1.f, .72f, .44f, .14f}},
+        {.68f, {.20f, .30f, .54f, .43f}}, {.85f, {.20f, .30f, .54f, .43f}},
+        {.94f, {1.f, .64f, .59f, .12f}}, {1.f, {}},
+    };
+    for (std::size_t i = 1; i < std::size(keys); ++i) {
+        const auto& [end, b] = keys[i];
+        if (phase > end) continue;
+        const auto& [start, a] = keys[i - 1];
+        const float t = std::clamp((phase - start) / (end - start), 0.f, 1.f);
+        const float s = t * t * (3.f - 2.f * t);
+        return {std::lerp(a.r, b.r, s), std::lerp(a.g, b.g, s), std::lerp(a.b, b.b, s),
+                std::lerp(a.darkness, b.darkness, s)};
+    }
+    return {};
+}
+
+struct InterferencePulse {
+    Point center;
+    double start{}, duration{};
+    float strength{}, kind{};
+    int viewer = -1;
+
+    video_gl::ScreenPulse collect(const GRAPH_CLIP_RECT& view, int team, double now) const {
+        const double elapsed = now - start;
+        if (viewer != team || elapsed < 0. || elapsed >= duration || !visible(center.x, center.y, team)) return {};
+        return {(center.x - view.x) / view.width, (center.y - view.y) / view.height,
+                static_cast<float>(elapsed / duration), strength, kind};
+    }
+};
+
+InterferencePulse interference;
+
+struct ActorLighting {
+    std::vector<video_gl::LightQuad> shadows;
+    static constexpr std::size_t exhaust_capacity = 32;
+    std::array<std::array<video_gl::TrailVertex, 6>, exhaust_capacity> exhaust_vertices{};
+    std::array<video_gl::TrailRibbon, exhaust_capacity> exhaust{};
+
+    void collect(video_gl::EnhancedOverlay& overlay, const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        shadows.clear();
+        std::size_t exhaust_count = 0;
+        const auto shadow = [&](Point center, float rx, float ry, float opacity) {
+            if (intersects(center, rx, ry, view))
+                shadows.push_back({center.x - view.x, center.y - view.y, rx,
+                                   .02f, .04f, .09f, opacity, true, 0.f, false, ry});
+        };
+        const auto contact = [&](const SpriteBounds& bounds) {
+            const auto [center, half_w, half_h] = bounds;
+            shadow({center.x, center.y + .88f * half_h}, 1.04f * half_w, .38f * half_w, .27f);
+        };
+        for (const auto* building = building_head(); building; building = building->next) {
+            if (!building->type || building->hp <= 0) continue;
+            if (const auto bounds = building_sprite_bounds(*building, true);
+                bounds && visible(bounds->center.x, bounds->center.y, viewer)) contact(*bounds);
+        }
+        for (const auto& player : teams()) {
+            for (const auto* unit = player.unit_head; unit; unit = unit->next) {
+                if (!unit->type || unit->hp <= 0 || (unit->flags & 8U) || (unit->type->flags & 0x400U)) continue;
+                const bool flyer = unit->map_level == 2;
+                if (!flyer && (unit->map_level != 1 || unit->type->mass < 12)) continue;
+                const auto* element = unit_element(*unit);
+                if (!element || !Sortdisp_CheckOn(element)) continue;
+                const auto bounds = sprite_bounds(element, true);
+                if (!bounds || !visible(bounds->center.x, bounds->center.y, viewer)) continue;
+                if (!flyer) {
+                    if (std::max(bounds->half_width, bounds->half_height) >= 6.f) contact(*bounds);
+                    continue;
+                }
+
+                const auto [center, half_w, half_h] = *bounds;
+                shadow({center.x + 14.f, center.y + 28.f}, 1.12f * half_w, .68f * half_h, .38f);
+                if (exhaust_count == exhaust.size() || !intersects(center, std::max(half_w, half_h) + 32.f, view))
+                    continue;
+                const float angle = (unit->primary_part->angle & 0xFFFFFFU) *
+                                    (2.f * std::numbers::pi_v<float> / 16777216.f);
+                const Point rear{-std::cos(angle), std::sin(angle)};
+                const float size = 2.f * std::max(half_w, half_h), nozzle = .42f * size;
+                const bool moving = motion::moving(element);
+                const float flicker = .82f + .18f * static_cast<float>(std::sin(now * 48. + unit->id * 1.7));
+                const float plume = std::clamp(size * (moving ? .58f : .31f) * flicker, 5.f, 27.f);
+                const float intensity = (moving ? .85f : .38f) * flicker;
+                const float width = std::clamp(.10f * size, 1.5f, 4.f);
+                auto& vertices = exhaust_vertices[exhaust_count];
+                const auto section = [&](int i, float t, float spread, float r, float g, float b, float alpha) {
+                    const float x = center.x - view.x + rear.x * (nozzle + t * plume);
+                    const float y = center.y - view.y + rear.y * (nozzle + t * plume);
+                    const float ox = -rear.y * spread, oy = rear.x * spread;
+                    vertices[i] = {x, y, ox, oy, r, g, b, alpha * intensity, -1.f};
+                    vertices[i + 1] = {x, y, -ox, -oy, r, g, b, alpha * intensity, 1.f};
+                };
+                section(0, 0.f, width, .65f, .92f, 1.f, 1.f);
+                section(2, .38f, width * .73f, 1.f, .52f, .14f, .78f);
+                section(4, 1.f, .12f, 1.f, .52f, .14f, 0.f);
+                exhaust[exhaust_count++] = {vertices, true, true};
+            }
+        }
+        overlay.shadows = shadows;
+        overlay.afterburners = std::span(exhaust).first(exhaust_count);
+    }
+};
+
+ActorLighting actor_lighting;
+#endif
+
 constexpr std::size_t ring_capacity = 8, particle_capacity = 112, particle_draw_cap = 64;
 constexpr std::size_t damage_emitter_cap = 14, vehicle_emitter_cap = 16;
 using Tint = std::array<float, 3>;
@@ -2424,6 +2547,9 @@ void ability_pulse(Point center, Tint color, float radius, float intensity, doub
 void emp_effect(Point center, float arc_radius, double arc_duration) {
     if (!accepts_battlefield(center)) return;
     const double now = visual_seconds();
+#ifndef DARKREIGN_PORTMASTER
+    interference = {center, now, .65, .85f, 1.f, g_viewing_team};
+#endif
     ability_pulse(center, electric, 25.f, .42f, .22, now);
     battlefield.ring({center, electric, now, .46, 6.f, 53.f, .46f, 2.2f, g_viewing_team});
     abilities.arc(center, arc_radius, now, arc_duration);
@@ -2451,6 +2577,9 @@ void notify_building_destroyed(const BUILDING& building) {
     const int viewer = g_viewing_team;
     const float radius = tier.radius.at(t), rise = tier.rise.at(t);
     const double duration = tier.duration.at(t);
+#ifndef DARKREIGN_PORTMASTER
+    if (index == 3) interference = {center, now, .85, .95f, 0.f, viewer};
+#endif
     const auto name = name_view(type.name);
     const bool wall = starts_with_ascii(name, "smallwall") || starts_with_ascii(name, "largewall") ||
                       starts_with_ascii(name, "wall");
@@ -2558,6 +2687,9 @@ void notify_vortex(float x, float y) {
     const Point center{x, y};
     if (!accepts_battlefield(center)) return;
     const double now = visual_seconds();
+#ifndef DARKREIGN_PORTMASTER
+    interference = {center, now, .95, 1.f, 1.f, g_viewing_team};
+#endif
     ability_pulse(center, {.45f, .71f, 1.f}, 83.f, 1.5f, .36, now);
     detonations.buildings.add({center, center, now, .72, 9.f, 112.f, 0.f, 0.f, 1.f,
                                video_gl::BlastQuad::VortexShockwave, g_viewing_team});
@@ -2671,6 +2803,10 @@ void reset() {
     battlefield = {};
     detonations = {};
     abilities = {};
+#ifndef DARKREIGN_PORTMASTER
+    daylight_start.reset();
+    interference = {};
+#endif
     assembly = {};
     weather = {};
     active_biome.reset();
@@ -2940,6 +3076,10 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
     overlay.blasts = atmosphere::detonations.collect(view, team, now);
     overlay.abilities = atmosphere::abilities.collect(view, team, now,
         std::span(frame.vortices).first(frame.vortex_count));
+#ifndef DARKREIGN_PORTMASTER
+    overlay.screen_pulse = atmosphere::interference.collect(view, team, now);
+    atmosphere::actor_lighting.collect(overlay, view, team, now);
+#endif
     overlay.trails = atmosphere::trails.collect(team, world_x, world_y,
                                                atmosphere::detonations.collect_debris(view, team, now));
 }
@@ -3191,6 +3331,7 @@ video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width
         overlay.cloud_seconds = sky.seconds;
 #ifndef DARKREIGN_PORTMASTER
         overlay.weather_seconds = sky.seconds;
+        if (overlay.gameplay) overlay.ambient_tint = atmosphere::ambient_at(sky.seconds);
 #endif
         if (overlay.gameplay)
             collect_water_and_lights(overlay);

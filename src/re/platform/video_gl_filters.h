@@ -28,6 +28,7 @@ struct FilterProgram {
     X(glCompileShader) X(glGetShaderiv) X(glGetShaderInfoLog) X(glCreateProgram) X(glAttachShader) \
     X(glLinkProgram) X(glGetProgramiv) X(glGetProgramInfoLog) X(glDeleteShader) X(glDeleteProgram) \
     X(glUseProgram) X(glGetAttribLocation) X(glGetUniformLocation) X(glUniform1i) X(glUniform2f) \
+    X(glUniform1f) X(glUniform4f) \
     X(glEnableVertexAttribArray) X(glDisableVertexAttribArray) X(glVertexAttribPointer) X(glDrawArrays)
 
 struct GlesFunctions {

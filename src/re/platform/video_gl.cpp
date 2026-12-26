@@ -738,6 +738,7 @@ namespace {
     X(PFNGLDELETEPROGRAMPROC, glDeleteProgram) X(PFNGLUSEPROGRAMPROC, glUseProgram) \
     X(PFNGLGETATTRIBLOCATIONPROC, glGetAttribLocation) X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
     X(PFNGLUNIFORM1IPROC, glUniform1i) X(PFNGLUNIFORM2FPROC, glUniform2f) \
+    X(PFNGLUNIFORM1FPROC, glUniform1f) X(PFNGLUNIFORM4FPROC, glUniform4f) \
     X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray) \
     X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray) X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)
 
@@ -959,6 +960,7 @@ R"GLSL(
 uniform sampler2D u_bloom;
 uniform int u_bloom_active, u_filmic;
 uniform COORD vec2 u_weather_time; // Visual seconds, slow gust envelope.
+uniform vec4 u_ambient_tint;
 )GLSL"
 #endif
 R"GLSL(
@@ -1100,6 +1102,14 @@ R"GLSL(
 )GLSL"
 #else
 R"GLSL(
+    if (u_ambient_tint.a > 0.0 && fog.y < 0.95 &&
+        all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
+        float dimming = u_ambient_tint.a * (1.0 - smoothstep(0.65, 0.95, fog.y));
+        vec3 base = frame_rgb(uv) * (1.0 - alpha) + rgb;
+        // Retain refracted detail in the framebuffer while adding colored ambient fill.
+        rgb = rgb * (1.0 - dimming) + base * u_ambient_tint.rgb * (0.32 * dimming);
+        alpha += (1.0 - alpha) * dimming;
+    }
     float weather_alpha = 0.0;
     if (u_biome >= 1 && u_biome <= 4 && fog.y < 0.95 &&
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
@@ -1154,14 +1164,20 @@ void main() {
 constexpr char light_fragment[] = R"GLSL(
 varying COORD vec3 v_radial; // XY in radii, Z is inverse logical radius.
 varying vec4 v_color;
-varying vec4 v_style; // Hard visibility, ring width, smoke flag, scrolling phase.
+varying vec4 v_style; // Hard visibility, ring width, smoke flag, phase or inverse Y radius.
 uniform sampler2D u_noise;
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 uv = world_uv();
     if (v_style.x > 0.5 && !terrain_visible(uv)) discard;
     COORD vec2 radial = v_radial.xy;
-    if (u_shake != vec2(0.0)) radial += (uv - v_uv) * u_clip_size * v_radial.z;
+    if (u_shake != vec2(0.0)) {
+        COORD vec2 inverse_radii = vec2(v_radial.z);
+#ifndef PORTABLE_OVERLAY
+        if (v_style.z < 0.5) inverse_radii.y = v_style.w;
+#endif
+        radial += (uv - v_uv) * u_clip_size * inverse_radii;
+    }
     float r2 = dot(radial, radial);
     if (r2 >= 1.0) discard;
     float falloff = 1.0 - r2;
@@ -1356,11 +1372,53 @@ R"GLSL(
 #ifndef DARKREIGN_PORTMASTER
 constexpr char grade_fragment[] = R"GLSL(
 uniform sampler2D u_composite;
-uniform COORD vec2 u_copy_origin, u_copy_size;
-uniform int u_biome;
+uniform COORD vec2 u_copy_origin, u_copy_size, u_drawable_game_size;
+uniform int u_biome, u_filmic;
+uniform COORD vec4 u_emp_pulse;
+uniform float u_emp_kind;
+
+vec3 composite_sample(COORD vec2 copy_uv, COORD vec2 offset, vec3 fallback) {
+    COORD vec2 scale = u_drawable_game_size / u_copy_size;
+    COORD vec2 target = copy_uv + offset * scale * vec2(1.0, -1.0);
+    if (any(lessThan(target, vec2(0.0))) || any(greaterThanEqual(target, vec2(1.0)))) return fallback;
+    target = (floor(target * u_copy_size) + 0.5) / u_copy_size;
+    COORD vec2 screen = v_uv + (target - copy_uv) / scale * vec2(1.0, -1.0);
+    COORD vec2 world = world_uv_at(screen);
+    if (texture2D(u_mask, screen).r < 0.5 || !terrain_visible(world) || scene_fog(world).y >= 0.5)
+        return fallback;
+    return texture2D(u_composite, target).rgb;
+}
+
 void main() {
-    if (texture2D(u_mask, v_uv).r < 0.5 || scene_fog(world_uv()).y >= 0.95) discard;
-    vec3 rgb = texture2D(u_composite, (gl_FragCoord.xy - u_copy_origin) / u_copy_size).rgb;
+    COORD vec2 world = world_uv();
+    float shroud = scene_fog(world).y;
+    if (texture2D(u_mask, v_uv).r < 0.5 || shroud >= 0.95) discard;
+    COORD vec2 copy_uv = (gl_FragCoord.xy - u_copy_origin) / u_copy_size;
+    vec3 rgb = texture2D(u_composite, copy_uv).rgb;
+    float age = u_emp_pulse.z;
+    if (u_emp_pulse.w > 0.0 && age > 0.0 && age < 1.0 && shroud < 0.5 && terrain_visible(world)) {
+        COORD vec2 radial = (world - u_emp_pulse.xy) * u_clip_size;
+        float radius = length(radial);
+        float ring = 1.0 - smoothstep(0.018, 0.22, abs(radius / length(u_clip_size) - age * 1.15));
+        if (ring > 0.0) {
+            float envelope = (1.0 - smoothstep(0.0, 1.0, age)) * smoothstep(0.0, 0.045, age);
+            float crest = ring * envelope * u_emp_pulse.w;
+            COORD vec2 jitter = vec2(0.0);
+            if (u_emp_kind > 0.5)
+                jitter.x = sin(gl_FragCoord.y * 1.35 + age * 48.0) * (4.0 * crest / u_clip_size.x);
+            COORD vec2 split = radial / max(radius, 1.0) * (10.0 * crest) / u_clip_size;
+            vec3 separated = vec3(composite_sample(copy_uv, jitter + split, rgb).r,
+                                  composite_sample(copy_uv, jitter, rgb).g,
+                                  composite_sample(copy_uv, jitter - split, rgb).b);
+            rgb = mix(rgb, separated, clamp(2.0 * crest, 0.0, 1.0));
+            if (u_emp_kind > 0.5)
+                rgb += vec3(0.32, 0.78, 1.0) * (0.105 * crest);
+        }
+    }
+    if (u_filmic == 0) {
+        gl_FragColor = vec4(rgb, 1.0);
+        return;
+    }
     float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 shadows = vec3(1.0), highlights = vec3(1.0);
     if (u_biome == 1) { shadows = vec3(0.48, 1.16, 1.72); highlights = vec3(0.83, 1.08, 1.28); }
@@ -1804,10 +1862,10 @@ struct OverlayResources {
 #ifndef DARKREIGN_PORTMASTER
     Bloom bloom;
     bool bloom_ready{};
-    GLint bloom_active{}, filmic{}, filmic_frame_origin{}, filmic_frame_size{}, filmic_indexed{}, weather_time{};
+    GLint bloom_active{}, filmic{}, frame_origin{}, frame_size{}, indexed{}, weather_time{}, ambient_tint{};
     GLint blast_filmic{};
     OverlayPass grade;
-    GLint grade_origin{}, grade_size{}, grade_biome{};
+    GLint grade_origin{}, grade_size{}, grade_drawable_game_size{}, grade_biome{}, grade_filmic{}, emp_pulse{}, emp_kind{};
 #ifndef _WIN32
     decltype(&::glCopyTexSubImage2D) copy_composite{};
 #endif
@@ -1915,10 +1973,11 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #ifndef DARKREIGN_PORTMASTER
         overlay_->bloom_active = api.glGetUniformLocation(program, "u_bloom_active");
         overlay_->weather_time = api.glGetUniformLocation(program, "u_weather_time");
+        overlay_->ambient_tint = api.glGetUniformLocation(program, "u_ambient_tint");
         overlay_->filmic = api.glGetUniformLocation(program, "u_filmic");
-        overlay_->filmic_frame_origin = api.glGetUniformLocation(program, "u_clip_origin");
-        overlay_->filmic_frame_size = api.glGetUniformLocation(program, "u_frame_size");
-        overlay_->filmic_indexed = api.glGetUniformLocation(program, "u_indexed");
+        overlay_->frame_origin = api.glGetUniformLocation(program, "u_clip_origin");
+        overlay_->frame_size = api.glGetUniformLocation(program, "u_frame_size");
+        overlay_->indexed = api.glGetUniformLocation(program, "u_indexed");
 #endif
         for (std::size_t i = 0; i < overlay_uniform_names.size(); ++i)
             overlay_->uniforms[i] = api.glGetUniformLocation(program, overlay_uniform_names[i]);
@@ -1943,7 +2002,13 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
     const auto& api = *gles_;
 #endif
     auto& lights = overlay_->lights;
-    if ((!overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty()) && !lights.program) {
+    bool has_lights = !overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty();
+    bool has_trails = !overlay.trails.empty();
+#ifndef DARKREIGN_PORTMASTER
+    has_lights |= !overlay.shadows.empty();
+    has_trails |= !overlay.afterburners.empty();
+#endif
+    if (has_lights && !lights.program) {
         const auto program = lights.program = make_overlay_program(api, light_vertex, light_fragment, error);
         if (!program) return fail();
         lights.position = api.glGetAttribLocation(program, "a_position");
@@ -1990,7 +2055,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #endif
         api.glUseProgram(0);
     }
-    if (!overlay.trails.empty() && !overlay_->trail.program) {
+    if (has_trails && !overlay_->trail.program) {
         auto& trail = overlay_->trail;
         if (!trail.prepare(api, trail_vertex, trail_fragment, error)) return fail();
         overlay_->trail_color = api.glGetAttribLocation(trail.program, "a_color");
@@ -2008,7 +2073,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #endif
     }
 #ifndef DARKREIGN_PORTMASTER
-    if (overlay.gameplay && overlay.color_grade && !overlay_->grade.program) {
+    if (overlay.gameplay && (overlay.color_grade || overlay.screen_pulse.strength > 0.f) && !overlay_->grade.program) {
 #ifndef _WIN32
         overlay_->copy_composite = reinterpret_cast<decltype(overlay_->copy_composite)>(
             SDL_GL_GetProcAddress("glCopyTexSubImage2D"));
@@ -2021,7 +2086,11 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         if (!grade.prepare(api, overlay_vertex, grade_fragment, error)) return fail();
         overlay_->grade_origin = api.glGetUniformLocation(grade.program, "u_copy_origin");
         overlay_->grade_size = api.glGetUniformLocation(grade.program, "u_copy_size");
+        overlay_->grade_drawable_game_size = api.glGetUniformLocation(grade.program, "u_drawable_game_size");
         overlay_->grade_biome = api.glGetUniformLocation(grade.program, "u_biome");
+        overlay_->grade_filmic = api.glGetUniformLocation(grade.program, "u_filmic");
+        overlay_->emp_pulse = api.glGetUniformLocation(grade.program, "u_emp_pulse");
+        overlay_->emp_kind = api.glGetUniformLocation(grade.program, "u_emp_kind");
         api.glUseProgram(grade.program);
         api.glUniform1i(api.glGetUniformLocation(grade.program, "u_composite"), 0);
         api.glUseProgram(0);
@@ -2136,7 +2205,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     const bool sample_frame = shaking || !overlay.smoke.empty() || !overlay.trails.empty() ||
                               !overlay.blasts.empty() || !overlay.abilities.empty()
 #ifndef DARKREIGN_PORTMASTER
-                              || (bloom && overlay.color_grade)
+                              || (bloom && overlay.color_grade) || overlay.ambient_tint.darkness > 0.f
 #endif
         ;
 #ifndef DARKREIGN_PORTMASTER
@@ -2246,10 +2315,12 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     const double gust = 0.775 + 0.16 * std::sin(0.71 * weather_seconds + 1.1) +
                         0.065 * std::sin(1.31 * weather_seconds + 0.5);
     api.glUniform2f(overlay_->weather_time, static_cast<float>(weather_seconds), static_cast<float>(gust));
-    if (bloom && filmic) {
-        set_vec2(overlay_->filmic_frame_origin, clip.x, clip.y);
-        set_vec2(overlay_->filmic_frame_size, width_, height_);
-        api.glUniform1i(overlay_->filmic_indexed, indexed);
+    const auto& ambient = overlay.ambient_tint;
+    api.glUniform4f(overlay_->ambient_tint, ambient.r, ambient.g, ambient.b, ambient.darkness);
+    if (sample_frame) {
+        set_vec2(overlay_->frame_origin, clip.x, clip.y);
+        set_vec2(overlay_->frame_size, width_, height_);
+        api.glUniform1i(overlay_->indexed, indexed);
     }
 #endif
     api.glUniform2f(overlay_->shake_offset, u_shift, v_shift);
@@ -2291,8 +2362,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     api.glDisableVertexAttribArray(overlay_->position);
     api.glDisableVertexAttribArray(overlay_->uv);
     api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    const auto draw_trails = [&](bool additive) {
-        if (!std::ranges::any_of(overlay.trails, [&](const TrailRibbon& ribbon) {
+    const auto draw_trails = [&](std::span<const TrailRibbon> ribbons, bool additive) {
+        if (!std::ranges::any_of(ribbons, [&](const TrailRibbon& ribbon) {
                 return ribbon.additive == additive && ribbon.vertices.size() >= 4;
             })) return;
         const auto& trail = overlay_->trail;
@@ -2303,7 +2374,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glEnableVertexAttribArray(trail.position);
         api.glEnableVertexAttribArray(color);
         api.glEnableVertexAttribArray(side);
-        for (const auto& ribbon : overlay.trails) {
+        for (const auto& ribbon : ribbons) {
             if (ribbon.additive != additive || ribbon.vertices.size() < 4) continue;
             api.glUniform1i(overlay_->trail_strict_fog, ribbon.strict_fog);
             const auto& first = ribbon.vertices.front();
@@ -2318,8 +2389,12 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(side);
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     };
-    draw_trails(false);
-    if (!overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty()) {
+    draw_trails(overlay.trails, false);
+    bool has_lights = !overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty();
+#ifndef DARKREIGN_PORTMASTER
+    has_lights |= !overlay.shadows.empty();
+#endif
+    if (has_lights) {
         // Smoke and lights share clipped radial geometry and fog/UI masking.
         const auto& lights = overlay_->lights;
         api.glUseProgram(lights.program);
@@ -2361,24 +2436,32 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glVertexAttribPointer(lights.color, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].color);
         api.glVertexAttribPointer(lights.style, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].style);
         const auto append_quad = [&](float x, float y, float radius, float r, float g, float b, float intensity,
-                                     bool strict, float ring_width, bool smoke = false, float phase = 0.f) {
+                                     bool strict, float ring_width, bool smoke = false, float phase = 0.f,
+                                     float radius_y = 0.f) {
             if (radius <= 0.f || intensity <= 0.f) return;
+            const float ry = radius_y > 0.f ? radius_y : radius;
             // Cover both positions where UI masking may suppress the displacement.
             const float x0 = std::max(0.f, x - radius + std::min(0.f, shake_x));
-            const float y0 = std::max(0.f, y - radius + std::min(0.f, shake_y));
+            const float y0 = std::max(0.f, y - ry + std::min(0.f, shake_y));
             const float x1 = std::min(static_cast<float>(clip.w), x + radius + std::max(0.f, shake_x));
-            const float y1 = std::min(static_cast<float>(clip.h), y + radius + std::max(0.f, shake_y));
+            const float y1 = std::min(static_cast<float>(clip.h), y + ry + std::max(0.f, shake_y));
             if (x1 <= x0 || y1 <= y0) return;
             if (count == vertices.size()) flush();
             const float inv = 1.f / radius;
+            const float inv_y = 1.f / ry;
             const auto corner = [&](float px, float py) -> RadialVertex {
                 return {{screen_x(clip.x + px), screen_y(clip.y + py)}, {px * inv_w, py * inv_h},
-                        {(px - x) * inv, (py - y) * inv, inv}, {r, g, b, intensity},
-                        {strict ? 1.f : 0.f, ring_width, smoke ? 1.f : 0.f, phase}};
+                        {(px - x) * inv, (py - y) * inv_y, inv}, {r, g, b, intensity},
+                        {strict ? 1.f : 0.f, ring_width, smoke ? 1.f : 0.f, smoke ? phase : inv_y}};
             };
             const auto tl = corner(x0, y0), bl = corner(x0, y1), tr = corner(x1, y0), br = corner(x1, y1);
             for (const auto* vertex : {&tl, &bl, &tr, &tr, &bl, &br}) vertices[count++] = *vertex;
         };
+#ifndef DARKREIGN_PORTMASTER
+        for (const auto& shadow : overlay.shadows)
+            append_quad(shadow.x, shadow.y, shadow.radius, shadow.r, shadow.g, shadow.b,
+                        shadow.intensity, true, 0.f, false, 0.f, shadow.radius_y);
+#endif
         for (const auto& puff : overlay.smoke)
             append_quad(puff.x, puff.y, puff.radius, .22f, .19f, .17f, puff.opacity, puff.strict_fog, 0.f,
                         true, puff.phase);
@@ -2404,11 +2487,14 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
     draw_blasts(BlastLayer::Emission);
-    draw_trails(true);
+    draw_trails(overlay.trails, true);
+#ifndef DARKREIGN_PORTMASTER
+    draw_trails(overlay.afterburners, true);
+#endif
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);
 #ifndef DARKREIGN_PORTMASTER
-    if (filmic) {
+    if (overlay.gameplay && (filmic || overlay.screen_pulse.strength > 0.f)) {
         // Read the composited gameplay rectangle only; never allocate a new framebuffer.
         GLint viewport[4]{};
         api.glGetIntegerv(GL_VIEWPORT, viewport);
@@ -2440,7 +2526,14 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             grade.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
             set_vec2(overlay_->grade_origin, x0, y0);
             set_vec2(overlay_->grade_size, w, h);
+            api.glUniform2f(overlay_->grade_drawable_game_size,
+                            static_cast<float>(clip.w) * viewport[2] / width_,
+                            static_cast<float>(clip.h) * viewport[3] / height_);
             api.glUniform1i(overlay_->grade_biome, static_cast<int>(overlay.biome));
+            api.glUniform1i(overlay_->grade_filmic, filmic);
+            const auto& pulse = overlay.screen_pulse;
+            api.glUniform4f(overlay_->emp_pulse, pulse.u, pulse.v, pulse.age, pulse.strength);
+            api.glUniform1f(overlay_->emp_kind, pulse.kind);
             grade.quad(api, positions, uv);
 #ifdef _WIN32
             api.glBindTexture(GL_TEXTURE_2D, 0);

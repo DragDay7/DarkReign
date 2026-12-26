@@ -292,6 +292,118 @@ bool OverlayReadback(Context& context, int drawable_height) {
     return true;
 }
 
+#ifndef DARKREIGN_PORTMASTER
+bool CombatOverlayReadback(Presenter& context, int drawable_height) {
+    using namespace dk::video_gl;
+    constexpr int width = 104, height = 92;
+    constexpr Viewport view{5, 4, width, height}, clip{3, 4, 96, 84};
+    using Rgba = std::array<GLubyte, 4>;
+    using Image = std::array<Rgba, clip.w * clip.h>;
+    std::array<std::uint32_t, width * height> pixels{};
+    std::array<std::uint8_t, clip.w * clip.h> mask{};
+    std::array<std::uint8_t, 5 * 5 * 2> terrain{};
+    std::array<std::uint8_t, 6 * 6 * 2> fog{};
+    mask.fill(255);
+    for (std::size_t i = 1; i < terrain.size(); i += 2) terrain[i] = 255;
+    EnhancedOverlay overlay{};
+    overlay.clip = clip;
+    overlay.map_size = {clip.w, clip.h};
+    overlay.mask = mask.data();
+    overlay.fog = fog.data();
+    overlay.fog_width = overlay.fog_height = 6;
+    overlay.terrain = terrain.data();
+    overlay.water_width = overlay.water_height = 5;
+    overlay.gameplay = true;
+    std::string error;
+    REQUIRE(context.SetScalingFilter(dk::sdl_video::ScalingFilter::Off, error));
+    REQUIRE(context.AllocateFrame(width, height, false, error));
+    const auto draw = [&](Image& image) {
+        if (!context.PrepareOverlay(overlay, error) || !context.Draw(pixels.data(), view, drawable_height, &error)) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return false;
+        }
+        context.DrawOverlay(overlay);
+        glReadBuffer(GL_BACK);
+        glReadPixels(view.x + clip.x, drawable_height - view.y - clip.y - clip.h, clip.w, clip.h,
+                     GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+        return glGetError() == GL_NO_ERROR;
+    };
+    const auto at = [](const Image& image, int x, int y) -> const Rgba& {
+        return image[(clip.h - 1 - y) * clip.w + x];
+    };
+    const auto fill = [&](int x, int y, int w, int h, std::uint32_t color) {
+        for (int row = y; row < y + h; ++row)
+            std::fill_n(pixels.begin() + (clip.y + row) * width + clip.x + x, w, color);
+    };
+    const auto hide = [&](int x, int y, int w, int h) {
+        for (int row = y; row < y + h; ++row)
+            std::fill_n(mask.begin() + row * clip.w + x, w, 0);
+    };
+    Image a{}, b{}, c{}, d{};
+
+    // Surface shimmer must not pick up a bright bank or a bright pixel over open water.
+    pixels.fill(0xFF1F3957);
+    overlay.water_shimmer = true;
+    for (std::size_t i = 2 * 5 * 2; i < terrain.size(); i += 2) terrain[i] = 255; // Shore at y=48.
+    REQUIRE(draw(a));
+    fill(0, 30, clip.w, 14, 0xFFFFDC86);
+    REQUIRE(draw(b));
+    REQUIRE(at(b, 47, 63) == at(a, 47, 63) && at(b, 47, 55) == at(a, 47, 55));
+    terrain.fill(255);
+    pixels.fill(0xFF1F3957);
+    REQUIRE(draw(a));
+    fill(0, 20, clip.w, 10, 0xFFFFF4D6);
+    REQUIRE(draw(b) && at(b, 47, 53) == at(a, 47, 53));
+    overlay.water_shimmer = false;
+
+    // Measure the additive contribution separately from the day/night terrain underneath it.
+    pixels.fill(0xFF585858);
+    constexpr LightQuad light{49.5f, 27.5f, 12.f, .2f, .8f, 1.f, .37f, true};
+    constexpr BlastQuad fire{72.5f, 52.5f, 13.f, 13.f, .12f, .22f, BlastQuad::Dome, 1.f};
+    hide(10, 10, 3, 3);
+    REQUIRE(draw(a));
+    overlay.lights = {&light, 1};
+    overlay.blasts = {&fire, 1};
+    REQUIRE(draw(b));
+    overlay.ambient_tint = {.20f, .30f, .54f, .43f};
+    REQUIRE(draw(c));
+    overlay.lights = {};
+    overlay.blasts = {};
+    REQUIRE(draw(d));
+    REQUIRE(at(d, 24, 33)[0] < at(a, 24, 33)[0] - 25 && at(d, 24, 33)[2] > at(d, 24, 33)[0]);
+    REQUIRE(at(a, 11, 11) == at(c, 11, 11));
+    for (int channel = 0; channel < 3; ++channel) {
+        const int day = at(b, 49, 27)[channel] - at(a, 49, 27)[channel];
+        const int night = at(c, 49, 27)[channel] - at(d, 49, 27)[channel];
+        REQUIRE(day > 10 && std::abs(day - night) <= 2);
+    }
+    REQUIRE(at(c, 72, 52)[0] >= 240 && at(c, 72, 52)[1] >= 225);
+
+    overlay.ambient_tint = {};
+    mask.fill(255);
+    for (int x = 0; x < clip.w; ++x) {
+        const auto channel = static_cast<std::uint32_t>(24 + 2 * x);
+        fill(x, 0, 1, clip.h, 0xFF005000U | (channel << 16) | channel);
+    }
+    hide(53, 32, 8, 7); // Ring crosses UI on its way out.
+    hide(65, 40, 12, 9); // The displaced red sample would otherwise pick up this panel.
+    REQUIRE(draw(a));
+    overlay.screen_pulse = {20.5f / clip.w, 44.5f / clip.h, .27f, 1.f, 0.f};
+    REQUIRE(draw(b));
+    REQUIRE(at(b, 59, 52)[0] > at(a, 59, 52)[0] + 7 && at(b, 59, 52)[2] < at(a, 59, 52)[2] - 7);
+    REQUIRE(at(b, 57, 35) == at(a, 57, 35));
+    REQUIRE(at(b, 60, 44)[0] == at(a, 60, 44)[0] && at(b, 60, 44)[2] < at(a, 60, 44)[2]);
+    REQUIRE(at(b, 93, 2) == at(a, 93, 2));
+    overlay.screen_pulse.kind = 1.f;
+    REQUIRE(draw(c));
+    REQUIRE(at(c, 59, 52) != at(b, 59, 52) && at(c, 57, 35) == at(a, 57, 35));
+    REQUIRE(at(c, 93, 2) == at(a, 93, 2));
+    overlay.screen_pulse.age = .999f;
+    REQUIRE(draw(d) && d == a);
+    return true;
+}
+#endif
+
 bool WeatherVeilReadback(Presenter& context, int drawable_height) {
     using dk::atmosphere::Biome;
     using namespace dk::video_gl;
@@ -451,6 +563,9 @@ bool Readback(bool& core_available) {
     REQUIRE(blast_overlay_fixture::verify(
         context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
     REQUIRE(WeatherVeilReadback(context, h));
+#ifndef DARKREIGN_PORTMASTER
+    REQUIRE(CombatOverlayReadback(context, h));
+#endif
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());
