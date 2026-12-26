@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <string_view>
 
 namespace dk {
 namespace {
@@ -187,6 +188,14 @@ void turn_off(DISPLAY_ELEMENT* element) {
     for (; element; element = element->connected_next) element->flags &= ~visible_flag;
 }
 
+struct TallFoliageCache {
+    std::array<const SPRITE*, 8> sprites{};
+    std::size_t count{};
+    int overlay_types_seen = -1;
+};
+
+TallFoliageCache tall_foliage_cache{};
+
 } // namespace
 
 DISPLAY_ELEMENT* Sortdisp_AllocDisplayElement() {
@@ -205,6 +214,7 @@ void Sortdisp_FreeList(DISPLAY_ELEMENT* head) {
 }
 
 void Sortdisp_FreeLists() {
+    tall_foliage_cache = {};
     motion::clear();
     for (auto& buckets : display_layers()) {
         for (unsigned i = 0; i < bucket_count; ++i) {
@@ -373,13 +383,44 @@ namespace {
 
 enum class LayerPass { All, WithoutTall, MergeTall };
 
-bool tall_series(const DISPLAY_ELEMENT* head) {
-    const auto effect = render_type(head);
-    return head->sprite && !head->connected_previous && effect != 2 && effect != 7 &&
-        foliage::sprite_kind(head->sprite) == foliage::Kind::Tall;
+bool is_tall_foliage_name(std::string_view name) {
+    if (name.size() != 5) return false;
+    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return lower(name[0]) == 't' && lower(name[1]) == 'r' && lower(name[2]) == 'e' &&
+           lower(name[3]) == 'e' && name[4] >= '1' && name[4] <= '6' && name[4] != '5';
 }
 
-template<class Draw>
+void refresh_tall_foliage_cache() {
+    const int count = overlay_type_count();
+    if (tall_foliage_cache.overlay_types_seen == count) return;
+    tall_foliage_cache.count = 0;
+    for (int i = 0; i < count; ++i) {
+        const auto& type = overlay_types()[i];
+        if (!type.sprite || !is_tall_foliage_name(type.lookup_name)) continue;
+        if (tall_foliage_cache.count < tall_foliage_cache.sprites.size())
+            tall_foliage_cache.sprites[tall_foliage_cache.count++] = type.sprite;
+    }
+    tall_foliage_cache.overlay_types_seen = count;
+}
+
+bool is_tall_foliage_sprite(const SPRITE* sprite) {
+    for (std::size_t i = 0; i < tall_foliage_cache.count; ++i)
+        if (tall_foliage_cache.sprites[i] == sprite) return true;
+    return false;
+}
+
+template<bool UseFoliageCache>
+bool tall_series(const DISPLAY_ELEMENT* head) {
+    const auto effect = render_type(head);
+    if (!head->sprite || head->connected_previous || effect == 2 || effect == 7) return false;
+    if constexpr (UseFoliageCache) {
+        return foliage::sprite_kind(head->sprite) == foliage::Kind::Tall;
+    } else {
+        return is_tall_foliage_sprite(head->sprite);
+    }
+}
+
+template<bool UseFoliageCache, class Draw>
 bool draw_merged(DISPLAY_ELEMENT* const* layer3, DISPLAY_ELEMENT* const* layer2,
                  unsigned first_bucket, unsigned last_bucket, const Draw& draw) {
     struct Cursor {
@@ -394,7 +435,7 @@ bool draw_merged(DISPLAY_ELEMENT* const* layer3, DISPLAY_ELEMENT* const* layer2,
     const auto advance = [](Cursor& cursor, DISPLAY_ELEMENT* next) {
         for (; next; next = next->next) {
             if (!next->sprite || next->connected_previous) continue;
-            if (cursor.order < bucket_count && !tall_series(next)) continue;
+            if (cursor.order < bucket_count && !tall_series<UseFoliageCache>(next)) continue;
             cursor.head = next;
             cursor.bottom = sort_bottom(next);
             return true;
@@ -508,14 +549,14 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
         }
     };
     if constexpr (Pass == LayerPass::MergeTall) {
-        if (draw_merged(*layer, trees, first_bucket, last_bucket, draw_series)) return;
+        if (draw_merged<Enhanced && Wind>(*layer, trees, first_bucket, last_bucket, draw_series)) return;
     }
     for (auto i = static_cast<unsigned>(first_bucket); i <= static_cast<unsigned>(last_bucket); ++i) {
         for (auto* head = (*layer)[i]; head;) {
             auto* next = head->next;
             if (head->sprite && !head->connected_previous) {
                 if constexpr (Pass == LayerPass::WithoutTall) {
-                    if (!tall_series(head)) draw_series(head);
+                    if (!tall_series<Enhanced && Wind>(head)) draw_series(head);
                 } else {
                     draw_series(head);
                 }
@@ -527,20 +568,19 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
 
 template<bool Enhanced, bool Wind = Enhanced>
 void display_all_layers(foliage::Frame wind = {}, int fog_team = -1) {
+    if constexpr (!(Enhanced && Wind)) refresh_tall_foliage_cache();
     auto& layers = display_layers();
     display_list<Enhanced, Wind>(&layers[0], Backbuf_GetBackbuffer(), wind, fog_team);
     ::dk::Swaves_Draw();
     for (unsigned i = 1; i < sizeof(layers) / sizeof(layers[0]); ++i) {
-        if constexpr (Enhanced && Wind) {
-            if (i == 2) {
-                display_list<true, true, LayerPass::WithoutTall>(&layers[i], Backbuf_GetBackbuffer(), wind, fog_team);
-                continue;
-            }
-            if (i == 3) {
-                display_list<true, true, LayerPass::MergeTall>(
-                    &layers[i], Backbuf_GetBackbuffer(), wind, fog_team, layers[2]);
-                continue;
-            }
+        if (i == 2) {
+            display_list<Enhanced, Wind, LayerPass::WithoutTall>(&layers[i], Backbuf_GetBackbuffer(), wind, fog_team);
+            continue;
+        }
+        if (i == 3) {
+            display_list<Enhanced, Wind, LayerPass::MergeTall>(
+                &layers[i], Backbuf_GetBackbuffer(), wind, fog_team, layers[2]);
+            continue;
         }
         display_list<Enhanced, Wind>(&layers[i], Backbuf_GetBackbuffer(), wind, fog_team);
     }
