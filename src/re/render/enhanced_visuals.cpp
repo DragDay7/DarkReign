@@ -1,0 +1,1140 @@
+#include "render/enhanced_visuals.h"
+
+#include "core/dk_globals.h"
+#include "platform/video_gl.h"
+#include "render/expl.h"
+#include "render/graph.h"
+#include "render/graph_blit.h"
+#include "world/fog.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <unordered_map>
+#include <vector>
+
+namespace dk {
+namespace {
+
+constexpr std::array<std::uint8_t, 256> permutation{
+    151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,
+    140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,
+    247,120,234,75,0,26,197,62,94,252,219,203,117,35,11,32,
+    57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,
+    74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,
+    60,211,133,230,220,105,92,41,55,46,245,40,244,102,143,54,
+    65,25,63,161,1,216,80,73,209,76,132,187,208,89,18,169,
+    200,196,135,130,116,188,159,86,164,100,109,198,173,186,3,64,
+    52,217,226,250,124,123,5,202,38,147,118,126,255,82,85,212,
+    207,206,59,227,47,16,58,17,182,189,28,42,223,183,170,213,
+    119,248,152,2,44,154,163,70,221,153,101,155,167,43,172,9,
+    129,22,39,253,19,98,108,110,79,113,224,232,178,185,112,104,
+    218,246,97,228,251,34,242,193,238,210,144,12,191,179,162,241,
+    81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,
+    184,84,204,176,115,121,50,45,127,4,150,254,138,236,205,93,
+    222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180,
+};
+
+float fade(float t) { return t * t * t * (t * (6 * t - 15) + 10); }
+
+float perlin(double x, double y) {
+    const double cell_x = std::floor(x), cell_y = std::floor(y);
+    const int ix = static_cast<int>(cell_x), iy = static_cast<int>(cell_y);
+    const float u = static_cast<float>(x - cell_x), v = static_cast<float>(y - cell_y);
+    const auto dot = [](int i, int j, float dx, float dy) {
+        constexpr float diagonal = 0.70710678f;
+        const unsigned hash = permutation[(permutation[i & 255] + j) & 255];
+        switch (hash & 7U) {
+        case 0: return dx;
+        case 1: return -dx;
+        case 2: return dy;
+        case 3: return -dy;
+        case 4: return (dx + dy) * diagonal;
+        case 5: return (dx - dy) * diagonal;
+        case 6: return (dy - dx) * diagonal;
+        default: return (-dx - dy) * diagonal;
+        }
+    };
+    const float fx = fade(u);
+    return std::lerp(std::lerp(dot(ix, iy, u, v), dot(ix + 1, iy, u - 1, v), fx),
+                     std::lerp(dot(ix, iy + 1, u, v - 1), dot(ix + 1, iy + 1, u - 1, v - 1), fx),
+                     fade(v));
+}
+
+constexpr unsigned rgb555_key(unsigned r, unsigned g, unsigned b) {
+    // The terrain lookup loaded by Palstuff_Init packs red in the high bits.
+    return (r << 10U) | (g << 5U) | b;
+}
+
+double visual_seconds() {
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    static const auto origin = now;
+    return std::chrono::duration<double>(now - origin).count();
+}
+
+constexpr auto srgb_to_linear = [] {
+    std::array<float, 256> table{};
+    for (unsigned i = 0; i < table.size(); ++i) {
+        const float value = i / 255.f;
+        table[i] = value * value;
+    }
+    return table;
+}();
+
+void prepare_wildlife(double now);
+constexpr float max_foliage_motion = 3.4f, vertical_fraction = .6f;
+
+} // namespace
+
+namespace foliage {
+namespace {
+
+constexpr Bend amplitude(Kind kind) {
+    constexpr float radians = std::numbers::pi_v<float> / 180.f;
+    constexpr float strength = 2.f / 3.f;
+    switch (kind) {
+    case Kind::Tall: return {5.f * strength, 5.5f * radians * strength};
+    case Kind::Low: return {3.25f * strength, 3.75f * radians * strength};
+    case Kind::Shadow: return {2.75f * strength, 1.1f * radians * strength};
+    case Kind::None: return {};
+    }
+    return {};
+}
+
+int padding(Kind kind, int width, int height, float horizontal, float vertical) {
+    const auto [shift, angle] = amplitude(kind);
+    // Include the furthest pixel's rotation and the bilinear filter's one-pixel fringe.
+    const float translation = shift * std::max(horizontal, vertical);
+    const float rotation = horizontal * angle * (width * .5f + height);
+    return static_cast<int>(std::ceil(translation + rotation + 2.f));
+}
+
+constexpr unsigned linear_steps = 1024;
+constexpr auto linear_to_rgb5 = [] {
+    std::array<std::uint8_t, linear_steps + 1> table{};
+    unsigned channel = 0;
+    for (unsigned i = 0; i <= linear_steps; ++i) {
+        // Compare i/1024 to the squared half-step between adjacent RGB5 values.
+        // This is round(31 * sqrt(i/1024)) without intermediate 8-bit rounding.
+        for (; channel < 31; ++channel) {
+            const auto midpoint = 2 * channel + 1;
+            if (i * 62 * 62 < midpoint * midpoint * linear_steps) break;
+        }
+        table[i] = static_cast<std::uint8_t>(channel);
+    }
+    return table;
+}();
+
+struct LinearRgbSum {
+    float r{}, g{}, b{};
+
+    void add(std::uint8_t index, float weight) {
+        const auto color = saved_video_palette[index];
+        r += weight * srgb_to_linear[color.red];
+        g += weight * srgb_to_linear[color.green];
+        b += weight * srgb_to_linear[color.blue];
+    }
+
+    std::uint8_t quantize() const {
+        const auto channel = [](float value) {
+            return linear_to_rgb5[static_cast<unsigned>(std::clamp(value, 0.f, 1.f) * linear_steps + .5f)];
+        };
+        return rgb555_palette_indices[rgb555_key(channel(r), channel(g), channel(b))];
+    }
+};
+
+struct Footprint {
+    std::array<std::uint16_t, 4> samples;
+    std::array<float, 4> weights;
+};
+
+void shade_pixel(std::uint8_t& dest, const Footprint& footprint, const std::uint8_t* colors) {
+    float alpha = 0.f;
+    for (std::size_t i = 0; i < footprint.samples.size(); ++i) {
+        if (footprint.samples[i]) alpha += footprint.weights[i];
+    }
+    if (alpha == 0.f) return;
+    LinearRgbSum rgb;
+    rgb.add(dest, std::max(0.f, 1.f - alpha));
+    rgb.add(colors[dest], alpha);
+    dest = rgb.quantize();
+}
+
+void color_pixel(std::uint8_t& dest, const Footprint& footprint, const std::uint8_t* colors,
+                 const std::uint8_t* blend, int effect, int stipple) {
+    float alpha = 0.f;
+    LinearRgbSum rgb;
+    for (std::size_t i = 0; i < footprint.samples.size(); ++i) {
+        const auto sample = footprint.samples[i];
+        const auto index = static_cast<std::uint8_t>(sample);
+        const float weight = footprint.weights[i];
+        if (!index || weight == 0.f) continue;
+        auto color = effect == 1 || (sample & 0x200U) ? colors[index] : index;
+        if (effect >= 3 && effect <= 6)
+            color = blend[(effect & 1) ? (color << 8) | dest : (dest << 8) | color];
+        else if (stipple >= 0)
+            color = static_cast<std::uint8_t>(stipple);
+        alpha += weight;
+        rgb.add(color, weight);
+    }
+    if (alpha == 0.f) return;
+    // Texels already carry their coverage. Composite the uncovered background
+    // before applying the same quantization at integer and fractional coordinates.
+    rgb.add(dest, std::max(0.f, 1.f - alpha));
+    dest = rgb.quantize();
+}
+
+// An exclusive right bound, with two sentinel rows for the bilinear fringe.
+struct RowBounds {
+    int left{}, right{};
+};
+
+struct Cache {
+    std::unordered_map<const SPRITE*, Kind> sprites;
+    std::vector<std::uint16_t> decoded;
+    std::vector<RowBounds> rows;
+    int type_count = -1;
+    int max_padding = 0;
+};
+
+Cache& cache() {
+    static Cache instance;
+    return instance;
+}
+
+void rebuild(Cache& state, int count) {
+    state.sprites.clear();
+    const auto add = [&](const SPRITE* sprite, Kind kind) {
+        if (sprite && sprite->width > 0 && sprite->height > 0) state.sprites.try_emplace(sprite, kind);
+    };
+    for (int i = 0; i < count; ++i) {
+        const auto& type = overlay_types()[i];
+        const auto kind = classify(type.lookup_name);
+        if (kind == Kind::None) continue;
+        add(type.sprite, kind);
+        if (type.secondary_animation) add(type.secondary_animation->sprite, Kind::Shadow);
+    }
+    std::size_t area = 0, rows = 0;
+    state.max_padding = 0;
+    for (const auto& [sprite, kind] : state.sprites) {
+        area = std::max(area, static_cast<std::size_t>(sprite->width) * sprite->height);
+        rows = std::max(rows, static_cast<std::size_t>(sprite->height) + 2);
+        state.max_padding = std::max(state.max_padding,
+            padding(kind, sprite->width, sprite->height, max_foliage_motion, max_foliage_motion * vertical_fraction));
+    }
+    state.decoded.resize(area);
+    state.rows.resize(rows);
+    state.type_count = count;
+}
+
+} // namespace
+
+Kind classify(std::string_view name) {
+    if (name.size() != 5) return Kind::None;
+    std::array<char, 5> lower{};
+    std::transform(name.begin(), name.end(), lower.begin(), [](char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    });
+    const std::string_view key(lower.data(), lower.size());
+    if (key.starts_with("tree") && key.back() >= '1' && key.back() <= '6')
+        return key.back() == '5' ? Kind::Low : Kind::Tall;
+    if (key.starts_with("plnt") && key.back() >= '1' && key.back() <= '3') return Kind::Low;
+    return Kind::None;
+}
+
+float wind_at(double world_x, double world_y, double seconds) {
+    // A broad travelling wave gives a readable rhythm. Advected Perlin noise
+    // varies its timing and strength, with a smaller, faster gust field over it.
+    const float broad = perlin((world_x - 29 * seconds) / 420, (world_y - 10 * seconds) / 420);
+    const float gust = perlin((world_x - 72 * seconds) / 195 + 31.7, (world_y - 25 * seconds) / 195 - 12.3);
+    const double cycle = seconds / 2.4 - (world_x + .35 * world_y) / 440 + .18 * broad;
+    const auto wave = static_cast<float>(std::sin(2 * std::numbers::pi * cycle));
+    return std::clamp((.82f + .23f * broad) * wave + .24f * gust, -1.f, 1.f);
+}
+
+Bend bend_at(Kind kind, float wind, float height_fraction) {
+    const auto [shift, angle] = amplitude(kind);
+    const float h = std::clamp(height_fraction, 0.f, 1.f);
+    const float bend = wind * h * (.35f + .65f * h);
+    return {shift * bend, angle * bend};
+}
+
+void invalidate_cache() { cache().type_count = -1; }
+
+void clear_cache() {
+    wildlife::reset();
+    auto& state = cache();
+    state.sprites.clear();
+    state.decoded.clear();
+    state.rows.clear();
+    state.type_count = -1;
+    state.max_padding = 0;
+}
+
+Frame begin_frame() {
+    auto& state = cache();
+    const int count = overlay_type_count();
+    if (state.type_count != count) rebuild(state, count);
+    const double now = visual_seconds();
+    if (!state.sprites.empty()) prepare_wildlife(now);
+    return {now, state.max_padding};
+}
+
+Kind sprite_kind(const SPRITE* sprite) {
+    const auto& sprites = cache().sprites;
+    const auto found = sprites.find(sprite);
+    return found == sprites.end() ? Kind::None : found->second;
+}
+
+bool draw(TILE_BITMAP* dest, const GRAPH_CLIP_RECT* clip, GRAPH_DIRTY_GRID* dirty,
+          int x, int y, const std::uint8_t* source, int width, int height,
+          const std::uint8_t* colors, int encoding, int effect, Kind kind, float wind, wildlife::Point shock) {
+    if (kind == Kind::None || width <= 0 || height <= 0 ||
+        (encoding == 0 ? (effect < 0 || effect > 8 || effect == 7) : (encoding != 1 || effect != 2)))
+        return false;
+
+    const float motion_x = std::clamp(wind + shock.x, -max_foliage_motion, max_foliage_motion);
+    const float motion_y = std::clamp(shock.y, -max_foliage_motion, max_foliage_motion) * vertical_fraction;
+    const int pad = padding(kind, width, height, std::max(1.f, std::abs(motion_x)), std::abs(motion_y));
+    const int clip_left = clip ? std::max(clip->x, 0) : 0;
+    const int clip_top = clip ? std::max(clip->y, 0) : 0;
+    const int clip_right = clip ? std::min(dest->width, clip->x + clip->width) : dest->width;
+    const int clip_bottom = clip ? std::min(dest->height, clip->y + clip->height) : dest->height;
+    const int left = std::max(x - pad, clip_left), right = std::min(x + width + pad, clip_right);
+    const int top = std::max(y - pad, clip_top), bottom = std::min(y + height + pad, clip_bottom);
+    if (left >= right || top >= bottom) return true;
+
+    auto& state = cache();
+    auto& decoded = state.decoded;
+    const auto area = static_cast<std::size_t>(width) * height;
+    if (area > decoded.size() || static_cast<std::size_t>(height) + 2 > state.rows.size()) return false;
+    // Terrain is restored before the display lists each frame. Keep the whole swept
+    // region dirty for presentation, including pixels the current silhouette vacates.
+    if (dirty) Graph_DirtyGridFill(dirty, left, top, right - left, bottom - top, 2);
+    std::fill_n(decoded.begin(), area, std::uint16_t{});
+    const bool mask = encoding == 1;
+    graph_decode_foliage_rle(decoded.data(), source, width, height, mask);
+
+    auto* rows = state.rows.data() + 1;
+    rows[-1] = rows[height] = {width, 0};
+    int base = -1;
+    for (int row = 0; row < height; ++row) {
+        const auto* pixels = decoded.data() + row * width;
+        int first = 0, end = width;
+        while (first < width && !pixels[first]) ++first;
+        if (first < width) {
+            while (!pixels[end - 1]) --end;
+            base = row;
+        } else {
+            end = 0;
+        }
+        rows[row] = {first, end};
+    }
+    if (base < 0) return true;
+    // The placement hotspot can be at the top. Anchor the lowest opaque row.
+    const float pivot_y = static_cast<float>(base);
+    const float pivot_x = width * .5f;
+    const float inverse_height = 1.f / std::max(1.f, pivot_y);
+    const auto* blend = effect < 5 ? terrain_blend_low : terrain_blend_high;
+    for (int py = top; py < bottom; ++py) {
+        const float dy = static_cast<float>(py - y) - pivot_y;
+        const float h = -dy * inverse_height;
+        const auto [shift_x, angle] = bend_at(kind, motion_x, h);
+        const float shift_y = bend_at(kind, motion_y, h).shift;
+        const float sine = std::sin(angle), cosine = std::cos(angle);
+        const float dx = static_cast<float>(left - x) - pivot_x - shift_x;
+        // The inverse is affine along each scanline. Integer source coordinates
+        // are texel centers; bilinear sampling also covers the fringe outside them.
+        float sx = cosine * dx + sine * (dy - shift_y) + pivot_x;
+        float sy = -sine * dx + cosine * (dy - shift_y) + pivot_y;
+        auto* out = dest->pixels + py * dest->width + left;
+        for (int px = left; px < right; ++px, ++out, sx += cosine, sy -= sine) {
+            if (sx <= -1.f || sy <= -1.f || sx >= width || sy >= height) continue;
+            // Within the clipped source range, the only negative floor is -1.
+            const int x0 = sx < 0.f ? -1 : static_cast<int>(sx);
+            const int y0 = sy < 0.f ? -1 : static_cast<int>(sy);
+            const auto a = rows[y0], b = rows[y0 + 1];
+            const int end = std::max(a.right, b.right);
+            if (!end || x0 + 1 < std::min(a.left, b.left) || x0 >= end) continue;
+            const auto* upper = y0 >= 0 ? decoded.data() + y0 * width : nullptr;
+            const auto* lower = y0 + 1 < height ? decoded.data() + (y0 + 1) * width : nullptr;
+            const auto sample = [width](const std::uint16_t* row, int col) {
+                return row && col >= 0 && col < width ? row[col] : std::uint16_t{};
+            };
+            const auto s0 = sample(upper, x0), s1 = sample(upper, x0 + 1);
+            const auto s2 = sample(lower, x0), s3 = sample(lower, x0 + 1);
+            if (!(s0 | s1 | s2 | s3)) continue;
+            if (effect <= 2 && s0 == s1 && s0 == s2 && s0 == s3) {
+                const auto index = static_cast<std::uint8_t>(s0);
+                if (effect == 2) *out = colors[*out];
+                else *out = effect == 1 || (s0 & 0x200U) ? colors[index] : index;
+                continue;
+            }
+            const float u = sx - x0, v = sy - y0;
+            const Footprint footprint{{s0, s1, s2, s3},
+                                      {(1.f - u) * (1.f - v), u * (1.f - v), (1.f - u) * v, u * v}};
+            if (effect == 2) {
+                shade_pixel(*out, footprint, colors);
+            } else {
+                const bool stippled = effect == 8 && !((reinterpret_cast<std::uintptr_t>(out) +
+                                                       py + y - std::max(y, clip_top)) & 1U);
+                color_pixel(*out, footprint, colors, blend, effect, stippled ? rgb555_palette_indices[0x3DEF] : -1);
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace foliage
+
+namespace wildlife {
+namespace {
+
+constexpr float ring_half_width = 86.f, recoil_offset = 124.f, recoil_half_width = 46.f;
+constexpr float wave_tail = recoil_offset + recoil_half_width;
+
+std::optional<Scene> live_scene;
+std::array<Tree, 512> nearby{};
+std::size_t nearby_count{};
+
+Scene& scene() {
+    if (!live_scene) {
+        const auto ticks = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        live_scene.emplace(static_cast<std::uint32_t>(ticks ^ (ticks >> 32U)));
+    }
+    return *live_scene;
+}
+
+Point position(const Tree& tree) { return {static_cast<float>(tree.x), static_cast<float>(tree.y)}; }
+Point difference(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
+float squared_length(Point delta) { return delta.x * delta.x + delta.y * delta.y; }
+
+float smoothstep(float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+float pulse(float t) {
+    return smoothstep(1.f - std::abs(t));
+}
+
+bool visible(int x, int y) {
+    const int team = g_viewing_team;
+    if (x < 0 || y < 0 || x / 24 >= map_width() || y / 24 >= map_height() || team < 0 || team >= 9)
+        return false;
+    if (!fog_visibility_enabled && !fog_shroud_enabled) return true;
+    return low_fog_grids[team] && Fog_Visible(x / 24, y / 24, team);
+}
+
+} // namespace
+
+int explosion_size(const EXPLOSION_TYPE& type) {
+    int size = 0;
+    for (const auto* entry = type.animations; entry; entry = entry->next) {
+        if (entry->animation && entry->animation->sprite) {
+            const auto* sprite = entry->animation->sprite;
+            size = std::max({size, sprite->width, sprite->height});
+        }
+    }
+    return size;
+}
+
+float wave_radius(const Wave& wave, double now) {
+    return static_cast<float>(std::max(0., now - wave.start)) * wave.speed;
+}
+
+float radial_decay(float distance, float max_radius) {
+    return std::pow(std::clamp(1.f - distance / max_radius, 0.f, 1.f), 1.35f);
+}
+
+Point wave_impulse(const Wave& wave, Point point, double now) {
+    if (wave.strength == 0.f || now <= wave.start) return {};
+    const auto delta = difference(point, wave.origin);
+    const float squared = squared_length(delta);
+    if (squared >= wave.radius * wave.radius) return {};
+    const float distance = std::sqrt(squared);
+    const float offset = distance - wave_radius(wave, now);
+    const float envelope = pulse(offset / ring_half_width) -
+        .25f * pulse((offset + recoil_offset) / recoil_half_width);
+    if (envelope == 0.f) return {};
+    const float launch = smoothstep(static_cast<float>((now - wave.start) / .1));
+    const float magnitude = wave.strength * radial_decay(distance, wave.radius) * envelope * launch;
+    constexpr float diagonal = 0.70710678f;
+    const Point direction = distance < 1.f ? Point{diagonal, diagonal}
+                                           : Point{delta.x / distance, delta.y / distance};
+    return {magnitude * direction.x, magnitude * direction.y};
+}
+
+std::optional<Pose> bird_pose(const Bird& bird, double now) {
+    const auto age = now - bird.start;
+    if (age < 0. || age >= bird.duration) return std::nullopt;
+    const float t = static_cast<float>(age) / bird.duration;
+    const float arc = 4.f * t * (1.f - t);
+    const auto delta = difference(bird.to, bird.from);
+    const float sideways = bird.curve * arc / std::max(1.f, std::sqrt(squared_length(delta)));
+    constexpr unsigned flaps[]{0, 1, 2, 1};
+    return Pose{{std::lerp(bird.from.x, bird.to.x, t) - sideways * delta.y,
+                 std::lerp(bird.from.y, bird.to.y, t) + sideways * delta.x},
+                std::lerp(bird.from_height, bird.to_height, t) + bird.lift * arc,
+                flaps[static_cast<unsigned>(age * bird.flap_rate) & 3U]};
+}
+
+float Scene::random() {
+    rng_ ^= rng_ << 13U;
+    rng_ ^= rng_ >> 17U;
+    rng_ ^= rng_ << 5U;
+    return (rng_ >> 8U) * (1.f / 16777216.f);
+}
+
+void Scene::blast(Point origin, int size, double now) {
+    if (size < 28) return;
+    const float scale = std::min((size - 28) / 64.f, 1.f);
+    waves_[next_wave_] = {origin, now, std::lerp(1.8f, 3.4f, scale),
+                          std::lerp(145.f, 185.f, scale), std::lerp(260.f, 520.f, scale)};
+    next_wave_ = (next_wave_ + 1) % waves_.size();
+}
+
+void Scene::advance(double now) {
+    for (auto& wave : waves_) {
+        if (wave.strength && wave_radius(wave, now) > wave.radius + wave_tail) wave = {};
+    }
+    for (std::size_t i = 0; i < bird_count_;) {
+        if (now >= birds_[i].start + birds_[i].duration) birds_[i] = birds_[--bird_count_];
+        else ++i;
+    }
+}
+
+Point Scene::impulse(Point point, double now) const {
+    Point result;
+    for (const auto& wave : waves_) {
+        const auto impulse = wave_impulse(wave, point, now);
+        result.x += impulse.x;
+        result.y += impulse.y;
+    }
+    return result;
+}
+
+void Scene::flight(const Tree& tree, Point to, float end_height, bool startled, double now) {
+    if (bird_count_ == birds_.size()) return;
+    const auto from = position(tree);
+    const float distance = std::sqrt(squared_length(difference(to, from)));
+    const float speed = startled ? std::lerp(90.f, 140.f, random()) : std::lerp(48.f, 68.f, random());
+    const float lift = startled ? std::lerp(20.f, 35.f, random()) : std::lerp(8.f, 15.f, random());
+    birds_[bird_count_++] = {from, to, tree.canopy, end_height, lift, std::lerp(-17.f, 17.f, random()),
+                            distance / speed, startled ? 16.f : 9.f, now};
+}
+
+void Scene::ambient(std::span<const Tree> trees, double now) {
+    if (trees.size() < 2) return;
+    if (ambient_at_ == 0.) ambient_at_ = now + std::lerp(2.5, 5., static_cast<double>(random()));
+    if (now < ambient_at_) return;
+    ambient_at_ = now + std::lerp(2.5, 5., static_cast<double>(random()));
+    const auto pick = [&] { return static_cast<std::size_t>(random() * trees.size()); };
+    const auto first = pick(), second = pick();
+    for (std::size_t i = 0; i < std::min<std::size_t>(trees.size(), 16); ++i) {
+        const auto& from = trees[(first + i) % trees.size()];
+        for (std::size_t j = 0; j < trees.size(); ++j) {
+            const auto& to = trees[(second + j) % trees.size()];
+            const float distance = squared_length(difference(position(to), position(from)));
+            if (distance < 120.f * 120.f || distance > 380.f * 380.f) continue;
+            flight(from, position(to), to.canopy, false, now);
+            if (random() < .5f) flight(from, position(to), to.canopy, false, now + .15);
+            return;
+        }
+    }
+}
+
+void Scene::startle(std::span<const Tree> trees, double now) {
+    for (const auto& wave : waves_) {
+        if (!wave.strength || now < wave.start) continue;
+        const float radius = wave_radius(wave, now);
+        // Check the swept front, but don't replay missed crossings after a pause.
+        const double since = std::max(previous_visit_, now - .16);
+        const float prior = wave_radius(wave, since);
+        for (const auto& tree : trees) {
+            if (birds_.size() - bird_count_ < 2) return;
+            const auto from = position(tree);
+            const auto delta = difference(from, wave.origin);
+            const float squared = squared_length(delta);
+            if (squared > wave.radius * wave.radius || squared > radius * radius ||
+                squared < prior * prior) continue;
+            auto free = cooldowns_.end();
+            bool cooling = false;
+            for (auto it = cooldowns_.begin(); it != cooldowns_.end(); ++it) {
+                if (now >= it->until) free = it;
+                else if (it->x == tree.x && it->y == tree.y) {
+                    cooling = true;
+                    break;
+                }
+            }
+            if (cooling || free == cooldowns_.end()) continue;
+            *free = {tree.x, tree.y, now + 5.5};
+
+            const float distance = std::sqrt(squared);
+            const Point heading = distance > 0.f ? Point{delta.x / distance, delta.y / distance}
+                                                : Point{random() < .5f ? -1.f : 1.f, 0.f};
+            const Tree* landing = nullptr;
+            float nearest = 380.f * 380.f;
+            for (const auto& other : trees) {
+                const auto away = difference(position(other), from);
+                const float squared_away = squared_length(away);
+                const float forward = away.x * heading.x + away.y * heading.y;
+                if (squared_away >= 120.f * 120.f && squared_away < nearest &&
+                    forward > 0.f && forward * forward > .36f * squared_away) {
+                    landing = &other;
+                    nearest = squared_away;
+                }
+            }
+            const int count = 2 + static_cast<int>(3.f * random());
+            for (int i = 0; i < count; ++i) {
+                const float forward = std::lerp(175.f, 245.f, random());
+                const float spread = std::lerp(-48.f, 48.f, random());
+                const Point escape{from.x + heading.x * forward - heading.y * spread,
+                                   from.y + heading.y * forward + heading.x * spread};
+                flight(tree, landing ? position(*landing) : escape, landing ? landing->canopy : 24.f,
+                       true, now + .045 * i);
+            }
+        }
+    }
+}
+
+void Scene::visit_trees(std::span<const Tree> trees, double now) {
+    startle(trees, now);
+    ambient(trees, now);
+    previous_visit_ = now;
+}
+
+void reset() {
+    live_scene.reset();
+    nearby_count = 0;
+}
+
+void notify_explosion(const EXPLOSION_TYPE& type, int x, int y) {
+    const int size = explosion_size(type);
+    if (size >= 28) scene().blast(position({x, y, 0.f}), size, visual_seconds());
+}
+
+void notify_shockwave(int x, int y) {
+    // The dedicated shockwave projectile has no explosion animation at launch.
+    scene().blast(position({x, y, 0.f}), 80, visual_seconds());
+}
+
+void observe_tree(int x, int y, float canopy) {
+    if (nearby_count < nearby.size() && visible(x, y)) nearby[nearby_count++] = {x, y, canopy};
+}
+
+Point foliage_impulse(int x, int y, double now) {
+    return live_scene ? live_scene->impulse(position({x, y, 0.f}), now) : Point{};
+}
+
+void draw_birds(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                int camera_x, int camera_y, double now) {
+    if (!live_scene) return;
+    live_scene->visit_trees({nearby.data(), nearby_count}, now);
+    const auto on_screen = [&](int x, int y) {
+        return x >= std::max(0, clip.x) && x < std::min(dest.width, clip.x + clip.width) &&
+               y >= std::max(0, clip.y) && y < std::min(dest.height, clip.y + clip.height);
+    };
+    for (const auto& bird : live_scene->birds()) {
+        const auto pose = bird_pose(bird, now);
+        if (!pose) continue;
+        const int wx = static_cast<int>(std::lround(pose->ground.x));
+        const int wy = static_cast<int>(std::lround(pose->ground.y));
+        if (!visible(wx, wy)) continue;
+        const int air = static_cast<int>(std::lround(pose->altitude));
+        const int x = wx - camera_x, y = wy - camera_y + 32;
+        const int sx = x + 1 + air / 7, sy = y + 1 + air / 12;
+        if (on_screen(sx, sy) && visible(sx + camera_x, sy + camera_y - 32)) {
+            auto& out = dest.pixels[sy * dest.width + sx];
+            const auto base = saved_video_palette[out];
+            out = rgb555_palette_indices[rgb555_key(base.red * 3U / 32U,
+                base.green * 3U / 32U, base.blue * 3U / 32U)];
+            if (dirty) Graph_DirtyGridFill(dirty, sx, sy, 1, 1, 2);
+        }
+        const auto pixel = [&](int px, int py) {
+            if (!on_screen(px, py) || !visible(px + camera_x, py + camera_y - 32)) return;
+            auto& out = dest.pixels[py * dest.width + px];
+            const auto base = saved_video_palette[out];
+            out = rgb555_palette_indices[base.red + base.green + base.blue < 210
+                                         ? rgb555_key(23, 21, 17) : rgb555_key(6, 5, 4)];
+            if (dirty) Graph_DirtyGridFill(dirty, px, py, 1, 1, 2);
+        };
+        const int head_y = y - air;
+        const int wing_y = head_y + static_cast<int>(pose->flap) - 1;
+        pixel(x, head_y);
+        pixel(x - 1, wing_y);
+        pixel(x + 1, wing_y);
+    }
+}
+
+} // namespace wildlife
+
+namespace {
+void prepare_wildlife(double now) {
+    wildlife::nearby_count = 0;
+    wildlife::scene().advance(now);
+}
+
+GRAPH_CLIP_RECT intersect(const GRAPH_CLIP_RECT& a, const GRAPH_CLIP_RECT& b) {
+    const int left = std::max(a.x, b.x), top = std::max(a.y, b.y);
+    return {left, top, std::min(a.x + a.width, b.x + b.width) - left,
+                       std::min(a.y + a.height, b.y + b.height) - top};
+}
+
+struct ArgbTarget {
+    std::uint32_t* pixels;
+    const std::uint8_t* indexed;
+    const std::uint8_t* snapshot;
+    int width, pitch, snapshot_pitch;
+    GRAPH_CLIP_RECT clip;
+
+    struct Row {
+        std::uint32_t* pixels;
+        const std::uint8_t* indexed;
+        const std::uint8_t* snapshot;
+        int snapshot_x;
+
+        bool is_world(int x) const { return indexed[x] == snapshot[x - snapshot_x]; }
+    };
+
+    Row row(int y) const {
+        return {pixels + static_cast<std::size_t>(y) * width, indexed + static_cast<std::size_t>(y) * pitch,
+                snapshot + static_cast<std::size_t>(y - clip.y) * snapshot_pitch, clip.x};
+    }
+};
+
+std::uint32_t pack_rgb(std::uint32_t source, unsigned r, unsigned g, unsigned b) {
+    return (source & 0xFF000000U) | (r << 16U) | (g << 8U) | b;
+}
+} // namespace
+
+namespace sky {
+namespace {
+
+constexpr double drift_x = 18., drift_y = 7.;
+constexpr double sun_dir_x = .8, sun_dir_y = .6;
+constexpr double shadow_cast = 48.;
+
+float smooth_range(float low, float high, float value) {
+    const float t = std::clamp((value - low) / (high - low), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+} // namespace
+
+float cloud_density(double world_x, double world_y, double seconds) {
+    const double x = world_x - drift_x * seconds, y = world_y - drift_y * seconds;
+    const float broad = perlin(x / 240. + 53.8, y / 240. - 19.4);
+    const float detail = perlin(x / 110. - 37.2, y / 110. + 71.6);
+    return 1.15f * (broad + .35f * detail);
+}
+
+float sample(double world_x, double world_y, double seconds) {
+    // Project the shadow down and right from its cloud.
+    const double x = world_x - shadow_cast * sun_dir_x, y = world_y - shadow_cast * sun_dir_y;
+    return smooth_range(.06f, .34f, cloud_density(x, y, seconds));
+}
+
+} // namespace sky
+
+namespace mist {
+namespace {
+
+bool contains(Region region, int x, int y) {
+    return x >= region.x && y >= region.y && x < region.x + region.width && y < region.y + region.height;
+}
+
+Amount interpolate(Amount a, Amount b, float t) {
+    return {std::lerp(a.dim, b.dim, t), std::lerp(a.shroud, b.shroud, t)};
+}
+
+float cloud(int x, int y, double t) {
+    const float broad = perlin((x - 6 * t) / 132, (y - 2 * t) / 132);
+    const float fine = perlin((x - 10 * t) / 61 + 17.4, (y - 3 * t) / 61 - 9.2);
+    return std::clamp(1.45f * (broad + .35f * fine), -1.f, 1.f);
+}
+
+using Clock = std::chrono::steady_clock;
+struct RenderState {
+    FadeGrid fog;
+    Clock::time_point last{};
+    double seconds{};
+    int team = -1;
+};
+RenderState state;
+
+} // namespace
+
+void FadeGrid::update(int map_width, int map_height, Region region, std::span<const std::uint8_t> targets, float dt) {
+    if (map_width != width_ || map_height != height_) {
+        width_ = map_width;
+        height_ = map_height;
+        amounts_.resize(static_cast<std::size_t>(width_) * height_);
+        sampled_ = {};
+    }
+    const float alpha = 1.f - std::exp(-std::clamp(dt, 0.f, .1f) / .11f);
+    for (int y = 0; y < region.height; ++y) {
+        for (int x = 0; x < region.width; ++x) {
+            const auto code = targets[y * region.width + x];
+            const Amount target{code == 1 ? 1.f : 0.f, code == 2 ? 1.f : 0.f};
+            const int mx = region.x + x, my = region.y + y;
+            auto& current = amounts_[static_cast<std::size_t>(my) * width_ + mx];
+            // Corners newly in view have no recent history. Snap instead of
+            // showing stale visibility or fading up from an uninitialized clear value.
+            current = contains(sampled_, mx, my) ? interpolate(current, target, alpha) : target;
+        }
+    }
+    sampled_ = region;
+}
+
+Amount FadeGrid::at(int x, int y) const {
+    if (sampled_.width <= 0 || sampled_.height <= 0) return {};
+    // Repeat the last sampled corner at the map edge, as legacy fog does.
+    x = std::clamp(x, sampled_.x, sampled_.x + sampled_.width - 1);
+    y = std::clamp(y, sampled_.y, sampled_.y + sampled_.height - 1);
+    return amounts_[static_cast<std::size_t>(y) * width_ + x];
+}
+
+bool FadeGrid::opaque_or_unsampled(int x, int y) const {
+    return !contains(sampled_, x, y) || at(x, y).shroud >= .98f;
+}
+
+bool shroud_opaque_or_unsampled(int team, int x, int y) {
+    return state.team != team || state.fog.opaque_or_unsampled(x, y);
+}
+
+void reset() {
+    visuals::discard_frame();
+    state = {};
+}
+
+void capture(const TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip,
+            const View& view, int map_width, int map_height, int team, Region region,
+            std::span<const std::uint8_t> targets) {
+    if (state.team != team) {
+        state = {};
+        state.team = team;
+    }
+    const auto now = Clock::now();
+    const float dt = state.last == Clock::time_point{} ? 0.f :
+        std::clamp(std::chrono::duration<float>(now - state.last).count(), 0.f, .1f);
+    state.last = now;
+    state.seconds += dt;
+    state.fog.update(map_width, map_height, region, targets, dt);
+    visuals::capture_world(dest, clip, view, &state.fog, state.seconds);
+}
+
+} // namespace mist
+
+namespace visuals {
+namespace {
+
+struct SkyFrame {
+    GRAPH_CLIP_RECT clip;
+    int origin_x, origin_y, map_width, map_height;
+    double seconds;
+};
+
+struct EnhancedCompositeFrame {
+    std::vector<std::uint8_t> world_snapshot;
+    GRAPH_CLIP_RECT clip{};
+    int pitch{}, height{};
+    std::optional<SkyFrame> sky;
+    mist::View view{};
+    const mist::FadeGrid* fog{};
+    double mist_seconds{};
+    bool active{};
+};
+
+// Gameplay capture and frame publication run on the window thread.
+EnhancedCompositeFrame frame;
+std::optional<SkyFrame> next_sky;
+std::vector<std::uint8_t> ui_mask, fog_texels;
+
+GRAPH_CLIP_RECT target_clip(int width, int height, int pitch) {
+    if (!has_composite_frame() || width <= 0 || height != frame.height || pitch != frame.pitch) return {};
+    return intersect(frame.clip, {0, 0, width, height});
+}
+
+constexpr int tile_size = 24, unity = 256;
+constexpr auto feather = [] {
+    std::array<int, unity + 1> amounts{};
+    for (int i = 0; i <= unity; ++i) {
+        const float t = std::clamp((i / 256.f - .15f) / .55f, 0.f, 1.f);
+        amounts[i] = static_cast<int>(t * t * (3.f - 2.f * t) * 256.f + .5f);
+    }
+    return amounts;
+}();
+
+int cell_start(int screen, int origin, int step) {
+    const int remainder = (screen + origin) % step;
+    return screen - (remainder < 0 ? remainder + step : remainder);
+}
+
+template<int Step>
+class NoiseGrid {
+public:
+    template<class Sample>
+    void build(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y, Sample sample) {
+        left_ = cell_start(clip.x, origin_x, Step);
+        top_ = cell_start(clip.y, origin_y, Step);
+        columns_ = (clip.x + clip.width - 1 - left_) / Step + 2;
+        const int rows = (clip.y + clip.height - 1 - top_) / Step + 2;
+        values_.resize(static_cast<std::size_t>(columns_) * rows);
+        for (int y = 0; y < rows; ++y)
+            for (int x = 0; x < columns_; ++x)
+                values_[static_cast<std::size_t>(y) * columns_ + x] =
+                    static_cast<std::uint16_t>(sample(left_ + origin_x + x * Step, top_ + origin_y + y * Step));
+    }
+
+    int at(int x, int y) const {
+        x -= left_;
+        y -= top_;
+        const auto* tl = values_.data() + static_cast<std::size_t>(y / Step) * columns_ + x / Step;
+        const int u = x % Step, v = y % Step;
+        const int a = tl[0] * (Step - u) + tl[1] * u;
+        const int b = tl[columns_] * (Step - u) + tl[columns_ + 1] * u;
+        return (a * (Step - v) + b * v + Step * Step / 2) / (Step * Step);
+    }
+
+    bool any(const GRAPH_CLIP_RECT& area) const {
+        const int first = (area.x - left_) / Step, last = (area.x + area.width - 1 - left_) / Step + 1;
+        const int top = (area.y - top_) / Step, bottom = (area.y + area.height - 1 - top_) / Step + 1;
+        for (int y = top; y <= bottom; ++y)
+            for (int x = first; x <= last; ++x)
+                if (values_[static_cast<std::size_t>(y) * columns_ + x]) return true;
+        return false;
+    }
+
+private:
+    std::vector<std::uint16_t> values_;
+    int left_{}, top_{}, columns_{};
+};
+
+struct FogAmount {
+    int dim{}, shroud{};
+};
+
+FogAmount interpolate(FogAmount a, FogAmount b, int fraction) {
+    const auto mix = [fraction](int lo, int hi) {
+        return (lo * (tile_size - fraction) + hi * fraction + tile_size / 2) / tile_size;
+    };
+    return {mix(a.dim, b.dim), mix(a.shroud, b.shroud)};
+}
+
+unsigned mist_dark(int noise) { return static_cast<unsigned>(9 + (noise - 128) * 5 / 256); }
+
+std::uint32_t opaque_shroud(int noise) {
+    const unsigned dark = mist_dark(noise);
+    return pack_rgb(0xFF000000U, dark - 2, dark, dark + 4);
+}
+
+std::uint32_t shade(std::uint32_t source, int shadow, int dim, int shroud, int noise) {
+    const int light = unity - ((dim * (156 - (noise - 128) * 18 / 128) + 128) >> 8);
+    const auto scale = [shadow, light](int loss) {
+        return (light * (unity - ((shadow * loss + 128) >> 8)) + 128) >> 8;
+    };
+    const int rg = scale(92), blue = scale(77);
+    const auto channel = [shroud](unsigned value, int intensity, int tint, unsigned dark) {
+        const unsigned lit = ((value * intensity + 128) >> 8) + tint;
+        return (lit * (unity - shroud) + dark * shroud + 128) >> 8;
+    };
+    const unsigned dark = mist_dark(noise);
+    return pack_rgb(source, channel((source >> 16U) & 255U, rg, 0, dark - 2),
+                    channel((source >> 8U) & 255U, rg, dim >> 8, dark),
+                    channel(source & 255U, blue, dim >> 6, dark + 4));
+}
+
+void apply_cpu(const ArgbTarget& target) {
+    const auto& clip = target.clip;
+    const auto& view = frame.view;
+    const int mist_x = view.tiles.x * tile_size - view.screen_x;
+    const int mist_y = view.tiles.y * tile_size - view.screen_y;
+    GRAPH_CLIP_RECT sky_bounds{};
+    if (frame.sky) {
+        const auto& sky = *frame.sky;
+        sky_bounds = intersect(intersect(clip, sky.clip), {-sky.origin_x, -sky.origin_y, sky.map_width, sky.map_height});
+    }
+    static NoiseGrid<12> shadows;
+    static NoiseGrid<16> wisps;
+    bool shadows_ready = false, wisps_ready = false;
+    const int first_x = cell_start(clip.x, -view.screen_x, tile_size);
+    const int first_y = cell_start(clip.y, -view.screen_y, tile_size);
+    for (int y = first_y; y < clip.y + clip.height; y += tile_size) {
+        const int row = (y - view.screen_y) / tile_size;
+        for (int x = first_x; x < clip.x + clip.width; x += tile_size) {
+            const int col = (x - view.screen_x) / tile_size;
+            const auto tile = intersect(clip, {x, y, tile_size, tile_size});
+            std::array<FogAmount, 4> corners{};
+            bool foggy = false, opaque = false;
+            if (frame.fog && col >= 0 && col < view.tiles.width && row >= 0 && row < view.tiles.height) {
+                opaque = true;
+                for (int i = 0; i < 4; ++i) {
+                    const auto amount = frame.fog->at(view.tiles.x + col + i % 2, view.tiles.y + row + i / 2);
+                    corners[i] = {static_cast<int>(amount.dim * unity + .5f),
+                                  static_cast<int>(amount.shroud * unity + .5f)};
+                    foggy |= feather[corners[i].dim] > 0 || feather[corners[i].shroud] > 0;
+                    opaque &= amount.shroud >= .98f;
+                }
+            }
+            if (foggy && !wisps_ready) {
+                wisps.build(clip, mist_x, mist_y, [](int wx, int wy) {
+                    return static_cast<int>(mist::cloud(wx, wy, frame.mist_seconds) * 128.f + 128.5f);
+                });
+                wisps_ready = true;
+            }
+            if (opaque) {
+                // No shadow samples or source color reads are needed for an opaque tile.
+                for (int py = tile.y; py < tile.y + tile.height; ++py) {
+                    const auto scan = target.row(py);
+                    for (int px = tile.x; px < tile.x + tile.width; ++px)
+                        if (scan.is_world(px)) scan.pixels[px] = opaque_shroud(wisps.at(px, py));
+                }
+                continue;
+            }
+
+            const auto shadow_area = intersect(tile, sky_bounds);
+            bool shadowed = shadow_area.width > 0 && shadow_area.height > 0;
+            if (shadowed) {
+                if (!shadows_ready) {
+                    shadows.build(sky_bounds, frame.sky->origin_x, frame.sky->origin_y, [](int wx, int wy) {
+                        return static_cast<int>(sky::sample(wx, wy, frame.sky->seconds) * unity + .5f);
+                    });
+                    shadows_ready = true;
+                }
+                shadowed = shadows.any(shadow_area);
+            }
+            if (!foggy && !shadowed) continue;
+
+            for (int py = tile.y; py < tile.y + tile.height; ++py) {
+                const auto a = interpolate(corners[0], corners[2], py - y);
+                const auto b = interpolate(corners[1], corners[3], py - y);
+                const auto scan = target.row(py);
+                const bool clouds_on_row = shadowed && py >= shadow_area.y && py < shadow_area.y + shadow_area.height;
+                for (int px = tile.x; px < tile.x + tile.width; ++px) {
+                    if (!scan.is_world(px)) continue;
+                    const auto amount = interpolate(a, b, px - x);
+                    const int dim = feather[amount.dim], shroud = feather[amount.shroud];
+                    const int noise = dim || shroud ? wisps.at(px, py) : 128;
+                    if (shroud >= 251) {
+                        scan.pixels[px] = opaque_shroud(noise);
+                        continue;
+                    }
+                    const int shadow = clouds_on_row && px >= shadow_area.x && px < shadow_area.x + shadow_area.width
+                        ? shadows.at(px, py) : 0;
+                    if (shadow || dim || shroud) scan.pixels[px] = shade(scan.pixels[px], shadow, dim, shroud, noise);
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+void record_sky(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y,
+                int map_width, int map_height, double seconds) {
+    if (!::dk::enhanced_visuals) return;
+    next_sky = SkyFrame{clip, origin_x, origin_y, map_width, map_height, seconds};
+}
+
+void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
+                   mist::View view, const mist::FadeGrid* fog, double mist_seconds) {
+    if (!::dk::enhanced_visuals) return;
+    frame.active = false;
+    frame.sky = next_sky;
+    next_sky.reset();
+    const auto bounds = intersect(clip, {0, 0, world.width, world.height});
+    if ((!frame.sky && !fog) || bounds.width <= 0 || bounds.height <= 0) return;
+    frame.world_snapshot.resize(static_cast<std::size_t>(bounds.width) * bounds.height);
+    for (int row = 0; row < bounds.height; ++row) {
+        std::memcpy(frame.world_snapshot.data() + static_cast<std::size_t>(row) * bounds.width,
+                    world.pixels + static_cast<std::size_t>(bounds.y + row) * world.width + bounds.x, bounds.width);
+    }
+    frame.clip = bounds;
+    frame.pitch = world.width;
+    frame.height = world.height;
+    frame.view = view;
+    frame.fog = fog;
+    frame.mist_seconds = mist_seconds;
+    frame.active = true;
+}
+
+bool has_composite_frame() { return ::dk::enhanced_visuals && frame.active; }
+
+void discard_frame() {
+    frame.active = false;
+    frame.sky.reset();
+    frame.fog = nullptr;
+    next_sky.reset();
+}
+
+video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width, int height, int pitch) {
+    const auto clip = target_clip(width, height, pitch);
+    if (clip.width <= 0 || clip.height <= 0) return {};
+    ui_mask.resize(static_cast<std::size_t>(clip.width) * clip.height);
+    for (int y = 0; y < clip.height; ++y) {
+        const auto* src = indexed + static_cast<std::size_t>(clip.y + y) * pitch + clip.x;
+        const auto* captured = frame.world_snapshot.data() + static_cast<std::size_t>(y) * frame.clip.width;
+        auto* mask = ui_mask.data() + static_cast<std::size_t>(y) * clip.width;
+        for (int x = 0; x < clip.width; ++x) mask[x] = src[x] == captured[x] ? 255 : 0;
+    }
+
+    video_gl::EnhancedOverlay overlay{};
+    overlay.clip = {clip.x, clip.y, clip.width, clip.height};
+    overlay.mask = ui_mask.data();
+    overlay.fog_width = overlay.fog_height = 1;
+    static constexpr std::uint8_t clear_fog[]{0, 0};
+    overlay.fog = clear_fog;
+    if (frame.sky) {
+        const auto& sky = *frame.sky;
+        const auto cloud_clip = intersect(clip, sky.clip);
+        overlay.world_origin = {sky.origin_x + clip.x, sky.origin_y + clip.y};
+        overlay.map_size = {sky.map_width, sky.map_height};
+        overlay.sky_clip = {cloud_clip.x - clip.x, cloud_clip.y - clip.y, cloud_clip.width, cloud_clip.height};
+        overlay.cloud_seconds = sky.seconds;
+    }
+    if (frame.fog) {
+        const auto& view = frame.view;
+        const auto& tiles = view.tiles;
+        overlay.fog_width = tiles.width + 1;
+        overlay.fog_height = tiles.height + 1;
+        overlay.fog_origin = {view.screen_x - clip.x, view.screen_y - clip.y};
+        overlay.mist_origin = {tiles.x * 24 - overlay.fog_origin.x, tiles.y * 24 - overlay.fog_origin.y};
+        overlay.mist_seconds = frame.mist_seconds;
+        fog_texels.resize(static_cast<std::size_t>(overlay.fog_width) * overlay.fog_height * 2);
+        auto* out = fog_texels.data();
+        for (int y = 0; y < overlay.fog_height; ++y) {
+            for (int x = 0; x < overlay.fog_width; ++x) {
+                const auto amount = frame.fog->at(tiles.x + x, tiles.y + y);
+                *out++ = static_cast<std::uint8_t>(amount.dim * 255.f + .5f);
+                *out++ = static_cast<std::uint8_t>(amount.shroud * 255.f + .5f);
+            }
+        }
+        overlay.fog = fog_texels.data();
+    }
+    return overlay;
+}
+
+void composite_argb(std::uint32_t* argb, const std::uint8_t* indexed, int width, int height, int pitch) {
+    if (pitch == 0) pitch = width;
+    const auto clip = target_clip(width, height, pitch);
+    if (clip.width <= 0 || clip.height <= 0) return;
+    // Keep the captured origin/stride even if the visible frame is narrower than its pitch.
+    const auto* snapshot = frame.world_snapshot.data();
+    apply_cpu({argb, indexed, snapshot, width, pitch, frame.clip.width, clip});
+}
+
+} // namespace visuals
+
+void SetEnhancedVisuals(bool enabled) {
+    if (enhanced_visuals == enabled) return;
+    mist::reset();
+    wildlife::reset();
+    enhanced_visuals = enabled;
+}
+
+} // namespace dk

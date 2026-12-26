@@ -1,4 +1,5 @@
 #include "render/video.h"
+#include "render/enhanced_visuals.h"
 #include "render/video_display.h"
 #ifdef DARKREIGN_PORTMASTER
 #include "platform/handheld_input.h"
@@ -149,6 +150,9 @@ struct SdlState {
     std::vector<std::uint8_t> back_buffer;
     std::vector<std::uint8_t> primary_buffer;
     std::vector<std::uint32_t> rgba_buffer;
+    video_gl::EnhancedOverlay overlay{};
+    bool composited_primary = false;
+    bool output_indexed = false;
     std::array<std::uint32_t, 256> palette_argb{};
     bool palette_dirty = true;
 };
@@ -562,15 +566,17 @@ bool use_gpu_indexed_locked(ScalingFilter filter) noexcept {
 
 bool use_gpu_indexed_locked() noexcept { return use_gpu_indexed_locked(g_sdl.scaling_filter); }
 
-bool allocate_output_texture(int w, int h, ScalingFilter filter, std::string& error) {
-    const auto format = use_gpu_indexed_locked(filter) ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
+bool allocate_output_texture(int w, int h, ScalingFilter filter, std::string& error, bool force_argb = false) {
+    const bool indexed = !force_argb && use_gpu_indexed_locked(filter);
+    const auto format = indexed ? video_gl::FrameFormat::Indexed8 : video_gl::FrameFormat::Rgba;
     if (!g_sdl.presenter.AllocateFrame(w, h, linear_filter(filter), error, format)) return false;
+    g_sdl.output_indexed = indexed;
     g_sdl.palette_dirty = true;
     return true;
 }
 
 bool present_locked(bool pace_flip, std::string* error = nullptr) {
-    const bool indexed = use_gpu_indexed_locked();
+    const bool indexed = use_gpu_indexed_locked() && !g_sdl.composited_primary;
     if (!g_sdl.presenter.HasFrame() ||
         (indexed ? g_sdl.primary_buffer.empty() : g_sdl.rgba_buffer.empty())) return false;
     if (!g_sdl.startup_present_error.empty()) return false;
@@ -586,11 +592,29 @@ bool present_locked(bool pace_flip, std::string* error = nullptr) {
     }
     auto* detail = error;
     if (!detail && !g_sdl.first_frame_presented) detail = &g_sdl.startup_present_error;
+    if (indexed != g_sdl.output_indexed) {
+        std::string texture_error;
+        if (!allocate_output_texture(g_sdl.frame_width, g_sdl.frame_height, g_sdl.scaling_filter, texture_error,
+                                     g_sdl.composited_primary)) {
+            if (detail) *detail = texture_error;
+            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "%s", texture_error.c_str());
+            return false;
+        }
+    }
+    if (!::dk::enhanced_visuals) g_sdl.overlay = {};
+    if (g_sdl.overlay.mask) {
+        std::string overlay_error;
+        if (!g_sdl.presenter.PrepareOverlay(g_sdl.overlay, overlay_error)) {
+            if (detail) *detail = overlay_error;
+            return false;
+        }
+    }
     const bool drawn = indexed
         ? g_sdl.presenter.DrawIndexed(g_sdl.primary_buffer.data(), g_sdl.palette_argb.data(),
                                       g_sdl.palette_dirty, g_sdl.viewport, g_sdl.drawable_height, detail)
         : g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), g_sdl.viewport, g_sdl.drawable_height, detail);
     if (indexed && drawn) g_sdl.palette_dirty = false;
+    if (drawn && g_sdl.overlay.mask) g_sdl.presenter.DrawOverlay(g_sdl.overlay);
     if (!drawn || !g_sdl.presenter.Swap(detail)) {
         if (detail == &g_sdl.startup_present_error) g_sdl.startup_present_failed = true;
         return false;
@@ -850,13 +874,13 @@ bool set_scaling_filter_locked(ScalingFilter filter, std::string& error) {
                 return restore_previous();
             }
         }
-        if (!allocate_output_texture(g_sdl.frame_width, g_sdl.frame_height, filter, error)) {
+        if (!allocate_output_texture(g_sdl.frame_width, g_sdl.frame_height, filter, error, g_sdl.composited_primary)) {
             return restore_previous();
         }
-        if (!rgba.empty() || indexed) g_sdl.rgba_buffer.swap(rgba);
+        if (!rgba.empty() || (indexed && !g_sdl.composited_primary)) g_sdl.rgba_buffer.swap(rgba);
     }
     g_sdl.scaling_filter = filter;
-    convert_primary_to_rgba_locked();
+    if (!g_sdl.composited_primary) convert_primary_to_rgba_locked();
     return true;
 }
 
@@ -874,7 +898,9 @@ void rebuild_palette_lut_locked(int first, int count) {
 void present_palette_locked() {
     // A palette change also recolors the frame that is already on screen.
     if (initialized() && g_sdl.offscreen_depth == 8 && !g_sdl.primary_buffer.empty()) {
-        convert_primary_to_rgba_locked();
+        // A palette update gets the new colors on the next gameplay flip; keep
+        // the current composited frame intact rather than showing raw terrain.
+        if (!g_sdl.composited_primary) convert_primary_to_rgba_locked();
         present_locked(false);
     }
 }
@@ -892,11 +918,15 @@ void report_video_failure(HWND window, const std::string& detail) {
 }
 
 void release_frame_locked() {
+    if (is_main_thread()) visuals::discard_frame();
     g_sdl.presenter.ReleaseFrame();
     g_sdl.offscreen_buffer.clear();
     g_sdl.back_buffer.clear();
     g_sdl.primary_buffer.clear();
     g_sdl.rgba_buffer.clear();
+    g_sdl.overlay = {};
+    g_sdl.composited_primary = false;
+    g_sdl.output_indexed = false;
     g_sdl.palette_dirty = true;
     g_sdl.frame_width = g_sdl.frame_height = g_sdl.frame_pitch = 0;
     g_sdl.dynamic_gameplay_mode = false;
@@ -1250,9 +1280,42 @@ int flip_pages_locked() {
         video_error() = E_FAIL;
         return E_FAIL;
     }
+    const bool main = is_main_thread();
+    const bool enhanced = main && g_sdl.offscreen_depth == 8 && visuals::has_composite_frame();
+    video_gl::EnhancedOverlay overlay;
+    if (enhanced && g_sdl.presenter.OverlayAvailable()) {
+        overlay = visuals::prepare_overlay(g_sdl.back_buffer.data(), g_sdl.frame_width,
+                                           g_sdl.frame_height, g_sdl.frame_pitch);
+        std::string error;
+        if (overlay.mask && !g_sdl.presenter.PrepareOverlay(overlay, error)) {
+            if (!error.empty()) SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "%s; using CPU enhanced visuals", error.c_str());
+            overlay = {};
+        }
+    }
+    const bool composite = enhanced && !overlay.mask;
+    if (composite) {
+        try {
+            g_sdl.rgba_buffer.resize(static_cast<std::size_t>(g_sdl.frame_width) * g_sdl.frame_height);
+        } catch (const std::bad_alloc&) {
+            visuals::discard_frame();
+            video_error() = E_FAIL;
+            return E_FAIL;
+        }
+    }
     g_sdl.primary_buffer.swap(g_sdl.back_buffer);
-    convert_primary_to_rgba_locked();
+    g_sdl.overlay = overlay;
+    g_sdl.composited_primary = composite;
+    if (composite) {
+        Video_ConvertIndexedToArgb(g_sdl.rgba_buffer.data(), g_sdl.primary_buffer.data(),
+                                   g_sdl.frame_width, g_sdl.frame_height, g_sdl.frame_pitch,
+                                   g_sdl.palette_argb.data());
+        visuals::composite_argb(g_sdl.rgba_buffer.data(), g_sdl.primary_buffer.data(),
+                                g_sdl.frame_width, g_sdl.frame_height, g_sdl.frame_pitch);
+    } else {
+        convert_primary_to_rgba_locked();
+    }
     present_locked(true);
+    if (main) visuals::discard_frame();
     video_error() = 0;
     return 0;
 }
@@ -1803,6 +1866,9 @@ bool Video_ResizeFrame(int w, int h) {
     g_sdl.back_buffer.swap(back);
     g_sdl.primary_buffer.swap(primary);
     g_sdl.rgba_buffer.swap(rgba);
+    g_sdl.overlay = {};
+    g_sdl.composited_primary = false;
+    visuals::discard_frame();
     width() = g_sdl.frame_width = w;
     height() = g_sdl.frame_height = h;
     pitch() = g_sdl.frame_pitch = new_pitch;
@@ -1949,6 +2015,7 @@ int Video_FlipPages() {
 
 int Video_FlipMovieFrame(const PALETTEENTRY* colors) {
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
+    if (is_main_thread()) visuals::discard_frame();
     // Apply the palette to the new frame without presenting the old frame again.
     set_palette_locked(colors, 0, 256);
     return flip_pages_locked();
@@ -1998,6 +2065,9 @@ void Video_ClearPrimary() {
     if (!initialized()) return;
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
     if (g_sdl.primary_buffer.empty()) return;
+    if (is_main_thread()) visuals::discard_frame();
+    g_sdl.composited_primary = false;
+    g_sdl.overlay = {};
     std::memset(g_sdl.primary_buffer.data(), 0, g_sdl.primary_buffer.size());
     if (!use_gpu_indexed_locked() && !g_sdl.rgba_buffer.empty()) {
         const std::uint32_t clear_color = g_sdl.offscreen_depth == 8 ? g_sdl.palette_argb[0] : 0xFF000000U;
@@ -2021,6 +2091,8 @@ void Video_ClearOffScreen() {
 void Video_Direct(VideoDirectDraw draw, void* context) {
     std::lock_guard<std::mutex> lock(g_sdl.mutex);
     if (!draw || !initialized() || g_sdl.primary_buffer.empty()) return;
+    g_sdl.composited_primary = false;
+    g_sdl.overlay = {};
     draw(g_sdl.primary_buffer.data(), g_sdl.frame_pitch, g_sdl.frame_height, context);
     convert_primary_to_rgba_locked();
     present_locked(false);
@@ -2038,6 +2110,9 @@ int Video_x2() {
         video_error() = E_FAIL;
         return E_FAIL;
     }
+    if (is_main_thread()) visuals::discard_frame();
+    g_sdl.composited_primary = false;
+    g_sdl.overlay = {};
     const auto& dest_rect = original_data::fullscreen_blit_rects[0];
     const auto& src_rect = original_data::fullscreen_blit_rects[1];
     if (g_sdl.offscreen_depth == 16) {

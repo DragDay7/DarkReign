@@ -15,6 +15,7 @@
 #include "render/backbuf.h"
 #include "core/dk_globals.h"
 #include "core/dk_numeric.h"
+#include "render/enhanced_visuals.h"
 #include "render/graph.h"
 #include "render/graph_blit.h"
 #include "core/line.h"
@@ -299,6 +300,49 @@ int visible_rect(int left, int top, int right, int bottom, int team) {
     return 0;
 }
 
+bool build_corner_targets(int team, mist::Region region) {
+    const auto [left, top, stride, height] = region;
+    corners_vec.resize(static_cast<std::size_t>(height) * stride);
+    const int columns = std::clamp(map_width() - left, 0, stride);
+    const int rows = std::clamp(map_height() - top, 0, height);
+    if (columns == 0 || rows == 0) return false;
+    const auto low = low_rows()[team];
+    const auto high = high_rows()[team];
+    for (int y = 0; y < rows; ++y) {
+        auto* row = corners_vec.data() + y * stride;
+        for (int x = 0; x < columns; ++x) row[x] = fog_corner(low[top + y][left + x]);
+        std::fill(row + columns, row + stride, row[columns - 1]);
+    }
+    for (int y = rows; y < height; ++y) {
+        auto* row = corners_vec.data() + y * stride;
+        std::copy_n(row - stride, stride, row);
+    }
+    const auto unit_at = &::dk::Units_UnitAtMapLevel;
+    for (int y = 0; y < rows; ++y) {
+        const auto row = y * stride;
+        for (int x = 0; x < columns; ++x) {
+            if (!corners_vec[row + x] || fog_corner(high[top + y][left + x])) continue;
+            const auto* unit = unit_at(0, left + x, top + y);
+            if (!unit || !unit->visibility[viewing_team()]) continue;
+            corners_vec[row + x] = 0;
+            if (y > 0) corners_vec[row + x - stride] = 0;
+            if (y + 1 < height) corners_vec[row + x + stride] = 0;
+            if (x > 0) corners_vec[row + x - 1] = 0;
+            if (x + 1 < stride) corners_vec[row + x + 1] = 0;
+        }
+    }
+    return true;
+}
+
+GRAPH_CLIP_RECT fog_clip() {
+    auto clip = *clip_rect();
+    const int map_right = (map_width() - view_x()) * 24 - view_x_offset();
+    const int map_bottom = 32 + (map_height() - view_y()) * 24 - view_y_offset();
+    clip.width = std::min(clip.width, map_right - clip.x);
+    clip.height = std::min(clip.height, map_bottom - clip.y);
+    return clip;
+}
+
 } // namespace
 
 int ALTITUDE(int x, int y) {
@@ -306,19 +350,69 @@ int ALTITUDE(int x, int y) {
 }
 
 void Fog_Display(int team) {
-    if ((!shroud_enabled() && !fog_enabled()) || debug_hide()) return;
+    Fog_DisplayToBitmap(team, nullptr);
+}
+
+bool Fog_OpaqueShroudCovers(int team, const GRAPH_CLIP_RECT& bounds) {
+    if (!shroud_enabled() || debug_hide() || team < 0 || team >= 9 ||
+        !low_rows()[team] || !high_rows()[team]) return false;
+    const auto clip = fog_clip();
+    const int origin_x = -view_x_offset(), origin_y = 32 - view_y_offset();
+    const int right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
+    if (bounds.x < std::max(clip.x, origin_x) || bounds.y < std::max(clip.y, origin_y) ||
+        right > std::min(clip.x + clip.width, origin_x + 24 * Map_ViewTileXSize()) ||
+        bottom > std::min(clip.y + clip.height, origin_y + 24 * Map_ViewTileYSize())) return false;
+
+    // Test every corner used by bilinear feathering, not just the sprite's anchor.
+    const int left = view_x() + (bounds.x - origin_x) / 24;
+    const int top = view_y() + (bounds.y - origin_y) / 24;
+    const int last_x = view_x() + (right - 1 - origin_x) / 24 + 1;
+    const int last_y = view_y() + (bottom - 1 - origin_y) / 24 + 1;
+    if (left < 0 || top < 0 || last_x >= map_width() || last_y >= map_height()) return false;
+    const auto low = low_rows()[team];
+    for (int y = top; y <= last_y; ++y) {
+        for (int x = left; x <= last_x; ++x) {
+            if (low[y][x] || !mist::shroud_opaque_or_unsampled(team, x, y)) return false;
+        }
+    }
+
+    // A unit visible at high elevation can clear its corner and adjacent corners.
+    const auto high = high_rows()[team];
+    for (int y = std::max(0, top - 1); y <= std::min(map_height() - 1, last_y + 1); ++y) {
+        for (int x = std::max(0, left - 1); x <= std::min(map_width() - 1, last_x + 1); ++x) {
+            if (fog_corner(high[y][x]) == 0) return false;
+        }
+    }
+    return true;
+}
+
+void Fog_DisplayToBitmap(int team, TILE_BITMAP* destination) {
+    const bool show_fog = (shroud_enabled() || fog_enabled()) && !debug_hide();
+    if (!show_fog && !::dk::enhanced_visuals) return;
     const int width = Map_ViewTileXSize();
     const int height = Map_ViewTileYSize();
     if (width == 0 || height == 0 || view_x() >= map_width() || view_y() >= map_height()) return;
+    if (::dk::enhanced_visuals) {
+        auto* backbuffer = destination ? destination : Backbuf_GetBackbuffer();
+        if (!show_fog) {
+            visuals::capture_world(*backbuffer, fog_clip());
+            return;
+        }
+        const int left = std::max(0, view_x() - 1), top = std::max(0, view_y() - 1);
+        const int right = std::min(map_width(), view_x() + width + 2);
+        const int bottom = std::min(map_height(), view_y() + height + 2);
+        const mist::Region region{left, top, right - left, bottom - top};
+        if (!build_corner_targets(team, region)) return;
+        const mist::View view{{view_x(), view_y(), width, height}, -view_x_offset(), 32 - view_y_offset()};
+        mist::capture(*backbuffer, fog_clip(), view, map_width(), map_height(), team,
+                      region, corners_vec);
+        return;
+    }
     Fog_BuildFogTilemap(team);
     const int scanline_stride = width * 24 + 1;
     fog_scanlines_vec.resize(static_cast<std::size_t>(24) * scanline_stride);
-    auto clip = *clip_rect();
-    const int map_right = (map_width() - view_x()) * 24 - view_x_offset();
-    const int map_bottom = 32 + (map_height() - view_y()) * 24 - view_y_offset();
-    clip.width = std::min(clip.width, map_right - clip.x);
-    clip.height = std::min(clip.height, map_bottom - clip.y);
-    auto* backbuffer = Backbuf_GetBackbuffer();
+    const auto clip = fog_clip();
+    auto* backbuffer = destination ? destination : Backbuf_GetBackbuffer();
     for (int row = 0; row < height; ++row) {
         std::uint8_t* destinations[24];
         for (int line = 0; line < 24; ++line) {
@@ -345,38 +439,8 @@ void Fog_BuildFogTilemap(int team) {
     const auto left = view_x();
     const auto top = view_y();
     const int corner_stride = width + 1;
-    corners_vec.resize(static_cast<std::size_t>(height + 1) * corner_stride);
     tile_codes_vec.resize(static_cast<std::size_t>(height) * width);
-    const int columns = std::clamp(map_width() - left, 0, corner_stride);
-    const int rows = std::clamp(map_height() - top, 0, height + 1);
-    if (columns == 0 || rows == 0) return;
-    const auto low = low_rows()[team];
-    const auto high = high_rows()[team];
-    for (int y = 0; y < rows; ++y) {
-        auto* row = corners_vec.data() + y * corner_stride;
-        for (int x = 0; x < columns; ++x) {
-            row[x] = fog_corner(low[top + y][left + x]);
-        }
-        std::fill(row + columns, row + corner_stride, row[columns - 1]);
-    }
-    for (int y = rows; y <= height; ++y) {
-        auto* row = corners_vec.data() + y * corner_stride;
-        std::copy_n(row - corner_stride, corner_stride, row);
-    }
-    const auto unit_at = &::dk::Units_UnitAtMapLevel;
-    for (int y = 0; y < rows; ++y) {
-        const auto row = y * corner_stride;
-        for (int x = 0; x < columns; ++x) {
-            if (!corners_vec[row + x] || fog_corner(high[top + y][left + x])) continue;
-            const auto* unit = unit_at(0, left + x, top + y);
-            if (!unit || !unit->visibility[viewing_team()]) continue;
-            corners_vec[row + x] = 0;
-            if (y > 0) corners_vec[row + x - corner_stride] = 0;
-            if (y < height) corners_vec[row + x + corner_stride] = 0;
-            if (x > 0) corners_vec[row + x - 1] = 0;
-            if (x < width) corners_vec[row + x + 1] = 0;
-        }
-    }
+    if (!build_corner_targets(team, {left, top, corner_stride, height + 1})) return;
     for (int y = 0; y < height; ++y) {
         const auto row = y * corner_stride;
         for (int x = 0; x < width; ++x) {
@@ -399,6 +463,8 @@ void Fog_DisplaySmall(TILE_BITMAP* bitmap, int shade, int team) {
 }
 
 void Fog_Done() {
+    mist::reset();
+    wildlife::reset();
     if (!initialized()) return;
     for (unsigned team = 0; team < 9; ++team) {
         for (auto* rows : {&low_rows()[team], &high_rows()[team]}) {
@@ -417,6 +483,8 @@ void Fog_Done() {
 }
 
 void Fog_Init(int, const char* filename, int shroud, int fog) {
+    mist::reset();
+    wildlife::reset();
     trace_file() = original_data::str_005CE030;
     trace_line() = 0x503;
     ::dk::tlog(0x40, original_data::str_005CE050, shroud, fog);
@@ -574,6 +642,8 @@ bool Fog_ReadArchive(SaveReader& reader, FogArchive& archive) {
 }
 
 void Fog_ApplyArchive(const FogArchive& archive) {
+    mist::reset(); // A loaded game can replace fog without changing the map dimensions.
+    wildlife::reset();
     const auto width = static_cast<std::size_t>(map_width());
     std::size_t index = 0;
     for (auto* grids : {low_rows(), high_rows()}) {

@@ -8,9 +8,12 @@
 
 #include "render/backbuf.h"
 #include "core/dk_globals.h"
+#include "render/enhanced_visuals.h"
 #include "render/graph.h"
 #include "render/sprite.h"
+#include "world/fog.h"
 
+#include <algorithm>
 #include <bit>
 
 namespace dk {
@@ -362,8 +365,8 @@ void Sortdisp_UpdateLayer(DISPLAY_ELEMENT* element, unsigned target_layer) {
 
 namespace {
 
-void display_list(DISPLAY_ELEMENT** const* layer) {
-    auto* backbuffer = Backbuf_GetBackbuffer();
+template<bool Wind>
+void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, foliage::Frame wind = {}, int fog_team = -1) {
     const auto* clip = clip_rect();
     const int left = clip->x;
     const int top = clip->y;
@@ -372,16 +375,13 @@ void display_list(DISPLAY_ELEMENT** const* layer) {
     const int clip_height = clip_rect()->height;
     const int bottom = add(top, clip_height);
     const int view_bottom = add(pixel_y, clip_height);
+    int reach = Sprite_MaxYSize();
+    if constexpr (Wind) reach += std::max(wind.padding, wildlife::tree_margin);
 
     int first_bucket = 0;
-    if (subtract(pixel_y, Sprite_MaxYSize()) / 64 >= 0) {
-        const int current_y = view_pixel_y();
-        first_bucket = subtract(current_y, Sprite_MaxYSize()) / 64;
-    }
+    if (subtract(pixel_y, reach) / 64 >= 0) first_bucket = subtract(pixel_y, reach) / 64;
     int last_bucket = bucket_count - 1;
-    if (add(view_bottom, Sprite_MaxYSize()) / 64 <= last_bucket) {
-        last_bucket = add(view_bottom, Sprite_MaxYSize()) / 64;
-    }
+    if (add(view_bottom, reach) / 64 <= last_bucket) last_bucket = add(view_bottom, reach) / 64;
     if (static_cast<unsigned>(last_bucket) < static_cast<unsigned>(first_bucket)) return;
 
     auto index = static_cast<unsigned>(first_bucket);
@@ -403,6 +403,35 @@ void display_list(DISPLAY_ELEMENT** const* layer) {
                         hotspot_x), view_offset_x());
                     const int y = add(subtract(subtract(subtract(world_y, tile_origin(view_tile_y())),
                         hotspot_y), view_offset_y()), 32);
+                    if constexpr (Wind) {
+                        const int width = sprite->width, height = sprite->height;
+                        const int margin = std::max(wind.padding, wildlife::tree_margin);
+                        if (right <= x - margin || bottom <= y - margin ||
+                            x + width + margin <= left || y + height + margin <= top) continue;
+                        const auto kind = foliage::sprite_kind(sprite);
+                        const int type = render_type(element);
+                        if (kind == foliage::Kind::Tall && type != 7) {
+                            wildlife::observe_tree(world_x, world_y, static_cast<float>(std::max(12, hotspot_y - height / 5)));
+                        }
+                        if (kind != foliage::Kind::None && type != 7 &&
+                            x - wind.padding < right && y - wind.padding < bottom &&
+                            x + width + wind.padding > left && y + height + wind.padding > top) {
+                            const int caps = Sprite_Caps(sprite);
+                            if ((caps == 0 || caps == 1) && fog_team >= 0) {
+                                const int l = std::max(left, x - wind.padding);
+                                const int t = std::max(top, y - wind.padding);
+                                const int r = std::min(right, x + width + wind.padding);
+                                const int b = std::min(bottom, y + height + wind.padding);
+                                if (Fog_OpaqueShroudCovers(fog_team, {l, t, r - l, b - t})) continue;
+                            }
+                            if ((caps == 0 || caps == 1) &&
+                                foliage::draw(backbuffer, clip, dirty_grid(), x, y,
+                                    Sprite_Pixmap(sprite, frame_id, rotation), width, height,
+                                    Sortdisp_GetPalette(element), caps, type, kind,
+                                    foliage::wind_at(world_x, world_y, wind.seconds),
+                                    wildlife::foliage_impulse(world_x, world_y, wind.seconds))) continue;
+                        }
+                    }
                     if (right <= x || bottom <= y) continue;
                     const int width = sprite->width;
                     const int height = sprite->height;
@@ -421,6 +450,16 @@ void display_list(DISPLAY_ELEMENT** const* layer) {
     } while (--remaining);
 }
 
+template<bool Wind>
+void display_all_layers(foliage::Frame wind = {}, int fog_team = -1) {
+    auto& layers = display_layers();
+    display_list<Wind>(&layers[0], Backbuf_GetBackbuffer(), wind, fog_team);
+    ::dk::Swaves_Draw();
+    for (unsigned i = 1; i < sizeof(layers) / sizeof(layers[0]); ++i) {
+        display_list<Wind>(&layers[i], Backbuf_GetBackbuffer(), wind, fog_team);
+    }
+}
+
 } // namespace
 
 const std::uint8_t* Sortdisp_GetPalette(const DISPLAY_ELEMENT* element) {
@@ -433,17 +472,39 @@ const std::uint8_t* Sortdisp_GetPalette(const DISPLAY_ELEMENT* element) {
 }
 
 void Sortdisp_DisplayList(DISPLAY_ELEMENT** const* layer) {
-    display_list(layer);
+    Sortdisp_DisplayListToBitmap(layer, Backbuf_GetBackbuffer());
 }
 
-void Sortdisp_DisplayLists() {
-    ::dk::PhaseEff_Draw();
-    auto& layers = display_layers();
-    display_list(&layers[0]);
-    ::dk::Swaves_Draw();
-    for (unsigned i = 1; i < sizeof(layers) / sizeof(layers[0]); ++i) {
-        display_list(&layers[i]);
+void Sortdisp_DisplayListToBitmap(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* target) {
+    if (::dk::enhanced_visuals) {
+        const auto wind = foliage::begin_frame();
+        if (wind.padding) {
+            display_list<true>(layer, target, wind);
+            return;
+        }
     }
+    display_list<false>(layer, target);
+}
+
+void Sortdisp_DisplayLists(int fog_team) {
+    ::dk::PhaseEff_Draw();
+    if (::dk::enhanced_visuals) {
+        const auto wind = foliage::begin_frame();
+        const int camera_x = tile_origin(view_tile_x()) + view_offset_x();
+        const int camera_y = tile_origin(view_tile_y()) + view_offset_y();
+        auto* backbuffer = Backbuf_GetBackbuffer();
+        if (wind.padding) {
+            display_all_layers<true>(wind, fog_team);
+            wildlife::draw_birds(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y, wind.seconds);
+        } else {
+            display_all_layers<false>();
+        }
+        // Screen row 32 is the top of the map view, as in sprite and fog drawing.
+        visuals::record_sky(*clip_rect(), camera_x, camera_y - 32,
+                            tile_origin(map_width()), tile_origin(map_height()), wind.seconds);
+        return;
+    }
+    display_all_layers<false>();
 }
 
 void Sortdisp_GetXY(const DISPLAY_ELEMENT* element, int* x, int* y) {

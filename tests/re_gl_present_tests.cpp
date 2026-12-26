@@ -110,6 +110,81 @@ bool ShaderReadback(Context& context, int drawable_height) {
     return true;
 }
 
+bool OverlayReadback(Context& context, int drawable_height) {
+    using namespace dk::video_gl;
+    std::string error;
+    constexpr int width = 32, height = 24;
+    constexpr Viewport viewport{3, 5, width * 3, height * 3};
+    constexpr std::uint32_t base = 0xFFDCA050U;
+    std::array<std::uint32_t, width * height> pixels{};
+    pixels.fill(base);
+    std::array<std::uint8_t, 24 * 16> mask{};
+    mask.fill(255);
+    mask[0] = 0;
+    constexpr std::uint8_t fog[]{255, 0, 0, 255, 255, 0, 0, 255};
+    EnhancedOverlay overlay{};
+    overlay.clip = {3, 2, 24, 16};
+    overlay.mask = mask.data();
+    overlay.fog = fog;
+    overlay.fog_width = overlay.fog_height = 2;
+    REQUIRE(context.SetScalingFilter(dk::sdl_video::ScalingFilter::Off, error));
+    REQUIRE(context.AllocateFrame(width, height, false, error));
+    if (!context.PrepareOverlay(overlay, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return false;
+    }
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(!glIsEnabled(GL_BLEND));
+    const auto pixel = [&](int x, int y, unsigned rgb, int tolerance = 0) {
+        return Pixel(viewport.x + x * 3 + 1, viewport.y + y * 3 + 1, drawable_height, rgb, tolerance);
+    };
+    REQUIRE(pixel(2, 2, base) && pixel(3, 2, base) && pixel(4, 2, 0x563F23, 16));
+    REQUIRE(pixel(26, 10, 0x07090D, 3) && pixel(27, 10, base));
+
+    constexpr std::uint8_t clear_fog[]{0, 0};
+    overlay.fog = clear_fog;
+    overlay.fog_width = overlay.fog_height = 1;
+    overlay.map_size = {4096, 4096};
+    overlay.sky_clip = {0, 0, 24, 16};
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    bool darkened = false, clearing = false;
+    Point shadow_origin{};
+    std::array<GLubyte, 4> shadow_color{};
+    const auto read_cloud = [&] {
+        std::array<GLubyte, 4> color{};
+        glReadPixels(viewport.x + 30, drawable_height - 1 - (viewport.y + 30), 1, 1, GL_RGBA,
+                     GL_UNSIGNED_BYTE, color.data());
+        return color;
+    };
+    for (int y = 0; y < 8 * 240 && !(darkened && clearing); y += 137) {
+        for (int x = 0; x < 8 * 240 && !(darkened && clearing); x += 113) {
+            overlay.world_origin = {x, y};
+            REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+            context.DrawOverlay(overlay);
+            const auto color = read_cloud();
+            REQUIRE(glGetError() == GL_NO_ERROR && color[0] <= 0xDC);
+            if (color[0] < 0xCC) {
+                darkened = true;
+                shadow_origin = overlay.world_origin;
+                shadow_color = color;
+            }
+            clearing |= color[0] == 0xDC;
+        }
+    }
+    REQUIRE(darkened && clearing);
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height) && pixel(26, 10, base));
+    context.ReleaseFrame();
+    REQUIRE(context.AllocateFrame(width, height, false, error));
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    overlay.world_origin = {shadow_origin.x + 18, shadow_origin.y + 7};
+    overlay.cloud_seconds = 1.;
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(read_cloud() == shadow_color && glGetError() == GL_NO_ERROR);
+    return true;
+}
+
 bool Readback(bool& core_available) {
     std::string info, error;
     const Window window{Presenter::CreateGlWindow("Dark Reign GL readback", 116, 101, SDL_WINDOW_HIDDEN, error)};
@@ -170,6 +245,7 @@ bool Readback(bool& core_available) {
     REQUIRE(Pixel(w / 2, viewport.y + viewport.h, h, 0));
     REQUIRE(context.Swap(&error));
     REQUIRE(ShaderReadback(context, h));
+    REQUIRE(OverlayReadback(context, h));
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());

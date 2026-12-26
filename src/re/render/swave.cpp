@@ -11,6 +11,7 @@
 #include "render/anim.h"
 #include "render/backbuf.h"
 #include "core/dk_globals.h"
+#include "render/enhanced_visuals.h"
 #include "world/fog.h"
 #include "render/graph.h"
 #include "render/graph_blit.h"
@@ -232,6 +233,7 @@ void Swave_Construct(PROJECTILE* projectile) {
         node.y += wave->y + fixed(static_cast<int>(Random_Sync(7)) - 3);
         node.frame = static_cast<std::uint16_t>(initial_frames()[(node.lane + (wave->node_count >> 1)) % 16]);
     }
+    if (::dk::enhanced_visuals) wildlife::notify_shockwave(start_x, start_y);
 }
 
 void Swaves_Init() {

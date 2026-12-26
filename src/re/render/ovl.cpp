@@ -5,6 +5,7 @@
 #include "sim/build.h"
 #include "core/debug.h"
 #include "render/effects.h"
+#include "render/enhanced_visuals.h"
 #include "core/error.h"
 #include "render/expl.h"
 #include "world/fog.h"
@@ -88,6 +89,7 @@ void delete_all_overlays() {
 
 void delete_all_types() {
     overlay_animation_clock.reset();
+    foliage::clear_cache();
     for (int i = 0; i < overlay_type_count(); ++i) {
         auto& type = overlay_types()[i];
         if (type.menu_image.pixels) ::dk::Graph_BmpDispose(&type.menu_image);
@@ -178,6 +180,8 @@ void Ovl_Close() {
 }
 
 void Ovl_InitType(OVERLAY_TYPE* type, int index) {
+    // Definitions can also be replaced in place without changing overlay_type_count().
+    foliage::invalidate_cache();
     *type = {};
     type->index = index;
     type->menu_image.flags = 1;

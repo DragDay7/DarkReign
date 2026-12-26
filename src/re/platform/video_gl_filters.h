@@ -22,7 +22,7 @@ struct FilterProgram {
 
 #ifndef _WIN32
 #define DK_GLES_FUNCTIONS(X) \
-    X(glGetString) X(glGetError) X(glGetIntegerv) X(glViewport) X(glClearColor) X(glClear) X(glDisable) \
+    X(glGetString) X(glGetError) X(glGetIntegerv) X(glViewport) X(glClearColor) X(glClear) X(glDisable) X(glEnable) X(glBlendFunc) \
     X(glGenTextures) X(glDeleteTextures) X(glBindTexture) X(glTexParameteri) X(glPixelStorei) \
     X(glTexImage2D) X(glTexSubImage2D) X(glActiveTexture) X(glCreateShader) X(glShaderSource) \
     X(glCompileShader) X(glGetShaderiv) X(glGetShaderInfoLog) X(glCreateProgram) X(glAttachShader) \

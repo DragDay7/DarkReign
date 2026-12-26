@@ -24,6 +24,21 @@ struct Point {
     int x{}, y{};
 };
 
+struct EnhancedOverlay {
+    Viewport clip;
+    const std::uint8_t* mask{};
+    const std::uint8_t* fog{};
+    int fog_width{}, fog_height{};
+    Point fog_origin;       // First fog corner relative to clip
+    Point world_origin;     // World pixel at the clip origin
+    Point map_size;
+    Viewport sky_clip;      // Local to the overlay clip; empty disables clouds
+    Point mist_origin;
+    double cloud_seconds{}, mist_seconds{};
+};
+
+struct OverlayResources;
+
 bool IsDesktopVersionSupported(const char* version) noexcept;
 Viewport FitViewport(int frame_w, int frame_h, int drawable_w, int drawable_h) noexcept;
 Point LogicalToClient(Viewport viewport, int x, int y, int frame_w, int frame_h,
@@ -53,15 +68,20 @@ public:
     bool AllocateFrame(int width, int height, bool linear, std::string& error,
                        FrameFormat format = FrameFormat::Rgba);
     bool SetScalingFilter(sdl_video::ScalingFilter filter, std::string& error);
-    void ReleaseFrame();
+    void ReleaseFrame(); // Also releases the overlay textures, including its noise tile.
     bool Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error = nullptr);
     bool DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
                      Viewport viewport, int drawable_height, std::string* error);
+    bool PrepareOverlay(const EnhancedOverlay& overlay, std::string& error);
+    void DrawOverlay(const EnhancedOverlay& overlay);
+    bool OverlayAvailable() const noexcept { return !overlay_failed_; }
     bool Swap(std::string* error = nullptr);
     int SwapInterval() const noexcept { return swap_interval_; }
     bool HasFrame() const noexcept { return texture_ != 0; }
 
 private:
+    void ReleaseOverlay(bool context_current) noexcept;
+    void ReleaseOverlayTextures() noexcept;
     bool PreparePixelFilter(sdl_video::ScalingFilter filter, FrameFormat format, std::string& error);
     const FilterProgram* UsePixelFilter(Viewport viewport, FrameFormat format);
     void ReleasePixelFilters(bool context_current) noexcept;
@@ -73,6 +93,8 @@ private:
     SDL_Window* window_ = nullptr;
     void* context_ = nullptr;
     PixelFilterPrograms* pixel_filters_ = nullptr;
+    OverlayResources* overlay_ = nullptr;
+    bool overlay_failed_ = false;
     sdl_video::ScalingFilter scaling_filter_ = sdl_video::ScalingFilter::Off;
     unsigned texture_ = 0;
     int width_ = 0;

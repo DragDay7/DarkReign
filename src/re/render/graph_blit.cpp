@@ -33,8 +33,8 @@ const std::uint8_t* page_table(const std::uint8_t* colors) {
 
 enum class SpriteEncoding { pixels, shadow, light };
 
-template<SpriteEncoding Encoding, class Draw>
-void sprite_runs(std::uint8_t* dest, int pitch, const std::uint8_t* source, int source_width,
+template<SpriteEncoding Encoding, class Pixel, class Draw>
+void sprite_runs(Pixel* dest, int pitch, const std::uint8_t* source, int source_width,
                  int x, int y, int width, int height, const Draw& draw) {
     for (int row = -y; row < height; ++row) {
         int col = 0;
@@ -300,6 +300,14 @@ void graph_bmpshdspriteshadow(std::uint8_t* dest, int pitch, const std::uint8_t*
     const auto* table = page_table(colors);
     sprite_runs<SpriteEncoding::shadow>(dest, pitch, source, source_width, x, y, width, height,
         [table](auto, bool, auto& out, int) { out = table[out]; });
+}
+
+void graph_decode_foliage_rle(std::uint16_t* dest, const std::uint8_t* source, int width, int height, bool shadow) {
+    const auto store = [shadow](auto color, bool remap, auto& out, int) {
+        out = shadow ? 0x100U : color ? static_cast<std::uint16_t>(color | (remap ? 0x200 : 0)) : 0U;
+    };
+    if (shadow) sprite_runs<SpriteEncoding::shadow>(dest, width, source, width, 0, 0, width, height, store);
+    else sprite_runs<SpriteEncoding::pixels>(dest, width, source, width, 0, 0, width, height, store);
 }
 
 void graph_bmplgtsprite(std::uint8_t* dest, int pitch, const std::uint8_t* source, int source_width,

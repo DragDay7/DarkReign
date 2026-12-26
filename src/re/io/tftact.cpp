@@ -19,6 +19,7 @@
 #include "net/net.h"
 #include "sim/orders.h"
 #include "core/tactics.h"
+#include "render/enhanced_visuals.h"
 #include "render/video.h"
 #include "render/video_display.h"
 #include "core/tlog.h"
@@ -272,6 +273,7 @@ std::int32_t Textfile_ParseINI(const char* filename) {
     delay = cfg_int(original_data::str_005D6BC4, original_data::str_005D6BB8, delay, 0, 1000);
     ::dk::Tactics_SetGameSpeed(cfg_int(original_data::str_005D6BE0, original_data::str_005D6BD4, default_game_speed, 0, 60));
     ::dk::tactics_run_options.brightness = static_cast<std::int8_t>(cfg_int(original_data::str_005D6BFC, original_data::str_005D6BF0, 5, 1, 9));
+    SetEnhancedVisuals(read_int("Display", "EnhancedVisuals", 0, 0, 1) != 0);
     ::dk::tactics_settings.scroll_speed = static_cast<std::uint16_t>(cfg_int(original_data::str_005D6C18, original_data::str_005D6C0C, 20, 0, 50));
     mouse_edge_scroll = read_int("Gameplay", "EdgeScroll", 1, 0, 1) != 0;
     continue_in_background = read_int("Gameplay", "RunInBackground", 0, 0, 1) != 0;
@@ -570,7 +572,8 @@ std::int32_t Textfile_SaveUserSettings() {
     const bool gameplay = Textfile_SaveGameplaySettings();
     const bool brightness = write_int(original_data::str_005D6E60, original_data::str_005D6E54,
                                       ::dk::tactics_run_options.brightness, text);
-    return Textfile_SaveAudioSettings() && gameplay && brightness;
+    const bool visuals = write_int(display_section, "EnhancedVisuals", enhanced_visuals, text);
+    return Textfile_SaveAudioSettings() && gameplay && brightness && visuals;
 }
 
 std::int32_t Textfile_ModifyPlayerName(const char* name) {

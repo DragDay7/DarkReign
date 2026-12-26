@@ -6,10 +6,12 @@
 #include "io/tftact.h"
 #include "net/net_zlib.h"
 #include "render/backbuf.h"
+#include "render/enhanced_visuals.h"
 #include "render/graph.h"
 #include "render/video.h"
 #include "render/video_display.h"
 #include "ui/shell_redwin.h"
+#include "ui/shell_settings_layout.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +24,8 @@
 namespace dk {
 namespace {
 
+using namespace shell_settings;
+
 #include "shell_settings_art.inc"
 
 using sdl_video::DisplayMode;
@@ -33,30 +37,16 @@ constexpr unsigned button = 0x4254544EU;
 constexpr RedwinWord gameplay_tab = 1, display_tab = 2, back = 3, defaults = 4, apply = 5, audio_tab = 6;
 constexpr RedwinWord first_stepper = 10;
 constexpr int gameplay_tab_x = 119, audio_tab_x = 262, display_tab_x = 402, tab_width = 129, tab_y = 67, tab_height = 29;
-constexpr int panel_top = 100, panel_bottom = 379;
-constexpr int row_gap = 12, hint_gap = 1, status_gap = 10;
-constexpr int row_font = 10, hint_font = 0, status_font = 13;
 constexpr int row_label_x = 119;
-constexpr int control_x = 320, control_width = 207, control_height = 23, control_y_offset = 2;
+constexpr int control_x = 320, control_width = 207;
 constexpr int stepper_width = 26;
 constexpr int slider_x = control_x + stepper_width + 7;
 constexpr int slider_width = control_width - 2 * stepper_width - 14;
 constexpr int max_volume = 127;
 constexpr int min_brightness = 1, default_brightness = 8, max_brightness = 9;
 
-enum class Tab { Gameplay, Audio, Display };
-enum GameplayRow { speed_row, scroll_row, edge_scroll_row, mouse_capture_row, background_row, gameplay_rows };
-enum DisplayRow { resolution_row, mode_row, screen_row, scale_row, filter_row, brightness_row, display_rows };
-static_assert(static_cast<int>(gameplay_rows) <= static_cast<int>(display_rows));
-
 struct Bounds { int x, y, width, height; };
 constexpr Bounds footer[]{{67, 413, 123, 35}, {262, 413, 120, 35}, {452, 413, 123, 35}};
-
-struct PanelLayout {
-    std::array<int, display_rows> row_top{};
-    int header_height{};
-    int status_center{};
-};
 
 constexpr const char* gameplay_hints[gameplay_rows]{
     nullptr, nullptr, nullptr,
@@ -64,28 +54,51 @@ constexpr const char* gameplay_hints[gameplay_rows]{
     "Multiplayer always continues in the background.",
 };
 
-constexpr PanelLayout layout_panel(const std::array<int, display_rows>& hint_heights,
-                                   int count, int header_height, int status_height) {
-    // Always reserve the status line so Apply does not move the controls.
-    int content_height = count * header_height + status_gap + status_height;
-    for (int row = 0; row < count; ++row)
-        if (hint_heights[row] > 0) content_height += hint_gap + hint_heights[row];
+const char* row_hint(Tab tab, int row) {
+    return tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
+}
 
-    constexpr int panel_height = panel_bottom - panel_top;
-    const int gaps = count - 1;
-    const int spare = std::max(0, panel_height - content_height);
-    const int gap = gaps > 0 ? std::min(row_gap, spare / gaps) : 0;
-    int y = panel_top + (spare - gap * gaps) / 2;
-    PanelLayout layout{{}, header_height, 0};
+int font_height(int font, const char* text) {
+    int height{};
+    redwinFontSize(font, text, nullptr, &height);
+    return height;
+}
+
+} // namespace
+
+shell_settings::PanelLayout shell_settings::layout_panel(Tab tab) {
+    constexpr int row_gap = 12, status_gap = 10, panel_margin = 4;
+    const int count = row_count(tab);
+    const int text_height = font_height(row_font, "GAME SPEED");
+    const int status_height = font_height(status_font, "Settings saved");
+    // Always reserve the status line so Apply does not move the controls.
+    int content_height = status_gap + status_height;
+    PanelLayout layout;
     for (int row = 0; row < count; ++row) {
-        layout.row_top[row] = y;
-        y += header_height;
-        if (hint_heights[row] > 0) y += hint_gap + hint_heights[row];
+        auto& box = layout.rows[row];
+        const char* hint = row_hint(tab, row);
+        if (hint) box.hint_height = font_height(hint_font, hint);
+        const int padding = hint ? 2 : 1;
+        const int value_height = text_height + (has_slider(tab, row) ? slider_value_gap + slider_track_height : 0);
+        box.height = std::max(control_height, value_height) + 2 * padding;
+        content_height += box.total_height();
+    }
+
+    const int gaps = count - 1;
+    const int spare = std::max(0, panel_bottom - panel_top - 2 * panel_margin - content_height);
+    const int gap = gaps > 0 ? std::min(row_gap, spare / gaps) : 0;
+    int y = panel_top + panel_margin + (spare - gap * gaps) / 2;
+    for (int row = 0; row < count; ++row) {
+        auto& box = layout.rows[row];
+        box.top = y;
+        y = box.bottom();
         if (row + 1 < count) y += gap;
     }
     layout.status_center = y + status_gap + status_height / 2;
     return layout;
 }
+
+namespace {
 
 struct Settings {
     int speed = default_game_speed;
@@ -96,6 +109,7 @@ struct Settings {
     int effects = default_digital_volume;
     int music = default_music_volume;
     int brightness = default_brightness;
+    bool enhanced_visuals = false;
     Tab tab = Tab::Gameplay;
     bool display_dirty = false;
     bool keyboard_focus = false;
@@ -107,14 +121,7 @@ struct Settings {
     REDWIN_WINDOW* steps[display_rows][2]{};
     REDWIN_WINDOW* footer_buttons[3]{};
 
-    int row_count() const {
-        switch (tab) {
-        case Tab::Gameplay: return gameplay_rows;
-        case Tab::Audio: return 2;
-        case Tab::Display: return display_rows;
-        }
-        return 0;
-    }
+    int row_count() const { return shell_settings::row_count(tab); }
 
     int& volume(int row) { return row == 0 ? effects : music; }
 };
@@ -124,29 +131,14 @@ Settings settings;
 struct SliderSetting { int& value; int minimum, maximum; };
 
 std::optional<SliderSetting> slider_for_row(int row) {
-    if (settings.tab == Tab::Audio && row >= 0 && row < settings.row_count())
+    if (row < 0 || row >= settings.row_count() || !has_slider(settings.tab, row)) return std::nullopt;
+    if (settings.tab == Tab::Audio)
         return SliderSetting{settings.volume(row), 0, max_volume};
     if (settings.tab == Tab::Gameplay) {
         if (row == speed_row) return SliderSetting{settings.speed, 1, 60};
-        if (row == scroll_row) return SliderSetting{settings.scroll, 0, 50};
+        return SliderSetting{settings.scroll, 0, 50};
     }
-    if (settings.tab == Tab::Display && row == brightness_row)
-        return SliderSetting{settings.brightness, min_brightness, max_brightness};
-    return std::nullopt;
-}
-
-const char* row_hint(int row) {
-    return settings.tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
-}
-
-int font_height(int font, const char* text) {
-    int height{};
-    redwinFontSize(font, text, nullptr, &height);
-    return height;
-}
-
-int control_top(int row) {
-    return settings.layout.row_top[row] + (settings.layout.header_height - control_height) / 2;
+    return SliderSetting{settings.brightness, min_brightness, max_brightness};
 }
 
 constexpr int stepper_x(int side) {
@@ -159,16 +151,12 @@ void set_tab(Tab tab) {
     settings.drag_row = -1;
     settings.status = nullptr;
     const int count = settings.row_count();
-    std::array<int, display_rows> hint_heights{};
-    for (int row = 0; row < count; ++row)
-        if (const char* hint = row_hint(row)) hint_heights[row] = font_height(hint_font, hint);
-    const int header_height = std::max(control_height, font_height(row_font, "Game speed")) + 2 * control_y_offset;
-    settings.layout = layout_panel(hint_heights, count, header_height, font_height(status_font, "Settings saved"));
+    settings.layout = layout_panel(tab);
     for (int row = 0; row < display_rows; ++row) {
         for (int side = 0; side < 2; ++side) {
             if (auto* step = settings.steps[row][side]) {
                 if (row < count) {
-                    step->y = control_top(row);
+                    step->y = settings.layout.rows[row].control_top();
                     step->flags &= ~1U;
                 } else {
                     step->flags |= 1U;
@@ -218,6 +206,10 @@ void step_row(int row, int direction) {
     }
     if (row == brightness_row) {
         settings.brightness = std::clamp(settings.brightness + direction, min_brightness, max_brightness);
+        return;
+    }
+    if (row == enhanced_visuals_row) {
+        settings.enhanced_visuals = !settings.enhanced_visuals;
         return;
     }
     auto& display = settings.display;
@@ -293,6 +285,7 @@ void apply_settings() {
     Sound_SetDigitalVolume(settings.effects);
     Sound_SetCdVolume(settings.music);
     Video_Set_Brightness_Level(settings.brightness);
+    SetEnhancedVisuals(settings.enhanced_visuals);
     const bool user_settings_saved = Textfile_SaveUserSettings();
     if (settings.display_dirty)
         settings.display_dirty = !Textfile_SaveDisplaySettings(settings.display);
@@ -401,23 +394,24 @@ void draw_slider(int y, SliderSetting range, const ControlColors& colors) {
     constexpr int segments = 10;
     const int span = range.maximum - range.minimum;
     const int filled = ((range.value - range.minimum) * segments + span / 2) / span;
-    fill(slider_x - 2, y - 1, slider_width + 3, 5, colors.well);
+    fill(slider_x - 2, y, slider_width + 3, slider_track_height, colors.well);
     for (int i = 0; i < segments; ++i) {
         const int start = i * slider_width / segments;
         const int end = (i + 1) * slider_width / segments;
-        fill(slider_x + start, y, end - start - 1, 3, i < filled ? colors.amber : colors.unfilled);
+        fill(slider_x + start, y + 1, end - start - 1, slider_track_height - 2,
+             i < filled ? colors.amber : colors.unfilled);
     }
 }
 
 void draw_row(int row, const char* label, const char* value, const ControlColors& colors) {
     constexpr int left = 103, right = 537;
-    const int y = settings.layout.row_top[row];
-    const int top = control_top(row);
+    const auto& box = settings.layout.rows[row];
+    const int top = box.control_top();
     if (settings.keyboard_focus && row == settings.focus_row)
-        outline(left, y, right - left, settings.layout.header_height, colors.highlight);
+        outline(left, box.top, right - left, box.height, colors.highlight);
 
     const int height = font_height(row_font, label);
-    redwinFontDraw(row_font, row_label_x, y + (settings.layout.header_height - height) / 2, label);
+    redwinFontDraw(row_font, row_label_x, box.top + (box.height - height) / 2, label);
 
     draw_control_face(top, colors);
     for (int side = 0; side < 2; ++side) {
@@ -427,10 +421,16 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
         arrow(x + stepper_width / 2, top + control_height / 2, side == 1,
               hovered ? colors.highlight : colors.amber);
     }
-    centered(row_font, control_x + control_width / 2, top + control_height / 2, value);
-    if (const auto slider = slider_for_row(row)) draw_slider(top + control_height - 6, *slider, colors);
-    if (const char* hint = row_hint(row))
-        redwinFontDraw(hint_font, row_label_x, y + settings.layout.header_height + hint_gap, hint);
+    constexpr int value_x = control_x + control_width / 2;
+    if (const auto slider = slider_for_row(row)) {
+        const int text_height = font_height(row_font, value);
+        centered(row_font, value_x, box.slider_value_top(text_height) + text_height / 2, value);
+        draw_slider(box.slider_track_top(text_height), *slider, colors);
+    } else {
+        centered(row_font, value_x, top + control_height / 2, value);
+    }
+    if (const char* hint = row_hint(settings.tab, row))
+        redwinFontDraw(hint_font, row_label_x, box.top + box.height + hint_gap, hint);
 }
 
 void draw_settings() {
@@ -447,7 +447,8 @@ void draw_settings() {
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
     constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE", "RUN IN BACKGROUND"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
-    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER", "BRIGHTNESS"};
+    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER",
+                                       "BRIGHTNESS", "ENHANCED VISUALS"};
     for (int row = 0; row < settings.row_count(); ++row) {
         char value[64]{};
         if (settings.tab == Tab::Audio) {
@@ -490,6 +491,9 @@ void draw_settings() {
             std::snprintf(value, sizeof value, "%dx", choice.scale);
         } else if (row == brightness_row) {
             std::snprintf(value, sizeof value, "%d / %d", settings.brightness, max_brightness);
+        } else if (row == enhanced_visuals_row) {
+            draw_row(row, display[row], settings.enhanced_visuals ? "ON" : "OFF", colors);
+            continue;
         } else {
             draw_row(row, display[row], sdl_video::ScalingFilterName(choice.filter), colors);
             continue;
@@ -535,6 +539,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         settings.effects = static_cast<int>(tactics_settings.digital_volume);
         settings.music = music_volume;
         settings.brightness = std::clamp(Video_Get_Brightness_Level(), min_brightness, max_brightness);
+        settings.enhanced_visuals = ::dk::enhanced_visuals;
         settings.display = sdl_video::GetDisplaySettings();
         hit_button(window, gameplay_tab_x, tab_y, tab_width, tab_height, gameplay_tab);
         hit_button(window, audio_tab_x, tab_y, tab_width, tab_height, audio_tab);
@@ -564,7 +569,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         if (a >= slider_x && a < slider_x + slider_width) {
             for (int row = 0; row < settings.row_count(); ++row) {
                 if (!slider_for_row(row)) continue;
-                const int y = control_top(row);
+                const int y = settings.layout.rows[row].control_top();
                 if (b >= static_cast<RedwinWord>(y) && b < static_cast<RedwinWord>(y + control_height)) {
                     settings.focus_row = settings.drag_row = row;
                     set_slider(static_cast<int>(a));
@@ -606,6 +611,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
             settings.effects = default_digital_volume;
             settings.music = default_music_volume;
             settings.brightness = default_brightness;
+            settings.enhanced_visuals = false;
             settings.display = {};
             settings.display.screen = sdl_video::GetDisplaySettings().screen;
             settings.display_dirty = true;

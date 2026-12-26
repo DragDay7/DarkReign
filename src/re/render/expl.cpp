@@ -9,6 +9,7 @@
 #include "save/saveget.h"
 
 #include "render/anim.h"
+#include "render/enhanced_visuals.h"
 #include "world/fog.h"
 #include "core/geom.h"
 #include "core/random.h"
@@ -266,6 +267,12 @@ int Expl_MakeExplosion(EXPLOSION_REF* reference, EXPLOSION_TYPE* type, PART* par
     if (active()) active()->previous = explosion;
     active() = explosion;
     Expl_UpdateExplosion(explosion);
+    // The update resolves attached parts after the caller's coordinates were
+    // written above. Don't use those coordinates if the attachment was lost.
+    if (::dk::enhanced_visuals && type && (!part || !explosion->terminate)) {
+        const auto origin = explosion->position;
+        wildlife::notify_explosion(*type, origin.x, origin.y);
+    }
     valid(reference);
     return 1;
 }

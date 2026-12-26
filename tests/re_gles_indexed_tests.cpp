@@ -1,6 +1,8 @@
 #include "core/dk_data.h"
 #include "platform/sdl_video_options.h"
 #include "platform/video_gl.h"
+#include "render/enhanced_visuals.h"
+#include "render/graph.h"
 #include "render/video.h"
 #include "render/video_display.h"
 #include "pixel_filter_fixture.h"
@@ -115,8 +117,30 @@ void test_indexed(HWND__* window) {
     flip(true);
     require(primary_address() == original, "Second flip did not restore original buffer storage");
 
-    palette[127] = {191, 83, 29, 0};
+    // The enhanced frame must still upload indices and preserve later UI pixels.
+    SetEnhancedVisuals(true);
+    require(Video_LockOffScreen() == 0, "Gameplay offscreen lock failed");
+    auto* world = Video_OffScreenPtr();
+    std::fill_n(world, width * height, std::uint8_t{127});
+    TILE_BITMAP bitmap{world, 0, width, height};
+    mist::FadeGrid fog;
+    constexpr std::array<std::uint8_t, 4> shroud{2, 2, 2, 2};
+    fog.update(2, 2, {0, 0, 2, 2}, shroud, 0.f);
+    visuals::capture_world(bitmap, {0, 0, 240, 144}, {{0, 0, 10, 6}, 0, 0}, &fog, 2.);
+    world[100 * width + 215] = 1;
     auto seq = frame.sequence;
+    require(Video_UnlockOffScreen() == 0 && Video_BlitOffScreen() == 0 && Video_FlipPages() == 0,
+            "Enhanced frame flip failed");
+    const auto dark = frame.pixels[0];
+    require(dark >= 0x040608U && dark <= 0x0B0D10U && (dark & 255U) <= 16,
+            "World pixel was not shrouded in true color");
+    expect(seq, {dark, pack(1, 5), pack(127, 5), pack(127, 5)}, 1, GL_NEAREST);
+    require(!visuals::has_composite_frame(), "Gameplay capture survived presentation");
+    SetEnhancedVisuals(false);
+    flip(true);
+
+    palette[127] = {191, 83, 29, 0};
+    seq = frame.sequence;
     require(Video_SetPalette(palette.data(), 127, 1) == 0, "Palette update failed");
     expect(seq, expected(true, 5), 1, GL_NEAREST);
     seq = frame.sequence;

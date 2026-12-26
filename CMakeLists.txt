@@ -223,7 +223,7 @@ set(DARKREIGN_NATIVE_SOURCES
     world/tile.cpp world/seemap.cpp world/stratmap.cpp world/fog.cpp world/grassfire.cpp world/cre.cpp world/blobs.cpp render/effects.cpp
     audio/syncstr.cpp world/region.cpp render/pixmap.cpp render/pcx.cpp render/backbuf.cpp render/display.cpp render/bmp.cpp render/palstuff.cpp
     render/video.cpp platform/video_blit.cpp platform/video_gl.cpp platform/video_gl_filters.cpp render/graph.cpp render/graph_blit.cpp render/blend.cpp render/sprite.cpp render/anim.cpp render/cursor.cpp
-    render/font.cpp render/sortdisp.cpp render/ovl.cpp audio/sound.cpp platform/audio_backend.cpp audio/gamemsg.cpp audio/codemsg.cpp platform/mouse.cpp platform/input.cpp
+    render/font.cpp render/sortdisp.cpp render/ovl.cpp render/enhanced_visuals.cpp audio/sound.cpp platform/audio_backend.cpp audio/gamemsg.cpp audio/codemsg.cpp platform/mouse.cpp platform/input.cpp
     platform/dierrno.cpp platform/dderrno.cpp platform/key.cpp platform/sdl_input.cpp sim/event.cpp sim/schedule.cpp sim/team.cpp sim/mp_teams.cpp sim/squad.cpp
     sim/damage.cpp sim/weapon.cpp sim/target.cpp render/expl.cpp render/hlthexpl.cpp render/swave.cpp render/vortex.cpp render/blip.cpp
     render/trail.cpp render/phaseeff.cpp render/plasma.cpp sim/unitid.cpp sim/partid.cpp sim/buildid.cpp sim/unitlist.cpp
@@ -436,6 +436,17 @@ if(NOT DARKREIGN_PORTMASTER)
         darkreign-editor-objects)
     add_test(NAME re-campaign-progress-tests COMMAND re-campaign-progress-tests "${campaign_test_exe}"
         "${CMAKE_CURRENT_BINARY_DIR}/re-campaign-progress-scratch")
+
+    add_executable(re-shell-settings-tests tests/re_shell_settings_tests.cpp)
+    target_link_libraries(re-shell-settings-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects)
+    add_test(NAME re-shell-settings-tests COMMAND re-shell-settings-tests "${campaign_test_exe}"
+        "${CMAKE_CURRENT_BINARY_DIR}/re-shell-settings-scratch")
+
+    add_executable(re-enhanced-visuals-tests tests/re_enhanced_visuals_tests.cpp)
+    target_link_libraries(re-enhanced-visuals-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects)
+    add_test(NAME re-enhanced-visuals-tests COMMAND re-enhanced-visuals-tests "${campaign_test_exe}")
 endif()
 
 add_executable(re-mp-tests tests/re_mp_tests.cpp tests/mp/recovery_cases.cpp tests/mp/loading_cases.cpp)

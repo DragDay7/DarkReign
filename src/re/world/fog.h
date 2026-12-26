@@ -19,6 +19,8 @@ void Fog_ApplyArchive(const FogArchive& archive);
 
 int ALTITUDE(int x, int y);
 void Fog_Display(int team);
+void Fog_DisplayToBitmap(int team, TILE_BITMAP* destination);
+bool Fog_OpaqueShroudCovers(int team, const GRAPH_CLIP_RECT& screen_bounds);
 void Fog_BuildFogTilemap(int team);
 void Fog_Init(int flags, const char* filename, int shroud, int fog);
 void Fog_Done();

@@ -1,0 +1,166 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace dk {
+
+struct SPRITE;
+struct EXPLOSION_TYPE;
+struct TILE_BITMAP;
+struct GRAPH_CLIP_RECT;
+struct GRAPH_DIRTY_GRID;
+
+namespace video_gl { struct EnhancedOverlay; }
+
+void SetEnhancedVisuals(bool enabled);
+
+namespace wildlife {
+struct Point { float x{}, y{}; };
+}
+
+namespace foliage {
+
+enum class Kind { None, Tall, Low, Shadow };
+
+struct Bend {
+    float shift;
+    float angle; // radians
+};
+
+struct Frame {
+    double seconds;
+    int padding; // maximum across cached foliage, for display-list culling
+};
+
+Kind classify(std::string_view name);
+float wind_at(double world_x, double world_y, double seconds);
+Bend bend_at(Kind kind, float wind, float height_fraction);
+
+void invalidate_cache();
+void clear_cache();
+Frame begin_frame();
+Kind sprite_kind(const SPRITE* sprite);
+
+// Returns false if the encoding/effect isn't handled and the caller should use the legacy blitter.
+bool draw(TILE_BITMAP* dest, const GRAPH_CLIP_RECT* clip, GRAPH_DIRTY_GRID* dirty,
+          int x, int y, const std::uint8_t* source, int width, int height,
+          const std::uint8_t* colors, int encoding, int effect, Kind kind, float wind, wildlife::Point shock = {});
+
+} // namespace foliage
+
+namespace wildlife {
+
+struct Tree { int x{}, y{}; float canopy{}; };
+struct Wave {
+    Point origin;
+    double start{};
+    float strength{}, speed{}, radius{};
+};
+struct Bird {
+    Point from, to;
+    float from_height{}, to_height{}, lift{}, curve{}, duration{}, flap_rate{};
+    double start{};
+};
+struct Pose { Point ground; float altitude; unsigned flap; };
+
+constexpr std::size_t wave_capacity = 16, bird_capacity = 24;
+constexpr int tree_margin = 96;
+
+int explosion_size(const EXPLOSION_TYPE& type);
+float wave_radius(const Wave& wave, double now);
+float radial_decay(float distance, float max_radius);
+Point wave_impulse(const Wave& wave, Point point, double now);
+std::optional<Pose> bird_pose(const Bird& bird, double now);
+
+class Scene {
+public:
+    explicit Scene(std::uint32_t seed = 1) : rng_(seed ? seed : 1) {}
+    void blast(Point origin, int size, double now);
+    void advance(double now);
+    void visit_trees(std::span<const Tree> trees, double now);
+    Point impulse(Point point, double now) const;
+    std::span<const Wave> waves() const { return waves_; }
+    std::span<const Bird> birds() const { return {birds_.data(), bird_count_}; }
+
+private:
+    float random();
+    void flight(const Tree& tree, Point to, float end_height, bool startled, double now);
+    void ambient(std::span<const Tree> trees, double now);
+    void startle(std::span<const Tree> trees, double now);
+
+    struct Cooldown { int x{}, y{}; double until{}; };
+    std::array<Wave, wave_capacity> waves_{};
+    std::array<Bird, bird_capacity> birds_{};
+    std::array<Cooldown, 128> cooldowns_{};
+    std::size_t next_wave_{}, bird_count_{};
+    double ambient_at_{}, previous_visit_{};
+    std::uint32_t rng_;
+};
+
+void reset();
+void notify_explosion(const EXPLOSION_TYPE& type, int x, int y);
+void notify_shockwave(int x, int y);
+void observe_tree(int x, int y, float canopy);
+Point foliage_impulse(int x, int y, double now);
+void draw_birds(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                int camera_x, int camera_y, double now);
+
+} // namespace wildlife
+
+namespace sky {
+
+float cloud_density(double world_x, double world_y, double seconds);
+float sample(double world_x, double world_y, double seconds);
+
+} // namespace sky
+
+namespace mist {
+
+struct Amount { float dim{}, shroud{}; };
+struct Region { int x{}, y{}, width{}, height{}; };
+struct View {
+    Region tiles;
+    int screen_x, screen_y; // screen position of the first tile
+};
+
+class FadeGrid {
+public:
+    // Targets are row-major within the supplied world-corner region.
+    void update(int map_width, int map_height, Region region, std::span<const std::uint8_t> targets, float dt);
+    Amount at(int x, int y) const;
+    bool opaque_or_unsampled(int x, int y) const;
+
+private:
+    std::vector<Amount> amounts_;
+    int width_{}, height_{};
+    Region sampled_;
+};
+
+void reset();
+bool shroud_opaque_or_unsampled(int team, int x, int y);
+void capture(const TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip,
+             const View& view, int map_width, int map_height, int team, Region region,
+             std::span<const std::uint8_t> targets);
+
+} // namespace mist
+
+namespace visuals {
+
+// World coordinates at backbuffer pixel (0, 0); map dimensions are in pixels.
+void record_sky(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y,
+                int map_width, int map_height, double seconds);
+// The fog grid, if supplied, remains valid until this frame is presented or discarded.
+void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
+                   mist::View view = {}, const mist::FadeGrid* fog = nullptr, double mist_seconds = 0.);
+bool has_composite_frame();
+void discard_frame();
+video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width, int height, int pitch);
+void composite_argb(std::uint32_t* argb, const std::uint8_t* indexed, int width, int height, int pitch = 0);
+
+} // namespace visuals
+} // namespace dk

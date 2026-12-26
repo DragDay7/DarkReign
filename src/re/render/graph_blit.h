@@ -28,6 +28,8 @@ void graph_screenmovearea(GRAPH_SCREEN_MOVE* move);
 using SpriteBlit = void (std::uint8_t*, int, const std::uint8_t*, int, int, int, int, int, const std::uint8_t*);
 SpriteBlit graph_bmprlesprite, graph_bmprlespritefullremap, graph_bmprlespriteshadow;
 SpriteBlit graph_bmpshdspriteshadow, graph_bmplgtsprite;
+// Decodes standard or shadow RLE; bits 0..7 are the index, bit 8 is opaque, bit 9 requests remap.
+void graph_decode_foliage_rle(std::uint16_t* dest, const std::uint8_t* source, int width, int height, bool shadow);
 void graph_bmprlespritetranslucentlo(std::uint8_t* dest, int pitch, const std::uint8_t* source,
                                            int source_width, int x, int y, int width, int height,
                                            const std::uint8_t* colors, const std::uint8_t* blend);

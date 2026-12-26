@@ -2270,7 +2270,7 @@ void IGI_UpdateGameView() {
     if (display_flags() & 0x80U) ::dk::Pathsrch_DebugShow();
     if (!::dk::Map_ReadyToDraw()) return;
     ::dk::Ovl_ProcessOverlaysOnScreen();
-    ::dk::Sortdisp_DisplayLists();
+    ::dk::Sortdisp_DisplayLists(local_team());
     ::dk::VORTEX_UpdateDisplay();
     if (display_flags() & 0x20U) IGI_DisplayGridOnMap();
     IGI_DisplayMainViewDetail();
