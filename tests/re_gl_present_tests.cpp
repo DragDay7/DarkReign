@@ -11,6 +11,8 @@
 #include <SDL_opengl.h>
 #pragma warning(pop)
 
+#include "world_shake_fixture.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -206,6 +208,67 @@ bool OverlayReadback(Context& context, int drawable_height) {
     REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
     context.DrawOverlay(overlay);
     REQUIRE(pixel(5, 4, 0x07090D, 3) && !glIsEnabled(GL_BLEND));
+
+    // Sample a strip over water, a masked UI pixel, and a dry pixel.
+    constexpr unsigned water_base = 0x204063;
+    pixels.fill(0xFF000000U | water_base);
+    overlay.lights = {};
+    overlay.fog = clear_fog;
+    overlay.fog_width = overlay.fog_height = 1;
+    overlay.world_origin = {};
+    constexpr std::uint8_t coast[]{255, 0};
+    overlay.water = coast;
+    overlay.water_width = 2;
+    overlay.water_height = 1;
+    overlay.water_origin = {-12, 0};
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    const auto water_strip = [&](double seconds) {
+        std::array<GLubyte, 24 * 4> strip{};
+        overlay.cloud_seconds = seconds;
+        if (context.Draw(pixels.data(), viewport, drawable_height)) {
+            context.DrawOverlay(overlay);
+            glReadPixels(viewport.x + 10, drawable_height - 1 - (viewport.y + 22), 24, 1,
+                         GL_RGBA, GL_UNSIGNED_BYTE, strip.data());
+        }
+        return strip;
+    };
+    const auto early = water_strip(0.);
+    const auto late = water_strip(5.);
+    REQUIRE(early != late && glGetError() == GL_NO_ERROR);
+    int peak_blue = 0;
+    for (double seconds = 0.; seconds <= 12.; seconds += 1.) {
+        const auto strip = water_strip(seconds);
+        for (std::size_t i = 2; i < strip.size(); i += 4) peak_blue = std::max(peak_blue, int(strip[i]));
+    }
+    REQUIRE(peak_blue >= static_cast<int>(water_base & 255U) + 3);
+    REQUIRE(pixel(3, 2, water_base) && pixel(26, 10, water_base));
+    constexpr std::uint8_t explored_fog[]{255, 0, 255, 0, 255, 0, 255, 0};
+    overlay.fog = explored_fog;
+    overlay.fog_width = overlay.fog_height = 2;
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    const auto dim_water = water_strip(5.);
+    overlay.water = nullptr;
+    REQUIRE(water_strip(5.) == dim_water && glGetError() == GL_NO_ERROR);
+
+    // Smoke darkens terrain but doesn't dim bright fire, UI or shroud.
+    overlay.fog = clear_fog;
+    overlay.fog_width = overlay.fog_height = 1;
+    constexpr unsigned smoke_terrain = 0xFFA48055, fire = 0xFFFFEC90;
+    pixels.fill(smoke_terrain);
+    pixels[4 * width + 6] = fire;
+    constexpr SmokeQuad puff{2.5f, 2.5f, 8.f, .42f, .18f};
+    overlay.smoke = {&puff, 1};
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(!pixel(5, 4, smoke_terrain, 5) && pixel(6, 4, fire, 1));
+    REQUIRE(pixel(3, 2, smoke_terrain) && pixel(14, 11, smoke_terrain));
+    overlay.fog = opaque_fog;
+    overlay.fog_width = overlay.fog_height = 2;
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(pixel(5, 4, 0x07090D, 3) && !glIsEnabled(GL_BLEND) && glGetError() == GL_NO_ERROR);
     return true;
 }
 
@@ -270,6 +333,7 @@ bool Readback(bool& core_available) {
     REQUIRE(context.Swap(&error));
     REQUIRE(ShaderReadback(context, h));
     REQUIRE(OverlayReadback(context, h));
+    REQUIRE(world_shake_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());

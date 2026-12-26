@@ -68,6 +68,7 @@ struct Frame {
 Kind classify(std::string_view name);
 float wind_at(double world_x, double world_y, double seconds);
 Bend bend_at(Kind kind, float wind, float height_fraction);
+wildlife::Point soft_motion(float wind, wildlife::Point shock);
 
 void invalidate_cache();
 void clear_cache();
@@ -108,7 +109,7 @@ std::optional<Pose> bird_pose(const Bird& bird, double now);
 class Scene {
 public:
     explicit Scene(std::uint32_t seed = 1) : rng_(seed ? seed : 1) {}
-    void blast(Point origin, int size, double now);
+    void blast(Point origin, float power, double now);
     void advance(double now);
     void visit_trees(std::span<const Tree> trees, double now);
     Point impulse(Point point, double now) const;
@@ -131,8 +132,9 @@ private:
 };
 
 void reset();
-void notify_explosion(const EXPLOSION_TYPE& type, int x, int y);
-void notify_shockwave(int x, int y);
+float weapon_blast_power(int damage, int blast_radius_px);
+void notify_heavy_blast(int world_x, int world_y, int damage, int blast_radius_px);
+void notify_heavy_blast(int world_x, int world_y, float power);
 void observe_tree(int x, int y, float canopy);
 Point foliage_impulse(int x, int y, double now);
 void draw_birds(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
@@ -144,10 +146,39 @@ namespace atmosphere {
 
 using wildlife::Point;
 
+constexpr std::size_t smoke_capacity = 48;
+struct SmokePuff {
+    Point origin, velocity;
+    double start{}, duration{};
+    float peak{}, phase{};
+};
+struct SmokePose { Point center; float radius{}, opacity{}; };
+std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now);
+
+constexpr std::size_t welding_spark_capacity = 48;
+struct WeldingSpark {
+    Point emitter, origin, velocity;
+    double start{}, duration{};
+};
+struct WeldingSparkPose {
+    Point center;
+    float r{}, g{}, b{}, opacity{};
+    int size{};
+};
+std::optional<WeldingSparkPose> welding_spark_pose(const WeldingSpark& spark, double now);
+std::span<const WeldingSpark> welding_sparks();
+void draw_assembly(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                   int world_origin_x, int world_origin_y, int team, double now);
+
 struct Light {
     Point origin;
     float radius{}, r{}, g{}, b{}, intensity{};
 };
+struct ProjectileGlow {
+    float radius{}, r{}, g{}, b{}, intensity{};
+};
+std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std::string_view anim_name);
+
 struct LightPulse {
     Light light;
     double start{}, duration{};
@@ -161,7 +192,7 @@ struct ShakeImpulse {
     Point offset_at(double now) const;
 };
 constexpr float shake_cap = 2.5f;
-ShakeImpulse explosion_shake(int size, Point origin, const GRAPH_CLIP_RECT& world_view, double now);
+ShakeImpulse blast_shake(float power, Point origin, const GRAPH_CLIP_RECT& world_view, double now);
 Point shake_offset(std::span<const ShakeImpulse> impulses, double now);
 Point presentation_shake();
 
@@ -184,7 +215,7 @@ private:
     double last_{};
 };
 
-void notify_explosion(int size, int x, int y);
+void notify_explosion_light(int size, int x, int y);
 void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
                   int world_origin_x, int world_origin_y, int team, double now);
 void reset();
@@ -230,6 +261,7 @@ void capture(const TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip,
 
 namespace visuals {
 
+void clear_cache();
 // World coordinates at backbuffer pixel (0, 0); map dimensions are in pixels.
 void record_sky(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y,
                  int map_width, int map_height, double seconds);

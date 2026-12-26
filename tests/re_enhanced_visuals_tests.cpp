@@ -2,6 +2,8 @@
 
 #include "core/dk_globals.h"
 #include "core/line.h"
+#include "io/tfbuild.h"
+#include "io/tfparse.h"
 #ifndef _WIN32
 #include "platform/dk_platform_posix.h"
 #endif
@@ -12,8 +14,11 @@
 #include "render/graph.h"
 #include "render/ovl.h"
 #include "render/sortdisp.h"
+#include "sim/build.h"
 #include "world/fog.h"
 #include "world/map.h"
+#include "world/mapgrid.h"
+#include "world/pathsrch.h"
 
 #include <algorithm>
 #include <array>
@@ -21,7 +26,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <numbers>
+#include <utility>
 
 namespace dk {
 void standalone_startup_stage(const char*) {}
@@ -415,7 +422,7 @@ void check_rendering() {
         actual.fill(ground);
         CHECK(draw(&target, &clip, &grid, x, y, pixels.data(), width, height,
                    palette_remaps, 0, 0, Kind::Tall, 0.f, {0.f, vertical}));
-        CHECK((actual[(y - 2) * side + center] != ground) == (vertical < 0.f));
+        CHECK((actual[(y - 1) * side + center] != ground) == (vertical < 0.f));
         CHECK((actual[(y + 1) * side + center] != ground) == (vertical < 0.f));
         CHECK(actual[(y + base_row) * side + center] == rounded_gray(expected[(y + base_row) * side + center]));
     }
@@ -461,8 +468,11 @@ void check_fractional_blending() {
             constexpr int above_base = height - 2; // The sample is on row 1.
             const auto bend = bend_at(kind, 1.f, static_cast<float>(above_base) / (height - 1));
             // Small-angle correction for horizontal motion caused by the rotation.
-            const float wind = shifts[i] / (bend.shift + above_base * bend.angle);
-            CHECK(wind <= 1.f);
+            const float motion = shifts[i] / (bend.shift + above_base * bend.angle);
+            // Solve for the raw input so the soft cap still yields this
+            // fixture's intended 25%, 50%, or 75% sample coverage.
+            constexpr float cap = 1.95f;
+            const float wind = cap * std::atanh(motion / cap);
             pixels.fill(ground);
             CHECK(draw(&target, nullptr, nullptr, x, y, source, width, height,
                        palette_remaps, mask ? 1 : 0, mask ? 2 : 0, kind, wind));
@@ -703,10 +713,26 @@ void check_fog_display(const char* descriptor) {
     hidden_projectile.y = 12;
     Sortdisp_TurnOn(&visible_projectile);
     Sortdisp_TurnOn(&hidden_projectile);
-    PROJECTILE projectile{}, hidden_light{};
+    WEAPON_TYPE laser{}, missile{};
+    std::snprintf(laser.name, sizeof(laser.name), "LaserRifle");
+    std::snprintf(missile.name, sizeof(missile.name), "OutriderMissile");
+    ANIM laser_anim{}, missile_anim{};
+    std::snprintf(laser_anim.name, sizeof(laser_anim.name), "eolaspr2_animation");
+    std::snprintf(missile_anim.name, sizeof(missile_anim.name), "eomispr1_animation");
+    PROJECTILE projectile{}, hidden_light{}, physical{}, no_animation{}, no_type{};
+    projectile.type = hidden_light.type = &laser;
+    projectile.animation.type = hidden_light.animation.type = &laser_anim;
     projectile.element = &visible_projectile;
     projectile.next = &hidden_light;
     hidden_light.element = &hidden_projectile;
+    hidden_light.next = &physical;
+    physical.type = &missile;
+    physical.animation.type = &missile_anim;
+    physical.element = no_animation.element = no_type.element = &visible_projectile;
+    physical.next = &no_animation;
+    no_animation.type = &laser;
+    no_animation.next = &no_type;
+    no_type.animation.type = &laser_anim;
     projectile_head_storage = &projectile;
     low_fog_grids[0][0][0] = 0x8001U;
     visuals::record_sky(clip, 0, -32, map_pixels, map_pixels, 0.);
@@ -714,6 +740,7 @@ void check_fog_display(const char* descriptor) {
     Fog_DisplayToBitmap(0, &bitmap);
     const auto lit = visuals::prepare_overlay(pixels.data(), side, side, side);
     CHECK(lit.lights.size() == 1 && lit.lights.front().x == 9.f && lit.lights.front().y == 11.f);
+    CHECK(lit.lights.front().r == 1.f && lit.lights.front().g == .42f && lit.lights.front().b == .22f);
     visuals::discard_frame();
     projectile_head_storage = nullptr;
 
@@ -751,11 +778,11 @@ void check_blasts() {
     type.animations = &start;
     Scene scene(17);
     CHECK(explosion_size(type) == 27);
-    scene.blast({0.f, 0.f}, explosion_size(type), 0.);
+    scene.blast({0.f, 0.f}, 0.f, 0.);
     CHECK(scene.impulse({20.f, 0.f}, .1).x == 0.f && scene.waves().front().strength == 0.f);
     start.next = &end;
     CHECK(explosion_size(type) == 96);
-    scene.blast({0.f, 0.f}, explosion_size(type), 0.);
+    scene.blast({0.f, 0.f}, 1.f, 0.);
     const auto wave = scene.waves().front();
     constexpr double crest = .8;
     const float r = wave_radius(wave, crest);
@@ -785,7 +812,7 @@ void check_blasts() {
     CHECK(scene.impulse({wave.radius + 1.f, 0.f}, wave.radius / wave.speed).x == 0.f);
     scene.advance(5.);
     CHECK(scene.waves().front().strength == 0.f && scene.impulse({100.f, 20.f}, 5.).x == 0.f);
-    for (std::size_t i = 0; i < wave_capacity + 3; ++i) scene.blast({0.f, 0.f}, 60, 4.);
+    for (std::size_t i = 0; i < wave_capacity + 3; ++i) scene.blast({0.f, 0.f}, .6f, 4.);
     CHECK(std::count_if(scene.waves().begin(), scene.waves().end(),
                         [](const auto& entry) { return entry.strength > 0.f; }) ==
           static_cast<std::ptrdiff_t>(wave_capacity));
@@ -814,12 +841,14 @@ void check_blast_origins() {
     overlay->sprite = &sprite;
     EXPLOSION_REF reference{};
     SetEnhancedVisuals(true);
-    CHECK(Expl_MakeExplosion(&reference, &type, &part, 0, 0, 0, 0, 0, &sprite));
     map_width() = map_height() = 32;
     const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
     fog_visibility_enabled = fog_shroud_enabled = 0;
     std::array<std::uint8_t, 64 * 64> pixels{};
     constexpr GRAPH_CLIP_RECT clip{0, 0, 64, 64};
+    constexpr GRAPH_CLIP_RECT game_clip{0, 32, 640, 480};
+    map_clip_rectangle = &game_clip;
+    CHECK(Expl_MakeExplosion(&reference, &type, &part, 0, 0, 0, 0, 0, &sprite));
     TILE_BITMAP bitmap{pixels.data(), 0, 64, 64};
     const auto capture_lights = [&] {
         visuals::record_sky(clip, 300, 220, 768, 768, 0.);
@@ -831,21 +860,483 @@ void check_blast_origins() {
     CHECK(lights.size() == 1 && lights.front().x == 20.f && lights.front().y == 20.f);
     const auto now = foliage::begin_frame().seconds + .35;
     const auto attached = wildlife::foliage_impulse(320, 305, now);
-    CHECK(attached.x == 0.f && attached.y > 0.f);
-    CHECK(wildlife::foliage_impulse(0, 65, now).y == 0.f);
+    CHECK(attached.x == 0.f && attached.y == 0.f);
+    const auto cosmetic = atmosphere::presentation_shake();
+    CHECK(cosmetic.x == 0.f && cosmetic.y == 0.f);
 
-    wildlife::reset();
-    CHECK(Expl_MakeExplosion(&reference, &type, nullptr, 0, 0, 0, 260, 380, &sprite));
-    const auto fixed = wildlife::foliage_impulse(325, 380, foliage::begin_frame().seconds + .35);
-    CHECK(fixed.x > 0.f && fixed.y == 0.f);
+    wildlife::notify_heavy_blast(320, 240, 30, 100);
+    const auto impact = wildlife::foliage_impulse(320, 305, foliage::begin_frame().seconds + .35);
+    CHECK(impact.x == 0.f && impact.y > 0.f);
     SetEnhancedVisuals(false);
     CHECK(lights.front().intensity == 0.f);
     CHECK(!visuals::has_composite_frame());
     fog_visibility_enabled = previous_fog;
     fog_shroud_enabled = previous_shroud;
     map_width() = map_height() = 0;
+    map_clip_rectangle = nullptr;
     Expl_Init();
     Ovl_DeleteAllOverlayTypes();
+}
+
+struct BuildingSprite {
+    std::uint32_t image_index{}, frame_geometry{};
+    SPRITE_SECTION section{0, 0, 65536, 1};
+    SPRITE_IMAGE image{};
+    SPRITE_HOTSPOT hotspot{};
+    SPRITE sprite{};
+    DISPLAY_ELEMENT element{};
+    OVERLAY overlay{};
+
+    BuildingSprite(int x, int y, int width, int height, std::uint8_t hot_x, std::uint8_t hot_y)
+        : hotspot{hot_x, hot_y, 1} {
+        sprite.width = width;
+        sprite.height = height;
+        sprite.frames = sprite.rotations = 1;
+        sprite.image_indices = &image_index;
+        sprite.frame_geometry = &frame_geometry;
+        sprite.section_data = &section;
+        sprite.image_data = &image;
+        sprite.hotspot_data = &hotspot;
+        element.x = x;
+        element.y = y;
+        element.sprite = &sprite;
+        overlay.element = &element;
+    }
+};
+
+void check_building_assembly() {
+    constexpr int tiles = 8, side = tiles * 24;
+    constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
+    std::array<std::uint8_t, side * side> pixels{};
+    TILE_BITMAP bitmap{pixels.data(), 0, side, side};
+    use_gray_palette();
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    map_width() = map_height() = tiles;
+    Fog_Init(0, "", 1, 1);
+    for (int y = 0; y < tiles; ++y) std::fill_n(low_fog_grids[0][y], tiles, std::uint16_t{0x8001U});
+    const auto sync_seed = random_sync_seed(), client_seed = random_non_sync_seed();
+    SetEnhancedVisuals(true);
+
+    OVERLAY_EFFECT footprint{};
+    footprint.width = footprint.height = 2;
+    BUILDING_TYPE type{};
+    type.footprint = &footprint;
+    BuildingSprite secondary{48, 48, 48, 48, 5, 6}, body{58, 54, 50, 62, 17, 11};
+    constexpr float left = 41.f, top = 43.f, right = 91.f, bottom = 105.f;
+    constexpr float center_x = 66.f, center_y = 74.f;
+    BUILDING building{};
+    building.type = &type;
+    building.overlays[0] = &secondary.overlay;
+    building.overlays[1] = &body.overlay;
+    building.team = 1; // Visible enemy: visibility, not ownership, gates the effects.
+    building.tile_x = building.tile_y = 2;
+    building.category = 2;
+    building.hp = 80;
+    building_head() = &building;
+    const auto frame = [&](double now) {
+        pixels.fill(0);
+        atmosphere::draw_assembly(bitmap, clip, nullptr, 0, 0, 0, now);
+        visuals::record_sky(clip, 0, 0, side, side, now);
+        visuals::record_gameplay(0);
+        visuals::capture_world(bitmap, clip);
+        return visuals::prepare_overlay(pixels.data(), side, side, side).lights;
+    };
+    const auto check_spark_bounds = [&](const atmosphere::WeldingSpark& spark) {
+        CHECK(spark.origin.x >= left && spark.origin.x < right && spark.origin.y >= top && spark.origin.y < bottom);
+        CHECK(spark.emitter.x == center_x && spark.emitter.y == center_y);
+    };
+    CHECK(frame(10.).empty());
+    const auto burst = atmosphere::welding_sparks();
+    CHECK(burst.size() >= 2 && burst.size() <= 4);
+    CHECK(std::ranges::any_of(pixels, [](auto index) { return index > 100; }));
+    for (const auto& spark : burst) {
+        check_spark_bounds(spark);
+        CHECK(spark.duration >= .25 && spark.duration <= .45);
+        const auto start = atmosphere::welding_spark_pose(spark, 10.);
+        const auto up = atmosphere::welding_spark_pose(spark, 10.1);
+        const auto falling = atmosphere::welding_spark_pose(spark, 10.24);
+        CHECK(start && up && falling && !atmosphere::welding_spark_pose(spark, 10.46));
+        CHECK(start->center.y > up->center.y &&
+              (falling->center.y - up->center.y) / .14f > (up->center.y - start->center.y) / .1f);
+        CHECK(start->g > up->g && up->opacity > falling->opacity && start->size == 2 && falling->size == 1);
+    }
+
+    building.category = 0;
+    auto lights = frame(10.5);
+    CHECK(atmosphere::welding_sparks().empty());
+    CHECK(lights.size() == 1 && lights[0].x == center_x && lights[0].y == center_y &&
+          lights[0].radius == bottom - top);
+    CHECK(lights[0].r == 1.f && lights[0].g == .92f && lights[0].b == .72f && lights[0].intensity == .55f);
+    lights = frame(10.6);
+    CHECK(lights.size() == 1 && lights[0].intensity < .55f);
+    CHECK(frame(10.86).empty()); // Still idle; no second flash.
+
+    building.repairing = 1;
+    CHECK(frame(11.).empty() && atmosphere::welding_sparks().size() >= 2);
+    for (const auto& spark : atmosphere::welding_sparks()) check_spark_bounds(spark);
+    building.repairing = 0;
+    CHECK(frame(11.5).empty() && atmosphere::welding_sparks().empty());
+
+    building.category = 7;
+    CHECK(frame(12.).empty() && frame(12.32).empty());
+    building.category = 0;
+    lights = frame(13.4);
+    CHECK(lights.size() == 1 && lights[0].r == .55f && lights[0].b == 1.f &&
+          lights[0].intensity == .55f && lights[0].x == center_x && lights[0].y == center_y &&
+          lights[0].radius == bottom - top);
+    lights = frame(13.5);
+    CHECK(lights.size() == 1 && lights[0].intensity < .55f);
+    CHECK(frame(13.76).empty());
+
+    auto& visibility = low_fog_grids[0][static_cast<int>(center_y) / 24][static_cast<int>(center_x) / 24];
+    for (const auto& [category, fog] : {std::pair{3, 0x8000}, std::pair{13, 0}}) {
+        const double now = category == 3 ? 15. : 17.;
+        visibility = static_cast<std::uint16_t>(fog);
+        building.category = category;
+        CHECK(frame(now).empty() && atmosphere::welding_sparks().empty());
+        CHECK(frame(now + .5).empty());
+        building.category = 0;
+        CHECK(frame(now + .6).empty());
+        visibility = 0x8001;
+        CHECK(frame(now + .7).empty()); // Revealing the building doesn't replay a hidden completion.
+    }
+
+    building.category = 2;
+    frame(18.);
+    CHECK(!atmosphere::welding_sparks().empty());
+    visibility = 0x8000;
+    CHECK(frame(18.05).empty() && std::ranges::all_of(pixels, [](auto index) { return index == 0; }));
+    visibility = 0x8001;
+    building_head() = nullptr;
+    frame(18.5);
+    building.category = 0;
+    building_head() = &building;
+    CHECK(frame(18.6).empty()); // Removed actors leave no transition history.
+
+    std::array<BUILDING, 26> construction{};
+    for (std::size_t i = 0; i < construction.size(); ++i) {
+        construction[i] = building;
+        construction[i].category = 2;
+        construction[i].next = i + 1 < construction.size() ? &construction[i + 1] : nullptr;
+    }
+    building_head() = construction.data();
+    frame(20.);
+    CHECK(atmosphere::welding_sparks().size() == atmosphere::welding_spark_capacity);
+    foliage::clear_cache();
+    CHECK(atmosphere::welding_sparks().empty());
+    building.category = 0;
+    building_head() = &building;
+    CHECK(frame(20.1).empty());
+    building.category = 2;
+    frame(20.2);
+    SetEnhancedVisuals(false);
+    CHECK(frame(20.3).empty() && atmosphere::welding_sparks().empty());
+    building.category = 0;
+    SetEnhancedVisuals(true);
+    CHECK(frame(20.4).empty()); // Re-enabling doesn't replay a completion from OFF mode.
+    SetEnhancedVisuals(false);
+    CHECK(random_sync_seed() == sync_seed && random_non_sync_seed() == client_seed);
+    building_head() = nullptr;
+    Fog_Done();
+    map_width() = map_height() = 0;
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
+}
+
+void check_projectile_glows() {
+    using atmosphere::projectile_glow;
+    constexpr std::pair<std::string_view, std::string_view> physical[]{
+        {"ArtilleryShell", "eofarpr0_animation"}, {"OutriderMissile", "eomispr1_animation"},
+        {"SkirmishGun1", "eomispr4_animation"}, {"RailGun", "eorgnpr5_animation"},
+        {"SniperRifle", "eorgnpr1_animation"},
+        {"Unknown", "eochfpr0_animation"}, {"Unknown", "eorfgpr0_animation"},
+        {"ModRifle", "some_slug_animation"}, {"LaserRifle", "twint_animation_extra"},
+        {"LaserRifle", ""}
+    };
+    for (const auto& [weapon, animation] : physical) CHECK(!projectile_glow(weapon, animation));
+    for (const auto weapon : {"Claws", "Contaminator", "mEdIcHeAl", "AmperAmp", "MechanicRepair",
+                              "Chaff", "PolyAcid", "Shredder", "NoWeapon", "NoWeapon2", "SuicideNuke"})
+        CHECK(!projectile_glow(weapon, "eothnpr0_animation"));
+
+    const auto check = [&](std::string_view weapon, std::string_view animation, float r, float g, float b) {
+        const auto glow = projectile_glow(weapon, animation);
+        CHECK(glow && glow->r == r && glow->g == g && glow->b == b);
+        CHECK(glow->radius >= 28.f && glow->radius <= 36.f);
+        CHECK(glow->intensity >= .22f && glow->intensity <= .28f);
+    };
+    check("LaserRifle", "eolaspr2_animation", 1.f, .42f, .22f);
+    check("PhaseTank", "EOORBPR0_animation", 1.f, .42f, .22f);
+    check("PlasmaCannon", "eoplspr1_animation", 1.f, .68f, .25f);
+    check("NeutronCannon", "eoncnpr0_animation", 1.f, .68f, .25f);
+    check("Cyclone", "eoskypr0_animation", 1.f, .68f, .25f);
+    check("TachyonCannon", "eotacpr0_animation", .30f, .78f, 1.f);
+    check("GeminiFull", "eolgtpr2_animation", .30f, .78f, 1.f);
+    check("Fury", "TWINT_ANIMATION", .30f, .78f, 1.f);
+    check("ElectroBlast", "eothnpr0_animation", .30f, .78f, 1.f);
+    for (const auto& [weapon, animation] : {std::pair{"IMPArtilleryShell", "eoiarpr0_animation"},
+                                            std::pair{"HadesBomb", "eoiarpr1_animation"}}) {
+        const auto fireball = projectile_glow(weapon, animation);
+        CHECK(fireball && fireball->r == 1.f && fireball->g == .52f && fireball->b == .16f);
+        CHECK(fireball->radius == 44.f && fireball->intensity == .34f);
+    }
+}
+
+void check_stock_water(const std::filesystem::path& assets, const std::filesystem::path& graphics) {
+    constexpr int side = 7 * 24;
+    constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
+    constexpr struct {
+        const char* map;
+        int water_x, water_y, land_x, land_y;
+    } maps[]{{"M01F", 12, 25, 13, 22}, {"M03F", 92, 54, 89, 51}, {"M02F", 36, 24, 33, 21}};
+    std::array<std::uint8_t, side * side> pixels{};
+    TILE_BITMAP bitmap{pixels.data(), 0, side, side};
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    auto& media = tactics_save_state.media_directory;
+    CHECK(graphics.string().size() < sizeof(media));
+    std::snprintf(media, sizeof(media), "%s", graphics.string().c_str());
+    SetEnhancedVisuals(true);
+    for (const auto& fixture : maps) {
+        const auto file = assets / "dark/scenario/FIXED" / fixture.map / (std::string(fixture.map) + ".MAP");
+        CHECK(Map_GetMap(file.string().c_str()));
+        CHECK((Map_TileId(fixture.water_x, fixture.water_y) & 0xFFFFU) == 0);
+        const int left = fixture.water_x - 3, top = fixture.water_y - 3;
+        for (int y = top - 1; y <= top + 7; ++y)
+            std::fill_n(low_fog_grids[0][y] + left - 1, 9, std::uint16_t{0x8001});
+        visuals::record_sky(clip, left * 24, top * 24, map_width() * 24, map_height() * 24, 0.);
+        visuals::record_gameplay(0);
+        visuals::capture_world(bitmap, clip);
+        const auto overlay = visuals::prepare_overlay(pixels.data(), side, side, side);
+        CHECK(overlay.water && overlay.water_width == 9 && overlay.water_height == 9);
+        const auto water_at = [&](int x, int y) {
+            const int col = x - left - overlay.water_origin.x / 24;
+            const int row = y - top - overlay.water_origin.y / 24;
+            return overlay.water[row * overlay.water_width + col];
+        };
+        CHECK(water_at(fixture.water_x, fixture.water_y) == 255);
+        CHECK(water_at(fixture.land_x, fixture.land_y) == 0);
+        const auto marked = std::count(overlay.water, overlay.water + 81, std::uint8_t{255});
+        std::printf("%s: %td water texels in a 9x9 mask\n", fixture.map, marked);
+        Fog_Done();
+        Mapgrid_Done();
+        Pathsrch_CloseCells();
+        Line_Closedown();
+    }
+    SetEnhancedVisuals(false);
+    media[0] = '\0';
+    map_width() = map_height() = 0;
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
+}
+
+std::array<BUILDING_TYPE, 3> stock_producer_resources(const std::filesystem::path& file) {
+    const std::unique_ptr<TextfileParser, decltype(&Textfile_Close)> input(
+        Textfile_Open(file.string().c_str(), 0), Textfile_Close);
+    CHECK(input);
+    std::array<BUILDING_TYPE, 3> types{};
+    for (auto& type : types) {
+        for (auto& resource : type.resources) resource.supplied = -1;
+        std::fill(std::begin(type.action_frames), std::end(type.action_frames), -1);
+        type.max_hp = 100;
+    }
+    BUILDING_TYPE* current = nullptr;
+    char token[128]{}, name[64]{};
+    while (Textfile_NextToken(input.get(), token, sizeof(token))) {
+        const std::string_view command(token);
+        if (command == "DefineBuildingType") {
+            CHECK(Textfile_GetArgumentBegin(input.get()) && Textfile_GetString(input.get(), name, sizeof(name)) &&
+                  Textfile_GetArgumentEnd(input.get()));
+            const std::string_view symbol(name);
+            current = symbol == "fgpp" ? &types[0] : symbol == "imppp" ? &types[1] :
+                      symbol == "impww" ? &types[2] : nullptr;
+        } else if (current && command == "SetResource") {
+            CHECK(Textfile_ParseSetResource(current, input.get(), 1));
+        } else if (current && command == "SupplyResource") {
+            CHECK(Textfile_ParseSupplyResource(current, input.get(), 1));
+        }
+    }
+    return types;
+}
+
+void check_water_smoke_and_ambient(const std::filesystem::path& build_file) {
+    constexpr int tiles = 8, side = tiles * 24;
+    constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
+    std::array<std::uint8_t, side * side> pixels{};
+    TILE_BITMAP bitmap{pixels.data(), 0, side, side};
+    const auto previous_team = g_viewing_team;
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    g_viewing_team = 0;
+    map_width() = map_height() = tiles;
+    Line_Init();
+    Fog_Init(0, "", 1, 1);
+    SetEnhancedVisuals(true);
+    for (int y = 0; y < tiles; ++y) {
+        std::fill_n(low_fog_grids[0][y], tiles, std::uint16_t{0x8001});
+        for (int x = 0; x < tiles; ++x)
+            map_rows()[y][x].tile_variants = map_rows()[y][x].seen_tile_variants = x < 2 ? 0 : 1;
+    }
+    OVERLAY spring{};
+    spring.tile_x = spring.tile_y = 3;
+    spring.type = Ovl_NrTypes();
+    auto* spring_type = Ovl_NewType();
+    std::snprintf(spring_type->lookup_name, sizeof(spring_type->lookup_name), "water2");
+    overlay_head() = &spring;
+
+    const auto capture = [&] {
+        visuals::record_sky(clip, 0, 0, side, side, 0.);
+        visuals::record_gameplay(0);
+        visuals::capture_world(bitmap, clip);
+        return visuals::prepare_overlay(pixels.data(), side, side, side);
+    };
+    const auto water_at = [](const video_gl::EnhancedOverlay& overlay, int x, int y) {
+        const int col = x - overlay.water_origin.x / 24, row = y - overlay.water_origin.y / 24;
+        return overlay.water[row * overlay.water_width + col];
+    };
+    auto [freedom_plant, imperium_plant, spring_building_type] = stock_producer_resources(build_file);
+    CHECK(spring_building_type.resources[0].generation == 20);
+    OVERLAY_EFFECT spring_footprint{};
+    spring_footprint.width = spring_footprint.height = 2;
+    spring_building_type.footprint = &spring_footprint;
+    BuildingSprite spring_sprite{66, 65, 48, 50, 15, 12};
+    OVERLAY empty_overlay{};
+    BUILDING spring_building{};
+    spring_building.type = &spring_building_type;
+    spring_building.team = 8; // Neutral, distinct from the viewing team.
+    spring_building.tile_x = spring_building.tile_y = 2;
+    spring_building.hp = 500;
+    spring_building.operational_flags = 1;
+    spring_building.overlays[0] = &spring_sprite.overlay;
+    spring_building.overlays[1] = &empty_overlay;
+    building_head() = &spring_building;
+    overlay_head() = nullptr;
+    const auto spring_only = capture();
+    CHECK(spring_only.lights.size() == 1 && spring_only.lights[0].x == 75.f && spring_only.lights[0].y == 78.f);
+    CHECK(spring_only.lights[0].radius == 56.f && spring_only.lights[0].b == .95f);
+    CHECK(water_at(spring_only, 3, 3) == 0);
+    spring_building.overlays[0] = nullptr;
+    const auto anchor_only = capture().lights;
+    CHECK(anchor_only.size() == 1 && anchor_only[0].x == 48.f && anchor_only[0].y == 48.f);
+    spring_building.overlays[0] = &spring_sprite.overlay;
+    overlay_head() = &spring;
+    CHECK(capture().lights.size() == 1); // A water overlay cannot double the glow.
+    spring_building.hp = 0;
+    CHECK(capture().lights.empty());
+    spring_building.hp = 500;
+
+    const auto previous_power = teams()[0].resources[2];
+    const auto previous_completed = teams()[0].buildings_completed;
+    BuildingSprite plant_shadow{120, 72, 50, 44, 5, 6}, plant_body{120, 72, 50, 44, 11, 7};
+    BUILDING plant{};
+    for (auto* type : {&freedom_plant, &imperium_plant}) {
+        CHECK(type->resources[2].generation == 0 && type->resources[1].initial_amount == 500 &&
+              type->resources[1].supplied == 2 && type->resources[1].supply_scale == 100);
+        plant = {};
+        plant.type = type;
+        plant.tile_x = 5;
+        plant.tile_y = 3;
+        plant.category = 2;
+        plant.action_words[0] = type->max_hp;
+        plant.overlays[0] = &plant_shadow.overlay;
+        plant.overlays[1] = &plant_body.overlay;
+        spring_building.next = &plant;
+        CHECK(capture().lights.size() == 1);
+        Build_CompleteConstruction(&plant);
+        CHECK(plant.category == 0 && (plant.operational_flags & 3U) == 1U &&
+              plant.resources[1].stored == 500 && teams()[0].resources[2].supply == previous_power.supply + 500);
+        const auto lights = capture().lights;
+        CHECK(lights.size() == 2 && lights[1].radius == 66.f && lights[1].b == .28f);
+        CHECK(lights[1].x == 134.f && lights[1].y == 87.f);
+        CHECK(lights[1].intensity >= .229f && lights[1].intensity <= .291f);
+        plant.resources[1].stored = 0;
+        CHECK(capture().lights.size() == 1);
+        plant.resources[1].stored = 500;
+        teams()[0].resources[2] = previous_power;
+        teams()[0].buildings_completed = previous_completed;
+    }
+    auto overlay = capture();
+    CHECK(water_at(overlay, 0, 0) == 255 && water_at(overlay, 6, 6) == 0);
+    CHECK(water_at(overlay, 3, 3) == 255);
+    CHECK(overlay.lights.size() == 2 && overlay.lights[0].b == .95f && overlay.lights[1].b == .28f);
+    CHECK(overlay.lights[0].radius == 56.f && overlay.lights[0].intensity >= .229f &&
+          overlay.lights[0].intensity <= .291f);
+    for (auto fog : {std::uint16_t{0}, std::uint16_t{0x8000}}) {
+        low_fog_grids[0][3][3] = low_fog_grids[0][3][5] = fog;
+        overlay = capture();
+        CHECK(overlay.lights.empty() && water_at(overlay, 3, 3) == 0);
+        wildlife::notify_heavy_blast(84, 84, 120, 100);
+        CHECK(capture().smoke.empty());
+    }
+    low_fog_grids[0][3][3] = low_fog_grids[0][3][5] = 0x8001;
+    plant.operational_flags = 0; // Unfinished.
+    CHECK(capture().lights.size() == 1);
+    plant.operational_flags = 3; // Powered down.
+    CHECK(capture().lights.size() == 1);
+    plant.operational_flags = 1;
+
+    WEAPON_TYPE plasma{};
+    std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaCannon");
+    ANIM plasma_anim{};
+    std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr1_animation");
+    std::array<DISPLAY_ELEMENT, 12> bolts{};
+    std::array<PROJECTILE, 12> projectiles{};
+    for (std::size_t i = 0; i < projectiles.size(); ++i) {
+        bolts[i].x = bolts[i].y = 60;
+        Sortdisp_TurnOn(&bolts[i]);
+        projectiles[i].element = &bolts[i];
+        projectiles[i].type = &plasma;
+        projectiles[i].animation.type = &plasma_anim;
+        if (i + 1 < projectiles.size()) projectiles[i].next = &projectiles[i + 1];
+        atmosphere::notify_explosion_light(24, 60, 60);
+    }
+    projectile_head_storage = projectiles.data();
+    overlay = capture();
+    CHECK(overlay.lights.size() == 24);
+    for (std::size_t i = 0; i < 12; ++i) {
+        CHECK(overlay.lights[i].b == .20f);
+        CHECK(overlay.lights[i + 12].b == .25f);
+    }
+    projectile_head_storage = nullptr;
+
+    wildlife::notify_heavy_blast(60, 60, 9, 0);
+    CHECK(capture().smoke.empty());
+    wildlife::notify_heavy_blast(60, 60, 120, 100);
+    overlay = capture();
+    CHECK(overlay.smoke.size() >= 3 && overlay.smoke.size() <= 6);
+    const atmosphere::SmokePuff puff{{60.f, 60.f}, {10.f, -12.f}, 20., 3., .4f, 0.f};
+    const auto a = atmosphere::smoke_pose(puff, 20.);
+    const auto delayed = atmosphere::smoke_pose(puff, 20.14);
+    const auto rising = atmosphere::smoke_pose(puff, 20.25);
+    const auto full = atmosphere::smoke_pose(puff, 20.50);
+    const auto b = atmosphere::smoke_pose(puff, 21.);
+    const auto c = atmosphere::smoke_pose(puff, 22.);
+    const auto tail = atmosphere::smoke_pose(puff, 22.99);
+    CHECK(a && delayed && rising && full && b && c && tail && !atmosphere::smoke_pose(puff, 23.));
+    CHECK(a->center.x < b->center.x && b->center.x < c->center.x);
+    CHECK(a->center.y > b->center.y && b->center.y > c->center.y);
+    CHECK(a->radius == 14.f && a->radius < b->radius && b->radius < c->radius);
+    CHECK(a->opacity == 0.f && delayed->opacity == 0.f && rising->opacity > 0.f &&
+          rising->opacity < full->opacity && full->opacity < puff.peak);
+    CHECK(full->opacity > b->opacity && b->opacity > c->opacity && c->opacity > tail->opacity &&
+          tail->opacity < .00001f);
+    for (int i = 0; i < 20; ++i) wildlife::notify_heavy_blast(60, 60, 120, 100);
+    CHECK(capture().smoke.size() == atmosphere::smoke_capacity);
+    foliage::clear_cache();
+    CHECK(!visuals::has_composite_frame() && capture().smoke.empty());
+    wildlife::notify_heavy_blast(60, 60, 120, 100);
+    SetEnhancedVisuals(false);
+    CHECK(!capture().water && capture().smoke.empty());
+    SetEnhancedVisuals(true);
+    CHECK(capture().smoke.empty());
+
+    overlay_head() = nullptr;
+    building_head() = nullptr;
+    SetEnhancedVisuals(false);
+    Ovl_DeleteAllOverlayTypes();
+    Fog_Done();
+    Line_Closedown();
+    map_width() = map_height() = 0;
+    g_viewing_team = previous_team;
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
 }
 
 void check_bird_flights() {
@@ -853,10 +1344,10 @@ void check_bird_flights() {
     const auto sync_seed = random_sync_seed(), client_seed = random_non_sync_seed();
     constexpr Tree tree[]{ {100, 0, 20.f} };
     Scene startled(17);
-    startled.blast({0.f, 0.f}, 27, 0.);
+    startled.blast({0.f, 0.f}, .07f, 0.);
     startled.visit_trees(tree, .34);
     CHECK(startled.birds().empty());
-    startled.blast({0.f, 0.f}, 96, 1.);
+    startled.blast({0.f, 0.f}, 1.f, 1.);
     startled.visit_trees(tree, 1.47);
     CHECK(startled.birds().empty());
     startled.visit_trees(tree, 1.55);
@@ -868,18 +1359,18 @@ void check_bird_flights() {
     }
     startled.advance(4.5);
     CHECK(startled.birds().empty());
-    startled.blast({0.f, 0.f}, 96, 4.5);
+    startled.blast({0.f, 0.f}, 1.f, 4.5);
     startled.visit_trees(tree, 5.05);
     CHECK(startled.birds().empty());
     startled.advance(7.);
-    startled.blast({0.f, 0.f}, 96, 7.);
+    startled.blast({0.f, 0.f}, 1.f, 7.);
     startled.visit_trees(tree, 7.55);
     CHECK(startled.birds().size() >= 2);
 
     Scene crowded(17);
     std::array<Tree, 40> forest{};
     for (int i = 0; i < static_cast<int>(forest.size()); ++i) forest[i] = {120, i, 20.f};
-    crowded.blast({0.f, 0.f}, 96, 0.);
+    crowded.blast({0.f, 0.f}, 1.f, 0.);
     crowded.visit_trees(forest, .69);
     CHECK(crowded.birds().size() >= bird_capacity - 1 && crowded.birds().size() <= bird_capacity);
 
@@ -952,12 +1443,12 @@ void check_atmosphere() {
     CHECK(weather.particles().empty() && random_sync_seed() == sync && random_non_sync_seed() == client);
 
     const Point center{150.f, 112.f};
-    CHECK(explosion_shake(59, center, view, start).amplitude == 0.f);
-    const auto near = explosion_shake(160, center, view, start);
-    const auto edge = explosion_shake(160, {230.f, 112.f}, view, start);
+    CHECK(blast_shake(.34f, center, view, start).amplitude == 0.f);
+    const auto near = blast_shake(1.f, center, view, start);
+    const auto edge = blast_shake(1.f, {230.f, 112.f}, view, start);
     CHECK(near.amplitude == shake_cap && edge.amplitude > 0.f && edge.amplitude < near.amplitude);
-    CHECK(explosion_shake(160, {400.f, 112.f}, view, start).amplitude == 0.f);
-    CHECK(explosion_shake(60, center, view, start).amplitude < near.amplitude);
+    CHECK(blast_shake(1.f, {400.f, 112.f}, view, start).amplitude == 0.f);
+    CHECK(blast_shake(.35f, center, view, start).amplitude < near.amplitude);
     std::array<ShakeImpulse, 8> stack;
     stack.fill(near);
     bool moved_frame = false;
@@ -969,6 +1460,54 @@ void check_atmosphere() {
     }
     const auto finished = shake_offset(stack, start + .29);
     CHECK(moved_frame && finished.x == 0.f && finished.y == 0.f);
+}
+
+void check_weapon_blasts() {
+    using namespace wildlife;
+    constexpr GRAPH_CLIP_RECT view{0, 0, 600, 400};
+    constexpr Point origin{300.f, 200.f};
+    for (const auto& [damage, radius] : {std::pair{11, 8}, {14, 10}, {170, 8}, {0, 100}}) {
+        const auto power = weapon_blast_power(damage, radius);
+        Scene scene;
+        scene.blast(origin, power, 0.);
+        CHECK(power == 0.f && scene.waves().front().strength == 0.f);
+        CHECK(atmosphere::blast_shake(power, origin, view, 0.).amplitude == 0.f);
+    }
+    Scene tank;
+    const auto mild = weapon_blast_power(30, 20);
+    tank.blast(origin, mild, 0.);
+    CHECK(mild >= .08f && mild < .35f);
+    CHECK(tank.waves().front().strength > 0.f && tank.waves().front().strength < 1.f);
+    CHECK(atmosphere::blast_shake(mild, origin, view, 0.).amplitude == 0.f);
+    for (const auto& [damage, radius] : {std::pair{24, 20}, {20, 40}}) { // Triple Rail, Outrider
+        const auto power = weapon_blast_power(damage, radius);
+        CHECK(power >= .08f && atmosphere::blast_shake(power, origin, view, 0.).amplitude == 0.f);
+    }
+    for (const auto& [damage, radius] : {std::pair{30, 100}, {180, 100}, {650, 36}, {150, 70}}) {
+        const auto power = weapon_blast_power(damage, radius);
+        Scene scene;
+        scene.blast(origin, power, 0.);
+        const auto shake = atmosphere::blast_shake(power, origin, view, 0.);
+        CHECK(scene.waves().front().strength > 1.5f);
+        CHECK(shake.amplitude > 0.f && shake.amplitude <= atmosphere::shake_cap);
+        CHECK(std::hypot(shake.offset_at(.02).x, shake.offset_at(.02).y) <= atmosphere::shake_cap);
+    }
+
+    const auto moderate = foliage::soft_motion(0.f, {1.f, 1.f});
+    CHECK(moderate.x > .8f && moderate.x < 1.f);
+    for (const float sign : {-1.f, 1.f}) {
+        const auto motion = foliage::soft_motion(sign, {sign * 10.f, sign * 10.f});
+        const auto horizontal = foliage::bend_at(Kind::Tall, motion.x, 1.f);
+        const auto vertical = foliage::bend_at(Kind::Tall, motion.y, 1.f);
+        CHECK(std::abs(horizontal.shift) > 6.f && std::abs(horizontal.shift) < 6.6f);
+        CHECK(std::abs(vertical.shift) > 3.f && std::abs(vertical.shift) < 3.52f);
+        CHECK(std::abs(horizontal.angle) < 7.5f * std::numbers::pi_v<float> / 180.f);
+        for (const auto kind : {Kind::Low, Kind::Shadow}) {
+            const auto reduced = foliage::bend_at(kind, motion.x, 1.f);
+            CHECK(std::abs(reduced.shift) < std::abs(horizontal.shift));
+            CHECK(std::abs(reduced.angle) < std::abs(horizontal.angle));
+        }
+    }
 }
 
 void check_motion() {
@@ -1148,6 +1687,11 @@ int main(int argc, char** argv) {
     check_isolated_fog();
     check_fog_display(fog_file.string().c_str());
     check_blasts();
+    check_building_assembly();
+    check_projectile_glows();
+    check_water_smoke_and_ambient(assets / "dark/deftxt/Build.txt");
+    check_stock_water(assets, fog_file.parent_path());
+    check_weapon_blasts();
     check_blast_origins();
     check_bird_flights();
     check_atmosphere();

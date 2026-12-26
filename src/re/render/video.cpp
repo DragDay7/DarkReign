@@ -35,7 +35,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -602,28 +601,26 @@ bool present_locked(bool pace_flip, std::string* error = nullptr) {
             return false;
         }
     }
-    auto draw_viewport = g_sdl.viewport;
+    video_gl::WorldShake shake{};
     if (!::dk::enhanced_visuals) {
         g_sdl.overlay = {};
-    } else if (g_sdl.overlay.gameplay) {
-        // The stored viewport still drives cursor mapping and input.
-        const auto shake = atmosphere::presentation_shake();
-        draw_viewport.x += static_cast<int>(std::lround(shake.x * draw_viewport.w / g_sdl.frame_width));
-        draw_viewport.y += static_cast<int>(std::lround(shake.y * draw_viewport.h / g_sdl.frame_height));
+    } else if (g_sdl.overlay.gameplay && g_sdl.overlay.mask) {
+        const auto offset = atmosphere::presentation_shake();
+        shake = {g_sdl.viewport, g_sdl.drawable_height, offset.x, offset.y};
     }
     if (g_sdl.overlay.mask) {
         std::string overlay_error;
-        if (!g_sdl.presenter.PrepareOverlay(g_sdl.overlay, overlay_error)) {
+        if (!g_sdl.presenter.PrepareOverlay(g_sdl.overlay, overlay_error, shake.active())) {
             if (detail) *detail = overlay_error;
             return false;
         }
     }
     const bool drawn = indexed
         ? g_sdl.presenter.DrawIndexed(g_sdl.primary_buffer.data(), g_sdl.palette_argb.data(),
-                                      g_sdl.palette_dirty, draw_viewport, g_sdl.drawable_height, detail)
-        : g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), draw_viewport, g_sdl.drawable_height, detail);
+                                      g_sdl.palette_dirty, g_sdl.viewport, g_sdl.drawable_height, detail)
+        : g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), g_sdl.viewport, g_sdl.drawable_height, detail);
     if (indexed && drawn) g_sdl.palette_dirty = false;
-    if (drawn && g_sdl.overlay.mask) g_sdl.presenter.DrawOverlay(g_sdl.overlay);
+    if (drawn && g_sdl.overlay.mask) g_sdl.presenter.DrawOverlay(g_sdl.overlay, shake);
     if (!drawn || !g_sdl.presenter.Swap(detail)) {
         if (detail == &g_sdl.startup_present_error) g_sdl.startup_present_failed = true;
         return false;

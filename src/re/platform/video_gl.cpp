@@ -735,7 +735,7 @@ struct OverlayApi {
 #define CORE(name) static constexpr auto name = &::name;
     CORE(glGetError) CORE(glGenTextures) CORE(glDeleteTextures) CORE(glBindTexture)
     CORE(glTexParameteri) CORE(glPixelStorei) CORE(glTexImage2D) CORE(glTexSubImage2D)
-    CORE(glEnable) CORE(glDisable) CORE(glBlendFunc) CORE(glDrawArrays)
+    CORE(glEnable) CORE(glDisable) CORE(glScissor) CORE(glBlendFunc) CORE(glDrawArrays)
 #undef CORE
     bool load(std::string& error) {
 #define LOAD(type, name) \
@@ -795,6 +795,7 @@ auto make_overlay_noise() {
 constexpr char overlay_prefix[] = "#version 120\n#define COORD\n";
 #else
 constexpr char overlay_prefix[] = R"GLSL(#version 100
+#define OVERLAY_GLES
 precision mediump float;
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 #define COORD highp
@@ -814,16 +815,50 @@ void main() {
 }
 )GLSL";
 
-constexpr char overlay_fragment[] = R"GLSL(
+constexpr char world_sampling[] = R"GLSL(
 varying COORD vec2 v_uv;
-uniform sampler2D u_mask, u_fog, u_noise;
+uniform sampler2D u_mask;
+uniform COORD vec2 u_clip_size, u_shake;
+uniform sampler2D u_frame;
+uniform COORD vec2 u_clip_origin, u_frame_size;
+#ifdef OVERLAY_GLES
+uniform sampler2D u_palette;
+uniform int u_indexed;
+#endif
+
+COORD vec2 world_uv() {
+    if (u_shake == vec2(0.0)) return v_uv;
+    COORD vec2 half_texel = 0.5 / u_clip_size;
+    COORD vec2 shifted = clamp(v_uv - u_shake, half_texel, 1.0 - half_texel);
+    // Keep pixels around an in-world UI element stationary when the shifted
+    // sample would otherwise pick up the UI itself.
+    return texture2D(u_mask, shifted).r < 0.5 ? v_uv : shifted;
+}
+
+vec3 frame_rgb(COORD vec2 uv) {
+    // Read a texel center, including when the base frame uses linear filtering.
+    COORD vec2 p = min(floor(uv * u_clip_size), u_clip_size - 1.0);
+    vec4 c = texture2D(u_frame, (u_clip_origin + p + 0.5) / u_frame_size);
+#ifdef OVERLAY_GLES
+    if (u_indexed != 0)
+        c = texture2D(u_palette, vec2((c.r * 255.0 + 0.5) / 256.0, 0.5));
+    return c.bgr;
+#else
+    return c.rgb;
+#endif
+}
+)GLSL";
+
+constexpr char overlay_fragment[] = R"GLSL(
+uniform sampler2D u_fog, u_noise, u_water;
 uniform COORD vec2 u_inv_noise_period;
-uniform COORD vec2 u_clip_size, u_fog_origin, u_fog_size, u_world, u_map, u_sky_min, u_sky_max;
+uniform COORD vec2 u_fog_origin, u_fog_size, u_world, u_map, u_sky_min, u_sky_max;
 uniform COORD vec2 u_cloud_broad, u_cloud_detail, u_mist_broad, u_mist_detail;
+uniform COORD vec2 u_water_origin, u_water_size, u_wave_a, u_wave_b;
 
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
-    COORD vec2 p = v_uv * u_clip_size;
+    COORD vec2 p = world_uv() * u_clip_size;
     COORD vec2 noise_p = p * u_inv_noise_period;
     COORD vec2 fog_pos = (p - u_fog_origin) / 24.0;
     vec2 fog = vec2(0.0);
@@ -853,18 +888,34 @@ void main() {
     }
     float dim = fog.x * (0.61 - 0.07 * mist);
     float alpha = mix(cloud + (1.0 - cloud) * dim, 1.0, fog.y);
-    if (alpha <= 0.0) discard;
     // Stack the three layers as premultiplied terms, then blend straight alpha.
     vec3 shadow = vec3(0.0, 2.0, 6.0) / 255.0;
     vec3 slate = vec3(0.0, 2.0, 7.0) / 255.0;
     vec3 rgb = mix(cloud * shadow * (1.0 - dim) + dim * slate, dark, fog.y);
+    if (u_water_size.x > 0.0 && fog.y < 0.95 &&
+        all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
+        float water = texture2D(u_water, (p - u_water_origin) / (24.0 * u_water_size)).r;
+        if (water > 0.05) {
+            float a = texture2D(u_noise, noise_p / vec2(67.0, 28.0) + u_wave_a).r;
+            float b = texture2D(u_noise, noise_p / vec2(39.0, 53.0) + u_wave_b).a;
+            float wave = 0.6 * a + 0.4 * b;
+            float sun = (1.0 - cloud) * (1.0 - fog.x) * (1.0 - fog.y);
+            float ripple = smoothstep(0.45, 0.66, wave);
+            float glint = smoothstep(0.58, 0.75, wave);
+            float shimmer = smoothstep(0.05, 0.95, water) * sun * (0.045 * ripple + 0.14 * glint);
+            rgb = mix(rgb, mix(vec3(0.34, 0.62, 0.76), vec3(0.78, 0.91, 0.99), glint), shimmer);
+            alpha += (1.0 - alpha) * shimmer;
+        }
+    }
+    if (alpha <= 0.0) discard;
     gl_FragColor = vec4(rgb / alpha, alpha);
 }
 )GLSL";
 
 constexpr std::array overlay_uniform_names{
     "u_clip_size", "u_fog_origin", "u_fog_size", "u_world", "u_map", "u_sky_min", "u_sky_max",
-    "u_cloud_broad", "u_cloud_detail", "u_mist_broad", "u_mist_detail"};
+    "u_cloud_broad", "u_cloud_detail", "u_mist_broad", "u_mist_detail",
+    "u_water_origin", "u_water_size", "u_wave_a", "u_wave_b"};
 
 constexpr char light_vertex[] = R"GLSL(
 attribute vec2 a_position;
@@ -880,22 +931,39 @@ void main() {
 )GLSL";
 
 constexpr char light_fragment[] = R"GLSL(
-varying COORD vec2 v_uv;
 varying COORD vec2 v_radial;
-uniform sampler2D u_mask, u_fog;
-uniform COORD vec2 u_clip_size, u_fog_origin, u_fog_size;
+uniform sampler2D u_fog, u_noise;
+uniform COORD vec2 u_fog_origin, u_fog_size, u_radial_scale;
 uniform vec2 u_rg, u_b_intensity;
+uniform vec2 u_smoke; // Enabled flag, scrolling noise phase.
 void main() {
-    float falloff = 1.0 - dot(v_radial, v_radial);
+    COORD vec2 uv = world_uv();
+    COORD vec2 radial = v_radial;
+    if (u_shake != vec2(0.0)) radial += (uv - v_uv) * u_radial_scale;
+    float falloff = 1.0 - dot(radial, radial);
     if (falloff <= 0.0 || texture2D(u_mask, v_uv).r < 0.5) discard;
-    COORD vec2 cell = (v_uv * u_clip_size - u_fog_origin) / 24.0;
+    COORD vec2 cell = (uv * u_clip_size - u_fog_origin) / 24.0;
     float shroud = 0.0;
     if (all(greaterThanEqual(cell, vec2(0.0))) && all(lessThan(cell, u_fog_size - 1.0))) {
         shroud = smoothstep(0.15, 0.70, texture2D(u_fog, (cell + 0.5) / u_fog_size).a);
         if (shroud >= 0.95) discard;
     }
-    gl_FragColor = vec4(u_rg, u_b_intensity.x,
-                        u_b_intensity.y * falloff * falloff * (1.0 - shroud));
+    float alpha = u_b_intensity.y * falloff * falloff * (1.0 - shroud);
+    if (u_smoke.x > 0.5) {
+        float luma = dot(frame_rgb(uv), vec3(0.2126, 0.7152, 0.0722));
+        float terrain = 1.0 - smoothstep(0.55, 0.85, luma);
+        float billow = texture2D(u_noise, radial * 0.24 + vec2(u_smoke.y, -u_smoke.y * 0.6)).r;
+        float density = mix(0.36, 1.0, smoothstep(0.22, 0.77, billow));
+        alpha *= density * density * terrain;
+    }
+    gl_FragColor = vec4(u_rg, u_b_intensity.x, alpha);
+}
+)GLSL";
+
+constexpr char shake_fragment[] = R"GLSL(
+void main() {
+    if (texture2D(u_mask, v_uv).r < 0.5) discard;
+    gl_FragColor = vec4(frame_rgb(world_uv()), 1.0);
 }
 )GLSL";
 
@@ -905,8 +973,8 @@ GLuint compile_overlay_shader(const OverlayApi& api, GLenum kind, const char* bo
         error = "Could not create enhanced overlay shader";
         return 0;
     }
-    const char* sources[]{overlay_prefix, body};
-    api.glShaderSource(shader, 2, sources, nullptr);
+    const char* sources[]{overlay_prefix, kind == GL_FRAGMENT_SHADER ? world_sampling : "", body};
+    api.glShaderSource(shader, 3, sources, nullptr);
     api.glCompileShader(shader);
     GLint good{};
     api.glGetShaderiv(shader, GL_COMPILE_STATUS, &good);
@@ -955,19 +1023,24 @@ struct OverlayResources {
 #endif
     GLuint program{};
     GLuint noise{};
-    GLint position{}, uv{};
+    GLint position{}, uv{}, shake_offset{};
     std::array<GLint, overlay_uniform_names.size()> uniforms{};
     struct {
         GLuint program{};
         GLint position{}, uv{}, radial{}, clip_size{}, fog_origin{}, fog_size{}, rg{}, b_intensity{};
+        GLint shake_offset{}, radial_scale{}, smoke{}, clip_origin{}, frame_size{}, indexed{};
     } lights;
+    struct {
+        GLuint program{};
+        GLint position{}, uv{}, clip_size{}, clip_origin{}, frame_size{}, shake_offset{}, indexed{};
+    } shake;
     struct Texture {
         GLuint id{};
         int width{}, height{};
-    } mask, fog;
+    } mask, fog, water;
 };
 
-bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& error) {
+bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& error, bool shaking) {
     if (overlay_failed_) return false;
     if (!context_ || SDL_GL_GetCurrentContext() != context_) return false;
     const auto fail = [&] {
@@ -991,12 +1064,14 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         if (!program) return fail();
         overlay_->position = api.glGetAttribLocation(program, "a_position");
         overlay_->uv = api.glGetAttribLocation(program, "a_uv");
+        overlay_->shake_offset = api.glGetUniformLocation(program, "u_shake");
         for (std::size_t i = 0; i < overlay_uniform_names.size(); ++i)
             overlay_->uniforms[i] = api.glGetUniformLocation(program, overlay_uniform_names[i]);
         api.glUseProgram(program);
         api.glUniform1i(api.glGetUniformLocation(program, "u_mask"), 1);
         api.glUniform1i(api.glGetUniformLocation(program, "u_fog"), 2);
         api.glUniform1i(api.glGetUniformLocation(program, "u_noise"), 3);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_water"), 5);
         api.glUniform2f(api.glGetUniformLocation(program, "u_inv_noise_period"),
                         1.f / noise_period, 1.f / noise_period);
         api.glUseProgram(0);
@@ -1008,7 +1083,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
     const auto& api = *gles_;
 #endif
     auto& lights = overlay_->lights;
-    if (!overlay.lights.empty() && !lights.program) {
+    if ((!overlay.lights.empty() || !overlay.smoke.empty()) && !lights.program) {
         const auto program = lights.program = make_overlay_program(api, light_vertex, light_fragment, error);
         if (!program) return fail();
         lights.position = api.glGetAttribLocation(program, "a_position");
@@ -1019,9 +1094,39 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         lights.fog_size = api.glGetUniformLocation(program, "u_fog_size");
         lights.rg = api.glGetUniformLocation(program, "u_rg");
         lights.b_intensity = api.glGetUniformLocation(program, "u_b_intensity");
+        lights.shake_offset = api.glGetUniformLocation(program, "u_shake");
+        lights.radial_scale = api.glGetUniformLocation(program, "u_radial_scale");
+        lights.smoke = api.glGetUniformLocation(program, "u_smoke");
+        lights.clip_origin = api.glGetUniformLocation(program, "u_clip_origin");
+        lights.frame_size = api.glGetUniformLocation(program, "u_frame_size");
         api.glUseProgram(program);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_frame"), 0);
         api.glUniform1i(api.glGetUniformLocation(program, "u_mask"), 1);
         api.glUniform1i(api.glGetUniformLocation(program, "u_fog"), 2);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_noise"), 3);
+#ifndef _WIN32
+        lights.indexed = api.glGetUniformLocation(program, "u_indexed");
+        api.glUniform1i(api.glGetUniformLocation(program, "u_palette"), 4);
+#endif
+        api.glUseProgram(0);
+    }
+    if (shaking && !overlay_->shake.program) {
+        auto& shake = overlay_->shake;
+        const auto program = shake.program = make_overlay_program(api, overlay_vertex, shake_fragment, error);
+        if (!program) return fail();
+        shake.position = api.glGetAttribLocation(program, "a_position");
+        shake.uv = api.glGetAttribLocation(program, "a_uv");
+        shake.clip_size = api.glGetUniformLocation(program, "u_clip_size");
+        shake.clip_origin = api.glGetUniformLocation(program, "u_clip_origin");
+        shake.frame_size = api.glGetUniformLocation(program, "u_frame_size");
+        shake.shake_offset = api.glGetUniformLocation(program, "u_shake");
+        api.glUseProgram(program);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_frame"), 0);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_mask"), 1);
+#ifndef _WIN32
+        shake.indexed = api.glGetUniformLocation(program, "u_indexed");
+        api.glUniform1i(api.glGetUniformLocation(program, "u_palette"), 4);
+#endif
         api.glUseProgram(0);
     }
     if (!overlay_->noise) {
@@ -1060,14 +1165,16 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         return texture.id && api.glGetError() == GL_NO_ERROR;
     };
     if (!allocate(overlay_->mask, GL_TEXTURE1, GL_NEAREST, GL_LUMINANCE, overlay.clip.w, overlay.clip.h) ||
-        !allocate(overlay_->fog, GL_TEXTURE2, GL_LINEAR, GL_LUMINANCE_ALPHA, overlay.fog_width, overlay.fog_height)) {
+        !allocate(overlay_->fog, GL_TEXTURE2, GL_LINEAR, GL_LUMINANCE_ALPHA, overlay.fog_width, overlay.fog_height) ||
+        (overlay.water && !allocate(overlay_->water, GL_TEXTURE5, GL_LINEAR, GL_LUMINANCE,
+                                    overlay.water_width, overlay.water_height))) {
         error = "Could not allocate enhanced overlay textures";
         return fail();
     }
     return true;
 }
 
-void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
+void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& shake) {
 #ifdef _WIN32
     const auto& api = overlay_->api;
     constexpr int unpack_alignment = 4;
@@ -1090,13 +1197,72 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
     api.glBindTexture(GL_TEXTURE_2D, overlay_->fog.id);
     api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, overlay.fog_width, overlay.fog_height,
                         GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, overlay.fog);
+    if (overlay.water) {
+        api.glActiveTexture(GL_TEXTURE5);
+        api.glBindTexture(GL_TEXTURE_2D, overlay_->water.id);
+        api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, overlay.water_width, overlay.water_height,
+                           GL_LUMINANCE, GL_UNSIGNED_BYTE, overlay.water);
+    }
     api.glActiveTexture(GL_TEXTURE3);
     api.glBindTexture(GL_TEXTURE_2D, overlay_->noise);
-    api.glUseProgram(overlay_->program);
-    const auto& u = overlay_->uniforms;
     const auto set_vec2 = [&](GLint location, int x, int y) {
         api.glUniform2f(location, static_cast<float>(x), static_cast<float>(y));
     };
+    bool shaking = false;
+    if (shake.active() && overlay_->shake.program) {
+        const auto drawable_edge = [](int pixel, int origin, int extent, int logical) {
+            return origin + static_cast<int>(std::ceil(static_cast<double>(pixel) * extent / logical - .5));
+        };
+        const auto& view = shake.viewport;
+        const int x0 = drawable_edge(clip.x, view.x, view.w, width_);
+        const int x1 = drawable_edge(clip.x + clip.w, view.x, view.w, width_);
+        const int y0 = drawable_edge(clip.y, view.y, view.h, height_);
+        const int y1 = drawable_edge(clip.y + clip.h, view.y, view.h, height_);
+        if (x1 > x0 && y1 > y0) {
+            api.glEnable(GL_SCISSOR_TEST);
+            api.glScissor(x0, shake.drawable_height - y1, x1 - x0, y1 - y0);
+            shaking = true;
+        }
+    }
+    const float shake_x = shaking ? shake.x : 0.f, shake_y = shaking ? shake.y : 0.f;
+    const float u_shift = shake_x / clip.w, v_shift = shake_y / clip.h;
+    const bool sample_frame = shaking || !overlay.smoke.empty();
+#ifndef _WIN32
+    const bool indexed = frame_format_ == FrameFormat::Indexed8;
+#endif
+    if (sample_frame) {
+        // Smoke and shake both read the existing, unmodified frame.
+        api.glActiveTexture(GL_TEXTURE0);
+        api.glBindTexture(GL_TEXTURE_2D, texture_);
+#ifndef _WIN32
+        if (indexed) {
+            api.glActiveTexture(GL_TEXTURE4);
+            api.glBindTexture(GL_TEXTURE_2D, palette_texture_);
+        }
+#endif
+        api.glActiveTexture(GL_TEXTURE3);
+    }
+    if (shaking) {
+        const auto& program = overlay_->shake;
+        api.glUseProgram(program.program);
+#ifndef _WIN32
+        api.glUniform1i(program.indexed, indexed);
+#endif
+        set_vec2(program.clip_size, clip.w, clip.h);
+        set_vec2(program.clip_origin, clip.x, clip.y);
+        set_vec2(program.frame_size, width_, height_);
+        api.glUniform2f(program.shake_offset, u_shift, v_shift);
+        api.glEnableVertexAttribArray(program.position);
+        api.glEnableVertexAttribArray(program.uv);
+        api.glVertexAttribPointer(program.position, 2, GL_FLOAT, GL_FALSE, 0, positions);
+        api.glVertexAttribPointer(program.uv, 2, GL_FLOAT, GL_FALSE, 0, uv);
+        api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        api.glDisableVertexAttribArray(program.position);
+        api.glDisableVertexAttribArray(program.uv);
+    }
+    api.glUseProgram(overlay_->program);
+    api.glUniform2f(overlay_->shake_offset, u_shift, v_shift);
+    const auto& u = overlay_->uniforms;
     const auto vec = [&](std::size_t i, int x, int y) { set_vec2(u[i], x, y); };
     vec(0, clip.w, clip.h);
     vec(1, overlay.fog_origin.x, overlay.fog_origin.y);
@@ -1117,6 +1283,13 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
     const double mx = overlay.mist_origin.x, my = overlay.mist_origin.y, time = overlay.mist_seconds;
     phase(9, (mx - 6. * time) / 132., (my - 2. * time) / 132.);
     phase(10, (mx - 10. * time) / 61. + 17.4, (my - 3. * time) / 61. - 9.2);
+    vec(12, overlay.water ? overlay.water_width : 0, overlay.water ? overlay.water_height : 0);
+    if (overlay.water) {
+        vec(11, overlay.water_origin.x, overlay.water_origin.y);
+        const double seconds = overlay.cloud_seconds, wx = overlay.world_origin.x, wy = overlay.world_origin.y;
+        phase(13, (wx + 14. * seconds) / 67., (wy - 6. * seconds) / 28.);
+        phase(14, (wx - 9. * seconds) / 39. + 21., (wy + 13. * seconds) / 53. - 34.);
+    }
     api.glEnable(GL_BLEND);
     api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     api.glEnableVertexAttribArray(overlay_->position);
@@ -1126,41 +1299,59 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
     api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     api.glDisableVertexAttribArray(overlay_->position);
     api.glDisableVertexAttribArray(overlay_->uv);
-    if (!overlay.lights.empty()) {
-        // The shroud/UI tests in the light shader keep this additive pass
-        // confined to visible world pixels, even though fog was drawn first.
+    if (!overlay.lights.empty() || !overlay.smoke.empty()) {
+        // Smoke and lights share clipped radial geometry and fog/UI masking.
         const auto& lights = overlay_->lights;
         api.glUseProgram(lights.program);
-        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        api.glUniform2f(lights.shake_offset, u_shift, v_shift);
         set_vec2(lights.clip_size, clip.w, clip.h);
         set_vec2(lights.fog_origin, overlay.fog_origin.x, overlay.fog_origin.y);
         set_vec2(lights.fog_size, overlay.fog_width, overlay.fog_height);
+        if (!overlay.smoke.empty()) {
+            set_vec2(lights.clip_origin, clip.x, clip.y);
+            set_vec2(lights.frame_size, width_, height_);
+#ifndef _WIN32
+            api.glUniform1i(lights.indexed, indexed);
+#endif
+        }
         api.glEnableVertexAttribArray(lights.position);
         api.glEnableVertexAttribArray(lights.uv);
         api.glEnableVertexAttribArray(lights.radial);
         const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
-        for (const auto& light : overlay.lights) {
-            if (light.radius <= 0.f || light.intensity <= 0.f) continue;
-            const float x0 = std::max(0.f, light.x - light.radius);
-            const float y0 = std::max(0.f, light.y - light.radius);
-            const float x1 = std::min(static_cast<float>(clip.w), light.x + light.radius);
-            const float y1 = std::min(static_cast<float>(clip.h), light.y + light.radius);
-            if (x1 <= x0 || y1 <= y0) continue;
+        const auto draw_quad = [&](float x, float y, float radius, float r, float g, float b, float intensity) {
+            if (radius <= 0.f || intensity <= 0.f) return;
+            // Cover both positions where UI masking may suppress the displacement.
+            const float x0 = std::max(0.f, x - radius + std::min(0.f, shake_x));
+            const float y0 = std::max(0.f, y - radius + std::min(0.f, shake_y));
+            const float x1 = std::min(static_cast<float>(clip.w), x + radius + std::max(0.f, shake_x));
+            const float y1 = std::min(static_cast<float>(clip.h), y + radius + std::max(0.f, shake_y));
+            if (x1 <= x0 || y1 <= y0) return;
             const float xl = screen_x(clip.x + x0), xr = screen_x(clip.x + x1);
             const float yt = screen_y(clip.y + y0), yb = screen_y(clip.y + y1);
             const GLfloat quad[]{xl, yt, xl, yb, xr, yt, xr, yb};
             const GLfloat mask_uv[]{x0 * inv_w, y0 * inv_h, x0 * inv_w, y1 * inv_h,
                                     x1 * inv_w, y0 * inv_h, x1 * inv_w, y1 * inv_h};
-            const float inv = 1.f / light.radius;
-            const float dl = (x0 - light.x) * inv, dr = (x1 - light.x) * inv;
-            const float dt = (y0 - light.y) * inv, db = (y1 - light.y) * inv;
+            const float inv = 1.f / radius;
+            const float dl = (x0 - x) * inv, dr = (x1 - x) * inv;
+            const float dt = (y0 - y) * inv, db = (y1 - y) * inv;
             const GLfloat radial[]{dl, dt, dl, db, dr, dt, dr, db};
-            api.glUniform2f(lights.rg, light.r, light.g);
-            api.glUniform2f(lights.b_intensity, light.b, light.intensity);
+            if (shaking) api.glUniform2f(lights.radial_scale, clip.w * inv, clip.h * inv);
+            api.glUniform2f(lights.rg, r, g);
+            api.glUniform2f(lights.b_intensity, b, intensity);
             api.glVertexAttribPointer(lights.position, 2, GL_FLOAT, GL_FALSE, 0, quad);
             api.glVertexAttribPointer(lights.uv, 2, GL_FLOAT, GL_FALSE, 0, mask_uv);
             api.glVertexAttribPointer(lights.radial, 2, GL_FLOAT, GL_FALSE, 0, radial);
             api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        };
+        for (const auto& puff : overlay.smoke) {
+            api.glUniform2f(lights.smoke, 1.f, puff.phase);
+            draw_quad(puff.x, puff.y, puff.radius, .22f, .19f, .17f, puff.opacity);
+        }
+        if (!overlay.lights.empty()) {
+            api.glUniform2f(lights.smoke, 0.f, 0.f);
+            api.glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            for (const auto& light : overlay.lights)
+                draw_quad(light.x, light.y, light.radius, light.r, light.g, light.b, light.intensity);
         }
         api.glDisableVertexAttribArray(lights.position);
         api.glDisableVertexAttribArray(lights.uv);
@@ -1168,8 +1359,19 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
     api.glDisable(GL_BLEND);
+    if (shaking) api.glDisable(GL_SCISSOR_TEST);
     api.glUseProgram(0);
     api.glBindTexture(GL_TEXTURE_2D, 0);
+#ifndef _WIN32
+    if (sample_frame && indexed) {
+        api.glActiveTexture(GL_TEXTURE4);
+        api.glBindTexture(GL_TEXTURE_2D, 0);
+    }
+#endif
+    if (overlay.water) {
+        api.glActiveTexture(GL_TEXTURE5);
+        api.glBindTexture(GL_TEXTURE_2D, 0);
+    }
     api.glActiveTexture(GL_TEXTURE2);
     api.glBindTexture(GL_TEXTURE_2D, 0);
     api.glActiveTexture(GL_TEXTURE1);
@@ -1187,9 +1389,11 @@ void Presenter::ReleaseOverlayTextures() noexcept {
 #endif
     if (overlay_->mask.id) api.glDeleteTextures(1, &overlay_->mask.id);
     if (overlay_->fog.id) api.glDeleteTextures(1, &overlay_->fog.id);
+    if (overlay_->water.id) api.glDeleteTextures(1, &overlay_->water.id);
     if (overlay_->noise) api.glDeleteTextures(1, &overlay_->noise);
     overlay_->mask = {};
     overlay_->fog = {};
+    overlay_->water = {};
     overlay_->noise = 0;
 }
 
@@ -1199,9 +1403,11 @@ void Presenter::ReleaseOverlay(bool context_current) noexcept {
 #ifdef _WIN32
         if (overlay_->program) overlay_->api.glDeleteProgram(overlay_->program);
         if (overlay_->lights.program) overlay_->api.glDeleteProgram(overlay_->lights.program);
+        if (overlay_->shake.program) overlay_->api.glDeleteProgram(overlay_->shake.program);
 #else
         if (overlay_->program) gles_->glDeleteProgram(overlay_->program);
         if (overlay_->lights.program) gles_->glDeleteProgram(overlay_->lights.program);
+        if (overlay_->shake.program) gles_->glDeleteProgram(overlay_->shake.program);
 #endif
     }
     delete overlay_;

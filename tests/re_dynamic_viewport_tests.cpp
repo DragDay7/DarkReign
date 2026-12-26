@@ -6,6 +6,7 @@
 #include "core/dk_globals.h"
 #include "core/tactics.h"
 #include "world/fog.h"
+#include "render/enhanced_visuals.h"
 #include "render/font.h"
 #include "sim/gameplay_layout.h"
 #include "render/graph.h"
@@ -21,6 +22,7 @@
 #include "io/packman.h"
 #include "platform/mouse.h"
 #include "render/phaseeff.h"
+#include "render/sortdisp.h"
 #include "platform/sdl_video_options.h"
 #include "core/slist.h"
 #include "audio/sound.h"
@@ -704,6 +706,93 @@ bool CheckWorldRendering(TILE_BITMAP* bitmap, bool small_map, bool check_entitie
     return true;
 }
 
+bool CheckTallFoliageOrder(TILE_BITMAP* bitmap) {
+    constexpr int side = 32;
+    struct SolidSprite {
+        std::array<std::uint8_t, side * (side + 2)> pixels{};
+        std::uint32_t image_index{}, frame_geometry{};
+        SPRITE_SECTION section{0, 0, 65536, 1};
+        SPRITE_IMAGE image{};
+        SPRITE_HOTSPOT hotspot{};
+        SPRITE sprite{};
+
+        SolidSprite(std::uint8_t color, std::uint8_t hot_y) : hotspot{0, hot_y, 1} {
+            for (int y = 0; y < side; ++y) {
+                auto* row = pixels.data() + y * (side + 2);
+                row[1] = side;
+                std::fill_n(row + 2, side, color);
+            }
+            sprite.width = sprite.height = side;
+            sprite.frames = sprite.rotations = 1;
+            sprite.image_indices = &image_index;
+            sprite.frame_geometry = &frame_geometry;
+            sprite.section_data = &section;
+            sprite.image_data = &image;
+            sprite.hotspot_data = &hotspot;
+            sprite.pixels = pixels.data();
+        }
+    };
+    SolidSprite tree{42, 10}, body{84, 0}, turret{96, 0}, rock{32, 10}, shadow{7, 10};
+    ANIM shadow_animation{};
+    shadow_animation.sprite = &shadow.sprite;
+
+    constexpr GRAPH_CLIP_RECT clip{0, 32, 180, 110};
+    Sortdisp_Init();
+    const struct Teardown {
+        decltype(view_tile_coordinates) tile = view_tile_coordinates;
+        decltype(view_subtile_offset) offset = view_subtile_offset;
+        decltype(view_pixel_origin) pixel = view_pixel_origin;
+        const GRAPH_CLIP_RECT* clip = map_clip_rectangle;
+        GRAPH_DIRTY_GRID* dirty = map_dirty_grid;
+        bool enhanced = enhanced_visuals;
+        ~Teardown() {
+            visuals::discard_frame();
+            Sortdisp_FreeLists();
+            Ovl_DeleteAllOverlayTypes();
+            SetEnhancedVisuals(enhanced);
+            view_tile_coordinates = tile;
+            view_subtile_offset = offset;
+            view_pixel_origin = pixel;
+            map_clip_rectangle = clip;
+            map_dirty_grid = dirty;
+        }
+    } teardown;
+    view_tile_coordinates = view_subtile_offset = view_pixel_origin = {};
+    map_clip_rectangle = &clip;
+    map_dirty_grid = nullptr;
+    REQUIRE(Ovl_NrTypes() == 0);
+    auto* overlay = Ovl_NewType();
+    std::snprintf(overlay->lookup_name, sizeof(overlay->lookup_name), "tree1");
+    overlay->sprite = &tree.sprite;
+    overlay->secondary_animation = &shadow_animation;
+
+    // The tree is in raw-Y bucket 0; the body and its connected turret are in
+    // bucket 1. Its hotspot puts the tree in front despite the earlier bucket.
+    auto* tall = Sortdisp_AddElement(&tree.sprite, nullptr, 0, 0, 0, 24, 63, 2, 0);
+    auto* hull = Sortdisp_AddElement(&body.sprite, nullptr, 0, 0, 0, 24, 64, 3, 0);
+    auto* gun = Sortdisp_AddElement(&turret.sprite, hull, 0, 0, 0, 24, 64, 3, 0);
+    Sortdisp_AddElement(&rock.sprite, nullptr, 0, 0, 0, 80, 63, 2, 0);
+    Sortdisp_AddElement(&body.sprite, nullptr, 0, 0, 0, 80, 64, 3, 0);
+    Sortdisp_AddElement(&shadow.sprite, nullptr, 0, 0, 0, 128, 63, 2, 0);
+    Sortdisp_AddElement(&body.sprite, nullptr, 0, 0, 0, 128, 64, 3, 0);
+    const auto draw = [&] {
+        std::fill_n(bitmap->pixels, bitmap->width * bitmap->height, std::uint8_t{0});
+        Sortdisp_DisplayLists();
+    };
+    const auto pixel = [&](int x) { return bitmap->pixels[100 * bitmap->width + x]; };
+    SetEnhancedVisuals(false);
+    draw();
+    REQUIRE(pixel(40) == 96 && pixel(96) == 84 && pixel(144) == 84);
+    SetEnhancedVisuals(true);
+    draw();
+    REQUIRE(pixel(40) == 42 && pixel(96) == 84 && pixel(144) == 84);
+    REQUIRE(Sortdisp_GetLayer(tall) == 2 && Sortdisp_GetLayer(hull) == 3 && hull->connected_next == gun);
+    Sortdisp_UpdateXY(tall, 24, 53);
+    draw();
+    REQUIRE(pixel(40) == 96);
+    return true;
+}
+
 bool CheckBuildingExitPoint(TILE_BITMAP* bitmap) {
     constexpr int exit_zone_index = 0x61;
     const struct Teardown {
@@ -1064,6 +1153,7 @@ bool CheckFramebuffer() {
     Backbuf_Init();
     auto* const bitmap = Backbuf_GetBackbuffer();
     REQUIRE(bitmap && bitmap->width == 640 && bitmap->height == 480);
+    REQUIRE(CheckTallFoliageOrder(bitmap));
     REQUIRE(CheckBuildingExitPoint(bitmap));
     REQUIRE(CheckHudFillers(bitmap));
 

@@ -25,9 +25,20 @@ struct Point {
     int x{}, y{};
 };
 
+struct WorldShake {
+    Viewport viewport; // Stationary presentation viewport, in drawable pixels.
+    int drawable_height{};
+    float x{}, y{}; // World displacement in logical pixels.
+    bool active() const noexcept { return (x != 0.f || y != 0.f) && viewport.w > 0 && viewport.h > 0; }
+};
+
 struct LightQuad {
     float x{}, y{}, radius{}; // Logical pixels relative to the overlay clip.
     float r{}, g{}, b{}, intensity{};
+};
+
+struct SmokeQuad {
+    float x{}, y{}, radius{}, opacity{}, phase{}; // Overlay-local pixels; phase in noise UVs.
 };
 
 struct EnhancedOverlay {
@@ -42,6 +53,10 @@ struct EnhancedOverlay {
     Point mist_origin;
     double cloud_seconds{}, mist_seconds{};
     std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.
+    const std::uint8_t* water{};
+    int water_width{}, water_height{};
+    Point water_origin; // Top-left of the first tile relative to the clip.
+    std::span<const SmokeQuad> smoke;
     bool gameplay{};
 };
 
@@ -80,8 +95,8 @@ public:
     bool Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error = nullptr);
     bool DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
                      Viewport viewport, int drawable_height, std::string* error);
-    bool PrepareOverlay(const EnhancedOverlay& overlay, std::string& error);
-    void DrawOverlay(const EnhancedOverlay& overlay);
+    bool PrepareOverlay(const EnhancedOverlay& overlay, std::string& error, bool shaking = false);
+    void DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& shake = {});
     bool OverlayAvailable() const noexcept { return !overlay_failed_; }
     bool Swap(std::string* error = nullptr);
     int SwapInterval() const noexcept { return swap_interval_; }

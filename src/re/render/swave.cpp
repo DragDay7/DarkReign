@@ -234,8 +234,8 @@ void Swave_Construct(PROJECTILE* projectile) {
         node.frame = static_cast<std::uint16_t>(initial_frames()[(node.lane + (wave->node_count >> 1)) % 16]);
     }
     if (::dk::enhanced_visuals) {
-        wildlife::notify_shockwave(start_x, start_y);
-        atmosphere::notify_explosion(80, start_x, start_y);
+        wildlife::notify_heavy_blast(start_x, start_y, .75f);
+        atmosphere::notify_explosion_light(80, start_x, start_y);
     }
 }
 

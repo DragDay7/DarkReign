@@ -8,6 +8,7 @@
 #include "sim/endcond.h"
 #include "core/error.h"
 #include "render/expl.h"
+#include "render/enhanced_visuals.h"
 #include "world/fog.h"
 #include "audio/gamemsg.h"
 #include "ui/igievnt.h"
@@ -635,6 +636,10 @@ void Projectile_Explode(PROJECTILE* projectile) {
     int x = ftol_low_word(p.impact_x) / 24;
     ::dk::IGI_PlayEffectAtLocation(&view(p.type).impact_sound, x, y, -1);
     Weapon_ProcessHit(projectile);
+    if (::dk::enhanced_visuals && view(p.type).kind != 3) {
+        wildlife::notify_heavy_blast(ftol_low_word(p.impact_x), ftol_low_word(p.impact_y),
+                                     p.offense.base, p.offense.radius);
+    }
     if (view(p.type).explosion) {
         auto* sprite = p.element ? p.animation.sprite : nullptr;
         const int frame = p.element ? p.animation.display_frame : 0;
