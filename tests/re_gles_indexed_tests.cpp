@@ -1,4 +1,5 @@
 #include "core/dk_data.h"
+#include "core/dk_globals.h"
 #include "platform/sdl_video_options.h"
 #include "platform/video_gl.h"
 #include "render/enhanced_visuals.h"
@@ -136,6 +137,31 @@ void test_indexed(HWND__* window) {
             "World pixel was not shrouded in true color");
     expect(seq, {dark, pack(1, 5), pack(127, 5), pack(127, 5)}, 1, GL_NEAREST);
     require(!visuals::has_composite_frame(), "Gameplay capture survived presentation");
+
+    // Exercise the real gameplay capture and light program over Indexed8.
+    map_width() = map_height() = 32;
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    fog_visibility_enabled = fog_shroud_enabled = 0;
+    require(Video_LockOffScreen() == 0, "Point light frame lock failed");
+    world = Video_OffScreenPtr();
+    bitmap.pixels = world;
+    std::fill_n(world, width * height, std::uint8_t{127});
+    const GRAPH_CLIP_RECT light_clip{0, 0, 240, 144};
+    visuals::record_sky({}, 0, 0, map_width() * 24, map_height() * 24, 0.);
+    visuals::record_gameplay(0);
+    atmosphere::notify_explosion(24, 2, 100);
+    atmosphere::notify_explosion(24, 215, 100);
+    visuals::capture_world(bitmap, light_clip);
+    world[100 * width + 215] = 1;
+    seq = frame.sequence;
+    require(Video_UnlockOffScreen() == 0 && Video_BlitOffScreen() == 0 && Video_FlipPages() == 0,
+            "Point light frame flip failed");
+    const auto lit = frame.pixels[0];
+    require(((lit >> 16U) & 255U) > ((pack(127, 5) >> 16U) & 255U) + 32, "Point light was not additive");
+    expect(seq, {lit, pack(1, 5), pack(127, 5), pack(127, 5)}, 1, GL_NEAREST);
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
+    map_width() = map_height() = 0;
     SetEnhancedVisuals(false);
     flip(true);
 

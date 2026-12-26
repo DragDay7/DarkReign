@@ -272,6 +272,7 @@ int Expl_MakeExplosion(EXPLOSION_REF* reference, EXPLOSION_TYPE* type, PART* par
     if (::dk::enhanced_visuals && type && (!part || !explosion->terminate)) {
         const auto origin = explosion->position;
         wildlife::notify_explosion(*type, origin.x, origin.y);
+        atmosphere::notify_explosion(wildlife::explosion_size(*type), origin.x, origin.y);
     }
     valid(reference);
     return 1;

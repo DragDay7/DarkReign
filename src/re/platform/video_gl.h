@@ -3,6 +3,7 @@
 #include "render/video_display.h"
 
 #include <cstdint>
+#include <span>
 #include <string>
 #ifdef DARKREIGN_PORTMASTER
 #include <optional>
@@ -24,6 +25,11 @@ struct Point {
     int x{}, y{};
 };
 
+struct LightQuad {
+    float x{}, y{}, radius{}; // Logical pixels relative to the overlay clip.
+    float r{}, g{}, b{}, intensity{};
+};
+
 struct EnhancedOverlay {
     Viewport clip;
     const std::uint8_t* mask{};
@@ -35,6 +41,8 @@ struct EnhancedOverlay {
     Viewport sky_clip;      // Local to the overlay clip; empty disables clouds
     Point mist_origin;
     double cloud_seconds{}, mist_seconds{};
+    std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.
+    bool gameplay{};
 };
 
 struct OverlayResources;

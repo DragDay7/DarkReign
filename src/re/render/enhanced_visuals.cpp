@@ -5,6 +5,7 @@
 #include "render/expl.h"
 #include "render/graph.h"
 #include "render/graph_blit.h"
+#include "render/sortdisp.h"
 #include "world/fog.h"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <numbers>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace dk {
@@ -267,6 +269,7 @@ void invalidate_cache() { cache().type_count = -1; }
 
 void clear_cache() {
     wildlife::reset();
+    if (::dk::enhanced_visuals) atmosphere::reset();
     auto& state = cache();
     state.sprites.clear();
     state.decoded.clear();
@@ -673,6 +676,242 @@ void draw_birds(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID
 
 } // namespace wildlife
 
+namespace atmosphere {
+namespace {
+
+constexpr std::size_t light_capacity = 24, projectile_capacity = 12;
+constexpr double shake_duration = .28;
+std::array<LightPulse, light_capacity> pulses{};
+std::array<ShakeImpulse, 8> shakes{};
+std::array<video_gl::LightQuad, light_capacity> light_quads{};
+std::size_t next_pulse{}, next_shake{};
+Weather weather;
+std::optional<Biome> active_biome;
+
+struct WeatherStyle {
+    std::size_t count;
+    float dx, dy, wind, opacity;
+    int r, g, b;
+};
+constexpr WeatherStyle styles[]{
+    {},
+    {40,  7.f, 19.f, 13.f, .67f, 232, 247, 255}, // Snow
+    {32, 27.f,  2.f, 18.f, .34f, 214, 174, 117}, // Sand
+    {32,  3.f, -5.f,  6.f, .50f, 222, 237, 129}, // Pollen
+    {36,  5.f, -6.f,  8.f, .47f, 139, 227, 231}, // Spores
+};
+
+float wrap(float value, float origin, float extent) {
+    if (value >= origin && value < origin + extent) return value;
+    const float relative = std::fmod(value - origin, extent);
+    const float wrapped = origin + (relative < 0.f ? relative + extent : relative);
+    return wrapped < origin + extent ? wrapped : origin;
+}
+
+bool visible(float x, float y, int team) {
+    if (team < 0 || team >= 9 || x < 0.f || y < 0.f || x >= map_width() * 24.f || y >= map_height() * 24.f)
+        return false;
+    return (!fog_visibility_enabled && !fog_shroud_enabled) ||
+        (low_fog_grids[team] && Fog_Visible(static_cast<int>(x) / 24, static_cast<int>(y) / 24, team));
+}
+
+std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int world_y, int width, int height) {
+    std::size_t count = 0;
+    const auto emit = [&](const Light& light, float intensity) {
+        const float x = light.origin.x - world_x, y = light.origin.y - world_y;
+        if (x + light.radius <= 0.f || x - light.radius >= width ||
+            y + light.radius <= 0.f || y - light.radius >= height ||
+            !visible(light.origin.x, light.origin.y, team)) return;
+        light_quads[count++] = {x, y, light.radius, light.r, light.g, light.b, intensity};
+    };
+    const double now = visual_seconds();
+    // Reserve room for moving glows without allowing them to replace blast pulses.
+    for (std::size_t i = 0; i < pulses.size() && count < light_capacity - projectile_capacity; ++i) {
+        const auto& pulse = pulses[(next_pulse + pulses.size() - 1 - i) % pulses.size()];
+        const float intensity = pulse.intensity_at(now);
+        if (intensity > 0.f) emit(pulse.light, intensity);
+    }
+
+    const auto limit = count + projectile_capacity;
+    for (auto* projectile = projectile_head_storage; projectile && count < limit; projectile = projectile->next) {
+        if (!projectile->element || !Sortdisp_CheckOn(projectile->element)) continue;
+        int x{}, y{};
+        Sortdisp_GetXY(projectile->element, &x, &y);
+        if (x < world_x || x >= world_x + width || y < world_y || y >= world_y + height) continue;
+        emit({{static_cast<float>(x), static_cast<float>(y)}, 34.f, 1.f, .72f, .32f, .25f}, .25f);
+    }
+    return {light_quads.data(), count};
+}
+
+} // namespace
+
+float LightPulse::intensity_at(double now) const {
+    const double age = now - start;
+    if (age < 0. || age >= duration) return 0.f;
+    const float t = static_cast<float>(age / duration);
+    // Exponential afterglow with a zero-slope tail at expiration.
+    return light.intensity * std::exp(-3.f * t) * (1.f - t) * (1.f - t);
+}
+
+std::optional<LightPulse> explosion_light(int size, Point origin, double now) {
+    if (size < 24) return std::nullopt;
+    const float scale = std::clamp((size - 24) / 104.f, 0.f, 1.f);
+    return LightPulse{{origin, std::lerp(55.f, 180.f, scale), 1.f, .58f, .20f,
+                       std::lerp(.42f, .86f, scale)}, now, std::lerp(.25, .55, static_cast<double>(scale))};
+}
+
+ShakeImpulse explosion_shake(int size, Point origin, const GRAPH_CLIP_RECT& view, double now) {
+    if (size < 60 || view.width <= 0 || view.height <= 0) return {};
+    const float x = (origin.x - (view.x + view.width * .5f)) / (view.width * .5f + 96.f);
+    const float y = (origin.y - (view.y + view.height * .5f)) / (view.height * .5f + 96.f);
+    const float proximity = std::clamp(1.f - std::max(std::abs(x), std::abs(y)), 0.f, 1.f);
+    const float size_scale = std::clamp((size - 60) / 96.f, 0.f, 1.f);
+    return {std::lerp(1.5f, shake_cap, size_scale) * proximity, now};
+}
+
+Point ShakeImpulse::offset_at(double now) const {
+    const double age = now - start;
+    if (amplitude <= 0.f || age < 0. || age >= shake_duration) return {};
+    const float t = static_cast<float>(age / shake_duration);
+    const float envelope = amplitude * std::exp(-3.f * t) * (1.f - t);
+    const float phase = t * (7.f * std::numbers::pi_v<float>);
+    return {envelope * std::sin(phase), .7f * envelope * std::sin(phase * 1.24f)};
+}
+
+Point shake_offset(std::span<const ShakeImpulse> impulses, double now) {
+    Point total;
+    for (const auto& impulse : impulses) {
+        const auto offset = impulse.offset_at(now);
+        total.x += offset.x;
+        total.y += offset.y;
+    }
+    const float length_squared = total.x * total.x + total.y * total.y;
+    if (length_squared > shake_cap * shake_cap) {
+        const float scale = shake_cap / std::sqrt(length_squared);
+        total.x *= scale;
+        total.y *= scale;
+    }
+    return total;
+}
+
+Point presentation_shake() {
+    return shake_offset(shakes, visual_seconds());
+}
+
+Biome detect_biome(std::string_view terrain, std::string_view palette) {
+    constexpr std::string_view names[]{"snow", "barren", "jungle", "alien"};
+    for (const auto source : {terrain, palette}) {
+        for (std::size_t i = 0; i < std::size(names); ++i) {
+            const auto match = std::search(source.begin(), source.end(), names[i].begin(), names[i].end(),
+                [](char c, char lower) { return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower; });
+            if (match != source.end()) return static_cast<Biome>(i + 1);
+        }
+    }
+    return Biome::None;
+}
+
+void Weather::advance(Biome biome, const GRAPH_CLIP_RECT& view, double now) {
+    if (biome == Biome::None || view.width <= 0 || view.height <= 0) {
+        biome_ = Biome::None;
+        count_ = 0;
+        return;
+    }
+    const auto& style = styles[static_cast<unsigned>(biome)];
+    const float left = static_cast<float>(view.x), top = static_cast<float>(view.y);
+    const float width = static_cast<float>(view.width), height = static_cast<float>(view.height);
+    if (biome_ != biome) {
+        biome_ = biome;
+        count_ = style.count;
+        // Deterministic, stratified placement; no game RNG or persistent seed.
+        for (std::size_t i = 0; i < count_; ++i) {
+            const float u = (i + .5f) / count_;
+            const float v = ((i * 13) % count_ + .5f) / count_;
+            particles_[i] = {{left + u * width, top + v * height},
+                             ((i * 7) % count_ + .5f) / count_, 2.f * std::numbers::pi_v<float> * v};
+        }
+        last_ = now;
+    }
+    const float dt = static_cast<float>(std::clamp(now - last_, 0., .1));
+    last_ = now;
+    const float wind = foliage::wind_at(view.x + view.width * .5, view.y + view.height * .5, now) * style.wind;
+    for (std::size_t i = 0; i < count_; ++i) {
+        auto& particle = particles_[i];
+        const float speed = .65f + .7f * particle.variation;
+        particle.position.x = wrap(particle.position.x + (style.dx + wind) * speed * dt, left, width);
+        particle.position.y = wrap(particle.position.y + style.dy * speed * dt, top, height);
+    }
+}
+
+void notify_explosion(int size, int x, int y) {
+    if (size < 24) return;
+    const Point origin{static_cast<float>(x), static_cast<float>(y)};
+    const double now = visual_seconds();
+    if (auto pulse = explosion_light(size, origin, now)) {
+        pulses[next_pulse] = *pulse;
+        next_pulse = (next_pulse + 1) % pulses.size();
+    }
+    if (size < 60 || !map_clip_rectangle || !visible(origin.x, origin.y, g_viewing_team)) return;
+    const auto& clip = *map_clip_rectangle;
+    const GRAPH_CLIP_RECT view{view_tile_coordinates.x * 24 + view_subtile_offset.x + clip.x,
+                               view_tile_coordinates.y * 24 + view_subtile_offset.y + clip.y - 32,
+                               clip.width, clip.height};
+    const auto impulse = explosion_shake(size, origin, view, now);
+    if (impulse.amplitude > 0.f) {
+        shakes[next_shake] = impulse;
+        next_shake = (next_shake + 1) % shakes.size();
+    }
+}
+
+void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                  int world_origin_x, int world_origin_y, int team, double now) {
+    const auto bounded = [](const auto& text) {
+        return std::string_view(text, std::find(std::begin(text), std::end(text), '\0') - std::begin(text));
+    };
+    if (!active_biome)
+        active_biome = detect_biome(bounded(scenario_paths.terrain_directory), bounded(tactics_save_state.map_palette));
+    const auto biome = *active_biome;
+    if (biome == Biome::None) return;
+    const int left = std::max(0, clip.x), top = std::max(0, clip.y);
+    const int right = std::min(dest.width, clip.x + clip.width);
+    const int bottom = std::min(dest.height, clip.y + clip.height);
+    weather.advance(biome, {world_origin_x + left, world_origin_y + top, right - left, bottom - top}, now);
+    const auto& style = styles[static_cast<unsigned>(biome)];
+    const auto point = [&](int x, int y, float alpha) {
+        if (x < left || x >= right || y < top || y >= bottom ||
+            !visible(static_cast<float>(x + world_origin_x), static_cast<float>(y + world_origin_y), team)) return;
+        auto& pixel = dest.pixels[y * dest.width + x];
+        const auto color = saved_video_palette[pixel];
+        const auto blend = [alpha](int from, int to) {
+            return static_cast<unsigned>(std::lerp(static_cast<float>(from), static_cast<float>(to), alpha)
+                                         * (31.f / 255.f) + .5f);
+        };
+        pixel = rgb555_palette_indices[rgb555_key(blend(color.red, style.r), blend(color.green, style.g),
+                                                 blend(color.blue, style.b))];
+        if (dirty) Graph_DirtyGridFill(dirty, x, y, 1, 1, 2);
+    };
+    const bool pulsing = biome == Biome::Jungle || biome == Biome::Alien;
+    for (const auto& particle : weather.particles()) {
+        const int x = static_cast<int>(particle.position.x - world_origin_x);
+        const int y = static_cast<int>(particle.position.y - world_origin_y);
+        const float pulse = pulsing ? .5f + .5f * std::sin(static_cast<float>(now) * 2.f + particle.phase) : 1.f;
+        if (pulse < .4f) continue;
+        const float alpha = style.opacity * pulse * (.72f + .28f * particle.variation);
+        point(x, y, alpha);
+        if (biome != Biome::Barren && particle.variation > .86f) point(x, y + 1, alpha * .65f);
+    }
+}
+
+void reset() {
+    pulses = {};
+    shakes = {};
+    light_quads = {};
+    weather = {};
+    active_biome.reset();
+    next_pulse = next_shake = 0;
+}
+
+} // namespace atmosphere
+
 namespace {
 void prepare_wildlife(double now) {
     wildlife::nearby_count = 0;
@@ -847,12 +1086,14 @@ struct EnhancedCompositeFrame {
     mist::View view{};
     const mist::FadeGrid* fog{};
     double mist_seconds{};
+    int gameplay_team = -1;
     bool active{};
 };
 
 // Gameplay capture and frame publication run on the window thread.
 EnhancedCompositeFrame frame;
 std::optional<SkyFrame> next_sky;
+int next_gameplay_team = -1;
 std::vector<std::uint8_t> ui_mask, fog_texels;
 
 GRAPH_CLIP_RECT target_clip(int width, int height, int pitch) {
@@ -1041,12 +1282,17 @@ void record_sky(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y,
     next_sky = SkyFrame{clip, origin_x, origin_y, map_width, map_height, seconds};
 }
 
+void record_gameplay(int team) { next_gameplay_team = team; }
+
+bool has_gameplay_frame() { return has_composite_frame() && frame.gameplay_team >= 0; }
+
 void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
                    mist::View view, const mist::FadeGrid* fog, double mist_seconds) {
     if (!::dk::enhanced_visuals) return;
     frame.active = false;
     frame.sky = next_sky;
     next_sky.reset();
+    frame.gameplay_team = std::exchange(next_gameplay_team, -1);
     const auto bounds = intersect(clip, {0, 0, world.width, world.height});
     if ((!frame.sky && !fog) || bounds.width <= 0 || bounds.height <= 0) return;
     frame.world_snapshot.resize(static_cast<std::size_t>(bounds.width) * bounds.height);
@@ -1070,6 +1316,7 @@ void discard_frame() {
     frame.sky.reset();
     frame.fog = nullptr;
     next_sky.reset();
+    next_gameplay_team = -1;
 }
 
 video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width, int height, int pitch) {
@@ -1096,6 +1343,9 @@ video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width
         overlay.map_size = {sky.map_width, sky.map_height};
         overlay.sky_clip = {cloud_clip.x - clip.x, cloud_clip.y - clip.y, cloud_clip.width, cloud_clip.height};
         overlay.cloud_seconds = sky.seconds;
+        if (has_gameplay_frame())
+            overlay.lights = atmosphere::collect_lights(frame.gameplay_team, overlay.world_origin.x,
+                                                         overlay.world_origin.y, clip.width, clip.height);
     }
     if (frame.fog) {
         const auto& view = frame.view;
@@ -1134,6 +1384,7 @@ void SetEnhancedVisuals(bool enabled) {
     if (enhanced_visuals == enabled) return;
     mist::reset();
     wildlife::reset();
+    atmosphere::reset();
     enhanced_visuals = enabled;
 }
 

@@ -465,6 +465,7 @@ void Fog_DisplaySmall(TILE_BITMAP* bitmap, int shade, int team) {
 void Fog_Done() {
     mist::reset();
     wildlife::reset();
+    if (::dk::enhanced_visuals) atmosphere::reset();
     if (!initialized()) return;
     for (unsigned team = 0; team < 9; ++team) {
         for (auto* rows : {&low_rows()[team], &high_rows()[team]}) {
@@ -485,6 +486,7 @@ void Fog_Done() {
 void Fog_Init(int, const char* filename, int shroud, int fog) {
     mist::reset();
     wildlife::reset();
+    if (::dk::enhanced_visuals) atmosphere::reset();
     trace_file() = original_data::str_005CE030;
     trace_line() = 0x503;
     ::dk::tlog(0x40, original_data::str_005CE050, shroud, fog);
@@ -643,6 +645,7 @@ bool Fog_ReadArchive(SaveReader& reader, FogArchive& archive) {
 
 void Fog_ApplyArchive(const FogArchive& archive) {
     mist::reset(); // A loaded game can replace fog without changing the map dimensions.
+    if (::dk::enhanced_visuals) atmosphere::reset();
     wildlife::reset();
     const auto width = static_cast<std::size_t>(map_width());
     std::size_t index = 0;

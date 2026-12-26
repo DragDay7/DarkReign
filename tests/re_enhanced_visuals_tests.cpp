@@ -5,6 +5,7 @@
 #ifndef _WIN32
 #include "platform/dk_platform_posix.h"
 #endif
+#include "platform/video_gl.h"
 #include "render/display.h"
 #include "render/enhanced_visuals.h"
 #include "render/expl.h"
@@ -696,6 +697,26 @@ void check_fog_display(const char* descriptor) {
     high_fog_grids[0][1][1] = 0;
     CHECK(!Fog_OpaqueShroudCovers(0, hidden)); // The previous opening has not faded back yet.
 
+    DISPLAY_ELEMENT visible_projectile{}, hidden_projectile{};
+    visible_projectile.x = visible_projectile.y = 12;
+    hidden_projectile.x = 36;
+    hidden_projectile.y = 12;
+    Sortdisp_TurnOn(&visible_projectile);
+    Sortdisp_TurnOn(&hidden_projectile);
+    PROJECTILE projectile{}, hidden_light{};
+    projectile.element = &visible_projectile;
+    projectile.next = &hidden_light;
+    hidden_light.element = &hidden_projectile;
+    projectile_head_storage = &projectile;
+    low_fog_grids[0][0][0] = 0x8001U;
+    visuals::record_sky(clip, 0, -32, map_pixels, map_pixels, 0.);
+    visuals::record_gameplay(0);
+    Fog_DisplayToBitmap(0, &bitmap);
+    const auto lit = visuals::prepare_overlay(pixels.data(), side, side, side);
+    CHECK(lit.lights.size() == 1 && lit.lights.front().x == 9.f && lit.lights.front().y == 11.f);
+    visuals::discard_frame();
+    projectile_head_storage = nullptr;
+
     for (int y = 0; y < map_tiles; ++y) std::fill_n(low_fog_grids[0][y], map_tiles, std::uint16_t{0x8001});
     check_legacy(false);
     SetEnhancedVisuals(true);
@@ -794,6 +815,20 @@ void check_blast_origins() {
     EXPLOSION_REF reference{};
     SetEnhancedVisuals(true);
     CHECK(Expl_MakeExplosion(&reference, &type, &part, 0, 0, 0, 0, 0, &sprite));
+    map_width() = map_height() = 32;
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    fog_visibility_enabled = fog_shroud_enabled = 0;
+    std::array<std::uint8_t, 64 * 64> pixels{};
+    constexpr GRAPH_CLIP_RECT clip{0, 0, 64, 64};
+    TILE_BITMAP bitmap{pixels.data(), 0, 64, 64};
+    const auto capture_lights = [&] {
+        visuals::record_sky(clip, 300, 220, 768, 768, 0.);
+        visuals::record_gameplay(0);
+        visuals::capture_world(bitmap, clip);
+        return visuals::prepare_overlay(pixels.data(), 64, 64, 64).lights;
+    };
+    const auto lights = capture_lights();
+    CHECK(lights.size() == 1 && lights.front().x == 20.f && lights.front().y == 20.f);
     const auto now = foliage::begin_frame().seconds + .35;
     const auto attached = wildlife::foliage_impulse(320, 305, now);
     CHECK(attached.x == 0.f && attached.y > 0.f);
@@ -804,6 +839,11 @@ void check_blast_origins() {
     const auto fixed = wildlife::foliage_impulse(325, 380, foliage::begin_frame().seconds + .35);
     CHECK(fixed.x > 0.f && fixed.y == 0.f);
     SetEnhancedVisuals(false);
+    CHECK(lights.front().intensity == 0.f);
+    CHECK(!visuals::has_composite_frame());
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
+    map_width() = map_height() = 0;
     Expl_Init();
     Ovl_DeleteAllOverlayTypes();
 }
@@ -866,6 +906,71 @@ void check_bird_flights() {
     CHECK(sync_seed == random_sync_seed() && client_seed == random_non_sync_seed());
 }
 
+void check_atmosphere() {
+    using namespace atmosphere;
+    constexpr double start = 10.;
+    CHECK(!explosion_light(23, {0, 0}, start));
+    const auto medium = explosion_light(24, {11, 13}, start);
+    const auto large = explosion_light(128, {17, 19}, start);
+    CHECK(medium && large && medium->light.origin.x == 11.f && large->light.origin.y == 19.f);
+    CHECK(medium->light.radius == 55.f && large->light.radius == 180.f);
+    CHECK(large->light.r > large->light.g && large->light.g > large->light.b);
+    CHECK(large->light.intensity > medium->light.intensity && large->duration > medium->duration);
+    for (const auto& pulse : {*medium, *large}) {
+        CHECK(pulse.intensity_at(start - .01) == 0.f && pulse.intensity_at(start) == pulse.light.intensity);
+        float previous = pulse.light.intensity;
+        for (int step = 1; step < 20; ++step) {
+            const auto intensity = pulse.intensity_at(start + pulse.duration * step / 20.);
+            CHECK(intensity > 0.f && intensity < previous);
+            previous = intensity;
+        }
+        CHECK(pulse.intensity_at(start + pulse.duration + .001) == 0.f);
+    }
+
+    CHECK(detect_biome("dark/terrain/SNOW", "") == Biome::Snow);
+    CHECK(detect_biome("BARREN", "") == Biome::Barren);
+    CHECK(detect_biome("terrain", "JUNGLE.PAL") == Biome::Jungle);
+    CHECK(detect_biome("alien", "snow") == Biome::Alien);
+    CHECK(detect_biome("temperate", "default") == Biome::None);
+    const auto sync = random_sync_seed(), client = random_non_sync_seed();
+    Weather weather;
+    constexpr GRAPH_CLIP_RECT view{120, 80, 60, 64}, moved{901, 1043, 60, 64};
+    for (const auto biome : {Biome::Snow, Biome::Barren, Biome::Jungle, Biome::Alien}) {
+        weather.advance(biome, view, start);
+        CHECK(weather.particles().size() >= 32 && weather.particles().size() <= 40);
+        const auto initial = weather.particles().front().position;
+        weather.advance(biome, view, start + .08);
+        const auto advanced = weather.particles().front().position;
+        CHECK(biome == Biome::Snow || biome == Biome::Barren ? advanced.y > initial.y : advanced.y < initial.y);
+        weather.advance(biome, moved, start + .16);
+        for (const auto& particle : weather.particles()) {
+            CHECK(particle.position.x >= moved.x && particle.position.x < moved.x + moved.width);
+            CHECK(particle.position.y >= moved.y && particle.position.y < moved.y + moved.height);
+        }
+    }
+    weather.advance(Biome::None, view, start + .2);
+    CHECK(weather.particles().empty() && random_sync_seed() == sync && random_non_sync_seed() == client);
+
+    const Point center{150.f, 112.f};
+    CHECK(explosion_shake(59, center, view, start).amplitude == 0.f);
+    const auto near = explosion_shake(160, center, view, start);
+    const auto edge = explosion_shake(160, {230.f, 112.f}, view, start);
+    CHECK(near.amplitude == shake_cap && edge.amplitude > 0.f && edge.amplitude < near.amplitude);
+    CHECK(explosion_shake(160, {400.f, 112.f}, view, start).amplitude == 0.f);
+    CHECK(explosion_shake(60, center, view, start).amplitude < near.amplitude);
+    std::array<ShakeImpulse, 8> stack;
+    stack.fill(near);
+    bool moved_frame = false;
+    for (int step = 0; step < 300; ++step) {
+        const auto offset = shake_offset(stack, start + step / 1000.);
+        const auto length = std::hypot(offset.x, offset.y);
+        CHECK(length <= shake_cap + .00001f);
+        moved_frame |= length > 1.f;
+    }
+    const auto finished = shake_offset(stack, start + .29);
+    CHECK(moved_frame && finished.x == 0.f && finished.y == 0.f);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -891,4 +996,5 @@ int main(int argc, char** argv) {
     check_blasts();
     check_blast_origins();
     check_bird_flights();
+    check_atmosphere();
 }

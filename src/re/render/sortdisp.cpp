@@ -499,6 +499,11 @@ void Sortdisp_DisplayLists(int fog_team) {
         } else {
             display_all_layers<false>();
         }
+        if (fog_team >= 0) {
+            atmosphere::draw_weather(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y - 32,
+                                     fog_team, wind.seconds);
+            visuals::record_gameplay(fog_team);
+        }
         // Screen row 32 is the top of the map view, as in sprite and fog drawing.
         visuals::record_sky(*clip_rect(), camera_x, camera_y - 32,
                             tile_origin(map_width()), tile_origin(map_height()), wind.seconds);

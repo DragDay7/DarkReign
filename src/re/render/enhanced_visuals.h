@@ -112,6 +112,57 @@ void draw_birds(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID
 
 } // namespace wildlife
 
+namespace atmosphere {
+
+using wildlife::Point;
+
+struct Light {
+    Point origin;
+    float radius{}, r{}, g{}, b{}, intensity{};
+};
+struct LightPulse {
+    Light light;
+    double start{}, duration{};
+    float intensity_at(double now) const;
+};
+std::optional<LightPulse> explosion_light(int size, Point origin, double now);
+
+struct ShakeImpulse {
+    float amplitude{};
+    double start{};
+    Point offset_at(double now) const;
+};
+constexpr float shake_cap = 2.5f;
+ShakeImpulse explosion_shake(int size, Point origin, const GRAPH_CLIP_RECT& world_view, double now);
+Point shake_offset(std::span<const ShakeImpulse> impulses, double now);
+Point presentation_shake();
+
+enum class Biome { None, Snow, Barren, Jungle, Alien };
+Biome detect_biome(std::string_view terrain, std::string_view palette);
+
+struct Particle {
+    Point position;
+    float variation{}, phase{};
+};
+class Weather {
+public:
+    void advance(Biome biome, const GRAPH_CLIP_RECT& world_view, double now);
+    std::span<const Particle> particles() const { return {particles_.data(), count_}; }
+
+private:
+    std::array<Particle, 40> particles_{};
+    Biome biome_ = Biome::None;
+    std::size_t count_{};
+    double last_{};
+};
+
+void notify_explosion(int size, int x, int y);
+void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                  int world_origin_x, int world_origin_y, int team, double now);
+void reset();
+
+} // namespace atmosphere
+
 namespace sky {
 
 float cloud_density(double world_x, double world_y, double seconds);
@@ -153,7 +204,9 @@ namespace visuals {
 
 // World coordinates at backbuffer pixel (0, 0); map dimensions are in pixels.
 void record_sky(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y,
-                int map_width, int map_height, double seconds);
+                 int map_width, int map_height, double seconds);
+void record_gameplay(int team);
+bool has_gameplay_frame();
 // The fog grid, if supplied, remains valid until this frame is presented or discarded.
 void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
                    mist::View view = {}, const mist::FadeGrid* fog = nullptr, double mist_seconds = 0.);

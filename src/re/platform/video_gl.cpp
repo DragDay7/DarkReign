@@ -866,6 +866,39 @@ constexpr std::array overlay_uniform_names{
     "u_clip_size", "u_fog_origin", "u_fog_size", "u_world", "u_map", "u_sky_min", "u_sky_max",
     "u_cloud_broad", "u_cloud_detail", "u_mist_broad", "u_mist_detail"};
 
+constexpr char light_vertex[] = R"GLSL(
+attribute vec2 a_position;
+attribute COORD vec2 a_uv;
+attribute vec2 a_radial;
+varying COORD vec2 v_uv;
+varying COORD vec2 v_radial;
+void main() {
+    gl_Position = vec4(a_position, 0.0, 1.0);
+    v_uv = a_uv;
+    v_radial = a_radial;
+}
+)GLSL";
+
+constexpr char light_fragment[] = R"GLSL(
+varying COORD vec2 v_uv;
+varying COORD vec2 v_radial;
+uniform sampler2D u_mask, u_fog;
+uniform COORD vec2 u_clip_size, u_fog_origin, u_fog_size;
+uniform vec2 u_rg, u_b_intensity;
+void main() {
+    float falloff = 1.0 - dot(v_radial, v_radial);
+    if (falloff <= 0.0 || texture2D(u_mask, v_uv).r < 0.5) discard;
+    COORD vec2 cell = (v_uv * u_clip_size - u_fog_origin) / 24.0;
+    float shroud = 0.0;
+    if (all(greaterThanEqual(cell, vec2(0.0))) && all(lessThan(cell, u_fog_size - 1.0))) {
+        shroud = smoothstep(0.15, 0.70, texture2D(u_fog, (cell + 0.5) / u_fog_size).a);
+        if (shroud >= 0.95) discard;
+    }
+    gl_FragColor = vec4(u_rg, u_b_intensity.x,
+                        u_b_intensity.y * falloff * falloff * (1.0 - shroud));
+}
+)GLSL";
+
 GLuint compile_overlay_shader(const OverlayApi& api, GLenum kind, const char* body, std::string& error) {
     const GLuint shader = api.glCreateShader(kind);
     if (!shader) {
@@ -885,6 +918,35 @@ GLuint compile_overlay_shader(const OverlayApi& api, GLenum kind, const char* bo
     return 0;
 }
 
+GLuint make_overlay_program(const OverlayApi& api, const char* vertex_source, const char* fragment_source,
+                            std::string& error) {
+    const auto vertex = compile_overlay_shader(api, GL_VERTEX_SHADER, vertex_source, error);
+    if (!vertex) return 0;
+    const auto fragment = compile_overlay_shader(api, GL_FRAGMENT_SHADER, fragment_source, error);
+    GLuint program{};
+    if (fragment) {
+        program = api.glCreateProgram();
+        if (program) {
+            api.glAttachShader(program, vertex);
+            api.glAttachShader(program, fragment);
+            api.glLinkProgram(program);
+        }
+        api.glDeleteShader(fragment);
+    }
+    api.glDeleteShader(vertex);
+    if (!fragment) return 0;
+    GLint linked{};
+    if (program) api.glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked) return program;
+    char log[1024]{};
+    if (program) {
+        api.glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+        api.glDeleteProgram(program);
+    }
+    error = std::string("Enhanced overlay link failed: ") + log;
+    return 0;
+}
+
 } // namespace
 
 struct OverlayResources {
@@ -895,6 +957,10 @@ struct OverlayResources {
     GLuint noise{};
     GLint position{}, uv{};
     std::array<GLint, overlay_uniform_names.size()> uniforms{};
+    struct {
+        GLuint program{};
+        GLint position{}, uv{}, radial{}, clip_size{}, fog_origin{}, fog_size{}, rg{}, b_intensity{};
+    } lights;
     struct Texture {
         GLuint id{};
         int width{}, height{};
@@ -921,29 +987,8 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #else
         const auto& api = *gles_;
 #endif
-        const auto vertex = compile_overlay_shader(api, GL_VERTEX_SHADER, overlay_vertex, error);
-        if (!vertex) return fail();
-        const auto fragment = compile_overlay_shader(api, GL_FRAGMENT_SHADER, overlay_fragment, error);
-        if (fragment) {
-            overlay_->program = api.glCreateProgram();
-            if (overlay_->program) {
-                api.glAttachShader(overlay_->program, vertex);
-                api.glAttachShader(overlay_->program, fragment);
-                api.glLinkProgram(overlay_->program);
-            }
-            api.glDeleteShader(fragment);
-        }
-        api.glDeleteShader(vertex);
-        if (!fragment) return fail();
-        GLint linked{};
-        if (overlay_->program) api.glGetProgramiv(overlay_->program, GL_LINK_STATUS, &linked);
-        if (!linked) {
-            char log[1024]{};
-            if (overlay_->program) api.glGetProgramInfoLog(overlay_->program, sizeof(log), nullptr, log);
-            error = std::string("Enhanced overlay link failed: ") + log;
-            return fail();
-        }
-        const auto program = overlay_->program;
+        const auto program = overlay_->program = make_overlay_program(api, overlay_vertex, overlay_fragment, error);
+        if (!program) return fail();
         overlay_->position = api.glGetAttribLocation(program, "a_position");
         overlay_->uv = api.glGetAttribLocation(program, "a_uv");
         for (std::size_t i = 0; i < overlay_uniform_names.size(); ++i)
@@ -962,6 +1007,23 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #else
     const auto& api = *gles_;
 #endif
+    auto& lights = overlay_->lights;
+    if (!overlay.lights.empty() && !lights.program) {
+        const auto program = lights.program = make_overlay_program(api, light_vertex, light_fragment, error);
+        if (!program) return fail();
+        lights.position = api.glGetAttribLocation(program, "a_position");
+        lights.uv = api.glGetAttribLocation(program, "a_uv");
+        lights.radial = api.glGetAttribLocation(program, "a_radial");
+        lights.clip_size = api.glGetUniformLocation(program, "u_clip_size");
+        lights.fog_origin = api.glGetUniformLocation(program, "u_fog_origin");
+        lights.fog_size = api.glGetUniformLocation(program, "u_fog_size");
+        lights.rg = api.glGetUniformLocation(program, "u_rg");
+        lights.b_intensity = api.glGetUniformLocation(program, "u_b_intensity");
+        api.glUseProgram(program);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_mask"), 1);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_fog"), 2);
+        api.glUseProgram(0);
+    }
     if (!overlay_->noise) {
         const auto texels = make_overlay_noise();
         api.glGenTextures(1, &overlay_->noise);
@@ -1015,10 +1077,10 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
 #endif
     constexpr GLfloat uv[]{0, 0, 0, 1, 1, 0, 1, 1};
     const auto& clip = overlay.clip;
-    const auto screen_x = [this](int x) { return 2.f * x / width_ - 1.f; };
-    const auto screen_y = [this](int y) { return 1.f - 2.f * y / height_; };
-    const float l = screen_x(clip.x), r = screen_x(clip.x + clip.w);
-    const float t = screen_y(clip.y), b = screen_y(clip.y + clip.h);
+    const auto screen_x = [this](float x) { return 2.f * x / width_ - 1.f; };
+    const auto screen_y = [this](float y) { return 1.f - 2.f * y / height_; };
+    const float l = screen_x(static_cast<float>(clip.x)), r = screen_x(static_cast<float>(clip.x + clip.w));
+    const float t = screen_y(static_cast<float>(clip.y)), b = screen_y(static_cast<float>(clip.y + clip.h));
     const GLfloat positions[]{l, t, l, b, r, t, r, b};
     api.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     api.glActiveTexture(GL_TEXTURE1);
@@ -1032,7 +1094,10 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
     api.glBindTexture(GL_TEXTURE_2D, overlay_->noise);
     api.glUseProgram(overlay_->program);
     const auto& u = overlay_->uniforms;
-    const auto vec = [&](std::size_t i, int x, int y) { api.glUniform2f(u[i], static_cast<float>(x), static_cast<float>(y)); };
+    const auto set_vec2 = [&](GLint location, int x, int y) {
+        api.glUniform2f(location, static_cast<float>(x), static_cast<float>(y));
+    };
+    const auto vec = [&](std::size_t i, int x, int y) { set_vec2(u[i], x, y); };
     vec(0, clip.w, clip.h);
     vec(1, overlay.fog_origin.x, overlay.fog_origin.y);
     vec(2, overlay.fog_width, overlay.fog_height);
@@ -1061,6 +1126,47 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay) {
     api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     api.glDisableVertexAttribArray(overlay_->position);
     api.glDisableVertexAttribArray(overlay_->uv);
+    if (!overlay.lights.empty()) {
+        // The shroud/UI tests in the light shader keep this additive pass
+        // confined to visible world pixels, even though fog was drawn first.
+        const auto& lights = overlay_->lights;
+        api.glUseProgram(lights.program);
+        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        set_vec2(lights.clip_size, clip.w, clip.h);
+        set_vec2(lights.fog_origin, overlay.fog_origin.x, overlay.fog_origin.y);
+        set_vec2(lights.fog_size, overlay.fog_width, overlay.fog_height);
+        api.glEnableVertexAttribArray(lights.position);
+        api.glEnableVertexAttribArray(lights.uv);
+        api.glEnableVertexAttribArray(lights.radial);
+        const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
+        for (const auto& light : overlay.lights) {
+            if (light.radius <= 0.f || light.intensity <= 0.f) continue;
+            const float x0 = std::max(0.f, light.x - light.radius);
+            const float y0 = std::max(0.f, light.y - light.radius);
+            const float x1 = std::min(static_cast<float>(clip.w), light.x + light.radius);
+            const float y1 = std::min(static_cast<float>(clip.h), light.y + light.radius);
+            if (x1 <= x0 || y1 <= y0) continue;
+            const float xl = screen_x(clip.x + x0), xr = screen_x(clip.x + x1);
+            const float yt = screen_y(clip.y + y0), yb = screen_y(clip.y + y1);
+            const GLfloat quad[]{xl, yt, xl, yb, xr, yt, xr, yb};
+            const GLfloat mask_uv[]{x0 * inv_w, y0 * inv_h, x0 * inv_w, y1 * inv_h,
+                                    x1 * inv_w, y0 * inv_h, x1 * inv_w, y1 * inv_h};
+            const float inv = 1.f / light.radius;
+            const float dl = (x0 - light.x) * inv, dr = (x1 - light.x) * inv;
+            const float dt = (y0 - light.y) * inv, db = (y1 - light.y) * inv;
+            const GLfloat radial[]{dl, dt, dl, db, dr, dt, dr, db};
+            api.glUniform2f(lights.rg, light.r, light.g);
+            api.glUniform2f(lights.b_intensity, light.b, light.intensity);
+            api.glVertexAttribPointer(lights.position, 2, GL_FLOAT, GL_FALSE, 0, quad);
+            api.glVertexAttribPointer(lights.uv, 2, GL_FLOAT, GL_FALSE, 0, mask_uv);
+            api.glVertexAttribPointer(lights.radial, 2, GL_FLOAT, GL_FALSE, 0, radial);
+            api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+        api.glDisableVertexAttribArray(lights.position);
+        api.glDisableVertexAttribArray(lights.uv);
+        api.glDisableVertexAttribArray(lights.radial);
+        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
     api.glDisable(GL_BLEND);
     api.glUseProgram(0);
     api.glBindTexture(GL_TEXTURE_2D, 0);
@@ -1092,8 +1198,10 @@ void Presenter::ReleaseOverlay(bool context_current) noexcept {
         ReleaseOverlayTextures();
 #ifdef _WIN32
         if (overlay_->program) overlay_->api.glDeleteProgram(overlay_->program);
+        if (overlay_->lights.program) overlay_->api.glDeleteProgram(overlay_->lights.program);
 #else
         if (overlay_->program) gles_->glDeleteProgram(overlay_->program);
+        if (overlay_->lights.program) gles_->glDeleteProgram(overlay_->lights.program);
 #endif
     }
     delete overlay_;

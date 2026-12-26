@@ -182,6 +182,30 @@ bool OverlayReadback(Context& context, int drawable_height) {
     REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
     context.DrawOverlay(overlay);
     REQUIRE(read_cloud() == shadow_color && glGetError() == GL_NO_ERROR);
+
+    // Clip a light at the top-left world edge; mask out the UI there and
+    // check both the falloff and the unlit corner outside the circle.
+    constexpr unsigned unlit = 0x503020;
+    pixels.fill(0xFF000000U | unlit);
+    overlay.sky_clip = {};
+    constexpr LightQuad light{2.5f, 2.5f, 8.f, 1.f, .5f, .25f, .5f};
+    overlay.lights = {&light, 1};
+    if (!context.PrepareOverlay(overlay, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return false;
+    }
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(pixel(5, 4, 0xD07040, 1));
+    REQUIRE(pixel(9, 4, 0x985432, 1));
+    REQUIRE(pixel(3, 2, unlit) && pixel(12, 11, unlit));
+    constexpr std::uint8_t opaque_fog[]{0, 255, 0, 255, 0, 255, 0, 255};
+    overlay.fog = opaque_fog;
+    overlay.fog_width = overlay.fog_height = 2;
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(pixel(5, 4, 0x07090D, 3) && !glIsEnabled(GL_BLEND));
     return true;
 }
 
