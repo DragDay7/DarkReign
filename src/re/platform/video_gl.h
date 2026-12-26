@@ -48,9 +48,10 @@ struct SmokeQuad {
 
 inline constexpr std::size_t blast_capacity = 32;
 struct BlastQuad {
+    enum Kind { Dome, Shockwave, HeatHaze, VortexShockwave };
     float x{}, y{}, radius_x{}, radius_y{}; // Clip-local logical pixels.
     float age{}, seed{}; // Normalized age and tileable noise phase.
-    int kind{}; // 0: fireball dome; 1: ground shockwave.
+    Kind kind{};
     float intensity{};
 };
 

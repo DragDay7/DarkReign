@@ -1047,15 +1047,17 @@ void check_battlefield_effects() {
     CHECK(building_head() == target && capture().lights.empty() && wildlife::active_waves().empty());
     Build_DoDamaged(target, 0);
     auto overlay = capture();
-    CHECK(!building_head() && overlay.lights.size() == 1 && overlay.blasts.size() == 2);
+    CHECK(!building_head() && overlay.lights.size() == 1 && overlay.blasts.size() == 3);
     CHECK(overlay.lights[0].x == 79.f && overlay.lights[0].y == 67.f && overlay.lights[0].strict_fog);
     CHECK(overlay.lights[0].intensity < .40f);
     CHECK(overlay.smoke.empty() && overlay.battlefield.empty());
     const auto& ring = overlay.blasts[0];
-    const auto& dome = overlay.blasts[1];
-    CHECK(ring.kind == 1 && ring.x == 79.f && ring.y == 67.f);
+    const auto& haze = overlay.blasts[1];
+    const auto& dome = overlay.blasts[2];
+    CHECK(ring.kind == video_gl::BlastQuad::Shockwave && ring.x == 79.f && ring.y == 67.f);
     CHECK(std::abs(ring.radius_y / ring.radius_x - .65f) < .001f);
-    CHECK(dome.kind == 0 && dome.x == 79.f && dome.y <= 67.f);
+    CHECK(haze.kind == video_gl::BlastQuad::HeatHaze && haze.x == 79.f && haze.y < 67.f);
+    CHECK(dome.kind == video_gl::BlastQuad::Dome && dome.x == 79.f && dome.y <= 67.f);
     CHECK(std::abs(dome.radius_y / dome.radius_x - .78f) < .001f);
     CHECK(overlay.trails.size() >= 5 && overlay.trails.size() <= 7);
     for (const auto& ribbon : overlay.trails) {
@@ -1069,12 +1071,12 @@ void check_battlefield_effects() {
     CHECK(wildlife::active_waves()[0].radius >= 120.f && wildlife::active_waves()[0].radius <= 170.f);
     std::this_thread::sleep_for(std::chrono::milliseconds(205));
     overlay = capture();
-    CHECK(overlay.blasts.size() == 2);
+    CHECK(overlay.blasts.size() == 3);
     const auto peak_radius = [](const video_gl::BlastQuad& quad, float initial) {
         const float growth = quad.age * (2.f - quad.age);
         return initial + (quad.radius_x - initial) / growth;
     };
-    const float tiny_dome_radius = peak_radius(overlay.blasts[1], 10.f);
+    const float tiny_dome_radius = peak_radius(overlay.blasts[2], 10.f);
     const float tiny_ring_radius = peak_radius(overlay.blasts[0], 8.f);
     CHECK(tiny_dome_radius >= 24.f && tiny_dome_radius <= 32.f);
     CHECK(tiny_ring_radius >= 35.f && tiny_ring_radius <= 50.f);
@@ -1092,7 +1094,8 @@ void check_battlefield_effects() {
     body.sprite.width = 24;
     Build_DoDamaged(make_building(), 0);
     overlay = capture();
-    CHECK(overlay.blasts.size() == 1 && overlay.blasts[0].kind == 0);
+    CHECK(overlay.blasts.size() == 2 && overlay.blasts[0].kind == video_gl::BlastQuad::HeatHaze &&
+          overlay.blasts[1].kind == video_gl::BlastQuad::Dome);
     reset();
 
     std::snprintf(type.name, sizeof(type.name), "HQ");
@@ -1103,12 +1106,15 @@ void check_battlefield_effects() {
     Build_DoDamaged(make_building(), 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(205));
     overlay = capture();
-    CHECK(overlay.blasts.size() == 4);
+    CHECK(overlay.blasts.size() == 5);
     const auto& pressure = overlay.blasts[0];
-    const auto& main = overlay.blasts[1];
-    const auto& first = overlay.blasts[2];
-    const auto& second = overlay.blasts[3];
-    CHECK(pressure.kind == 1 && main.kind == 0 && first.kind == 0 && second.kind == 0);
+    const auto& hq_haze = overlay.blasts[1];
+    const auto& main = overlay.blasts[2];
+    const auto& first = overlay.blasts[3];
+    const auto& second = overlay.blasts[4];
+    CHECK(pressure.kind == video_gl::BlastQuad::Shockwave && hq_haze.kind == video_gl::BlastQuad::HeatHaze &&
+          main.kind == video_gl::BlastQuad::Dome && first.kind == video_gl::BlastQuad::Dome &&
+          second.kind == video_gl::BlastQuad::Dome);
     CHECK(main.x == 115.f && first.x < main.x && second.x > main.x);
     CHECK(main.age > first.age && first.age > second.age);
     CHECK(main.seed != first.seed && first.seed != second.seed && main.seed != second.seed);
@@ -1119,8 +1125,8 @@ void check_battlefield_effects() {
     const auto flagship_shake = atmosphere::presentation_shake();
     CHECK(std::hypot(flagship_shake.x, flagship_shake.y) > 0.f);
 
-    // Flood the independent vehicle pools while the HQ still has four active shader quads.
-    const std::array building_seeds{pressure.seed, main.seed, first.seed, second.seed};
+    // Flood the independent vehicle pools while the HQ still has five active shader quads.
+    const std::array building_seeds{pressure.seed, hq_haze.seed, main.seed, first.seed, second.seed};
     UNIT_TYPE flood_type{};
     flood_type.mass = 10;
     flood_type.max_hp = 1200;
@@ -1131,9 +1137,9 @@ void check_battlefield_effects() {
     flood_vehicle.pixel_y = 140;
     for (int i = 0; i < 40; ++i) atmosphere::notify_unit_destroyed(flood_vehicle);
     overlay = capture();
-    CHECK(overlay.blasts.size() == 12 && overlay.blasts.size() <= video_gl::blast_capacity);
-    for (std::size_t i = 0; i < building_seeds.size(); ++i)
-        CHECK(overlay.blasts[i].seed == building_seeds[i]);
+    CHECK(overlay.blasts.size() == 13 && overlay.blasts.size() <= video_gl::blast_capacity);
+    for (const float seed : building_seeds)
+        CHECK(std::ranges::any_of(overlay.blasts, [&](const auto& q) { return q.seed == seed; }));
     CHECK(overlay.lights[0].x == 115.f);
 
     reset();
@@ -1380,11 +1386,12 @@ void check_battlefield_effects() {
     projectile.x = projectile.y = 96.f;
     VORTEX_Create(&projectile);
     overlay = capture();
-    CHECK(overlay.lights.size() == 4 && rings(overlay) == 3 && overlay.battlefield.size() >= 19);
+    CHECK(overlay.lights.size() == 4 && rings(overlay) == 2 && overlay.battlefield.size() >= 18);
+    CHECK(overlay.blasts.size() == 1 && overlay.blasts[0].kind == video_gl::BlastQuad::VortexShockwave);
     CHECK(std::ranges::all_of(overlay.battlefield, &video_gl::LightQuad::additive));
     CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].origin.x == 96.f);
     for (int i = 0; i < 12; ++i) notify_vortex(96.f, 96.f);
-    CHECK(rings(capture()) == 8);
+    CHECK(capture().blasts.size() == 13);
     VORTEX_Done();
 
     teams()[0].unit_head = nullptr;

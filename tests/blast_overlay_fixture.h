@@ -17,7 +17,7 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     constexpr Viewport view{2, 2, width, height}, clip{2, 3, 48, 40};
     using Pixel = std::array<std::uint8_t, 4>;
     using Image = std::array<Pixel, clip.w * clip.h>;
-    constexpr std::uint32_t color = 0xFF604838;
+    constexpr std::uint32_t color = 0xFF604838, marker = 0xFFF0D0B0;
     constexpr Pixel base{0x60, 0x48, 0x38, 255};
     std::array<std::uint32_t, width * height> argb{};
     argb.fill(color);
@@ -26,7 +26,18 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     indices.fill(19);
     std::array<std::uint32_t, 256> palette{};
     palette[19] = color;
+    palette[20] = marker;
 #endif
+    const auto paint_rect = [&](int x0, int y0, int x1, int y1, std::uint32_t c, std::uint8_t idx) {
+        (void)idx;
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) {
+                argb[(clip.y + y) * width + clip.x + x] = c;
+#ifndef _WIN32
+                indices[(clip.y + y) * width + clip.x + x] = idx;
+#endif
+            }
+    };
     std::array<std::uint8_t, clip.w * clip.h> mask{};
     mask.fill(255);
     std::array<std::uint8_t, 8> terrain{0, 255, 0, 255, 0, 255, 0, 255};
@@ -70,8 +81,8 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
         return ok;
     };
 
-    BlastQuad dome{22.5f, 20.5f, 12.f, 9.36f, .20f, .27f, 0, 1.f};
-    BlastQuad ring{24.5f, 20.5f, 20.f, 13.f, .25f, .61f, 1, 1.f};
+    BlastQuad dome{22.5f, 20.5f, 12.f, 9.36f, .20f, .27f, BlastQuad::Dome, 1.f};
+    BlastQuad ring{24.5f, 20.5f, 20.f, 13.f, .25f, .61f, BlastQuad::Shockwave, 1.f};
     Image early{}, changed{}, pressure{}, clipped{}, shaded{};
     overlay.blasts = {&dome, 1};
     if (!draw(early) || !check(at(early, 22, 20)[0] > base[0] + 80 && at(early, 25, 20)[0] > base[0] + 40 &&
@@ -88,20 +99,27 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
                                  "dome did not dissolve")) return false;
     dome.age = .20f;
 
+    // Place bright markers outside the refraction band so radial refraction pulls them inward.
+    paint_rect(0, 17, 7, 24, marker, 20);
+    paint_rect(41, 17, 48, 24, marker, 20);
+    paint_rect(21, 0, 28, 7, marker, 20);
     overlay.blasts = {&ring, 1};
-    if (!draw(pressure) || !check(at(pressure, 5, 20)[0] > base[0] + 25 &&
-                                  at(pressure, 43, 20)[0] > base[0] + 25 &&
-                                  at(pressure, 24, 8)[0] > base[0] + 10 &&
-                                  at(pressure, 24, 1) == base && at(pressure, 24, 20) == base,
-                                  "shockwave was not an oval with a hollow center")) return false;
+    if (!draw(pressure) || !check(at(pressure, 11, 20)[0] > base[0] + 25 &&
+                                  at(pressure, 38, 20)[0] > base[0] + 25 &&
+                                  at(pressure, 24, 11)[0] > base[0] + 15 &&
+                                  at(pressure, 24, 20) == base,
+                                  "shockwave did not refract as an oval with a hollow center")) return false;
     if (!draw(changed, {view, drawable_height, 3.f, -1.f}) ||
-        !check(std::abs(at(changed, 8, 19)[0] - at(pressure, 5, 20)[0]) <= 2,
+        !check(std::abs(at(changed, 14, 19)[0] - at(pressure, 11, 20)[0]) <= 3,
                "shockwave did not follow world shake")) return false;
 
     terrain[3] = 0; // Hard fog edge at x=24 with no soft shroud.
-    mask[20 * clip.w + 5] = 0;
-    if (!draw(clipped) || !check(at(clipped, 5, 20) == base && at(clipped, 43, 20) == base,
+    mask[20 * clip.w + 11] = 0;
+    if (!draw(clipped) || !check(at(clipped, 11, 20) == base && at(clipped, 38, 20) == base,
                                  "shockwave crossed the UI mask or hard fog")) return false;
+    paint_rect(0, 17, 7, 24, color, 19);
+    paint_rect(41, 17, 48, 24, color, 19);
+    paint_rect(21, 0, 28, 7, color, 19);
     overlay.blasts = {&dome, 1};
     mask[20 * clip.w + 22] = 0;
     if (!draw(clipped) || !check(at(clipped, 22, 20) == base && at(clipped, 25, 20) == base &&

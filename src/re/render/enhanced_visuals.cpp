@@ -26,6 +26,7 @@ namespace dk {
 namespace atmosphere {
 namespace {
 void queue_blast_shake(float power, int x, int y, double now);
+void queue_weapon_shockwave(float power, int x, int y, double now);
 void spawn_smoke(int x, int y, float power, double now);
 }
 }
@@ -1044,7 +1045,10 @@ void notify_heavy_blast(int x, int y, float power) {
     scene().blast(position({x, y, 0.f}), power, now);
     if (visible(x, y)) {
         atmosphere::spawn_smoke(x, y, power, now);
-        if (power >= .35f) atmosphere::queue_blast_shake(power, x, y, now);
+        if (power >= .35f) {
+            atmosphere::queue_blast_shake(power, x, y, now);
+            atmosphere::queue_weapon_shockwave(power, x, y, now);
+        }
     }
 }
 
@@ -1522,11 +1526,10 @@ bool intersects(Point center, float radius, const GRAPH_CLIP_RECT& view) {
 }
 
 struct DestructionBlast {
-    enum Kind { Dome, Shockwave };
     Point emitter, origin;
     double start{}, duration{};
     float initial_radius{}, final_radius{}, rise{}, seed{}, intensity{};
-    Kind kind{};
+    video_gl::BlastQuad::Kind kind{};
     int viewer = -1;
 };
 
@@ -1557,34 +1560,45 @@ struct DetonationLayer {
 
 struct Detonations {
     // Reserve the entire original building budget. A vehicle burst can never overwrite it.
-    static constexpr std::size_t vehicle_capacity = 8;
+    static constexpr std::size_t vehicle_capacity = 8, damage_haze_capacity = 8;
     DetonationLayer<video_gl::blast_capacity - vehicle_capacity, 64> buildings;
     DetonationLayer<vehicle_capacity, 36> vehicles;
+    std::array<video_gl::BlastQuad, damage_haze_capacity> damage_hazes{};
+    std::size_t damage_haze_count{};
+    int damage_haze_viewer = -1;
     std::array<video_gl::BlastQuad, video_gl::blast_capacity> quads{};
     std::array<std::array<video_gl::TrailVertex, 4>, destruction_debris_draw_cap> streaks{};
     std::array<video_gl::TrailRibbon, destruction_debris_draw_cap> ribbons{};
 
     std::span<const video_gl::BlastQuad> collect(const GRAPH_CLIP_RECT& view, int viewer, double now) {
         std::size_t count = 0;
-        const auto collect_layer = [&](const auto& layer) {
+        const auto collect_layer = [&](const auto& layer, bool domes) {
             const auto& pool = layer.pool;
-            for (std::size_t i = 0; i < pool.size(); ++i) {
+            for (std::size_t i = 0; i < pool.size() && count < quads.size(); ++i) {
                 const auto& blast = pool[(layer.next_blast + i) % pool.size()];
                 const double seconds = now - blast.start;
-                if (blast.viewer != viewer || seconds < 0. || seconds >= blast.duration ||
+                if ((blast.kind == video_gl::BlastQuad::Dome) != domes ||
+                    blast.viewer != viewer || seconds < 0. || seconds >= blast.duration ||
                     !visible(blast.emitter.x, blast.emitter.y, viewer)) continue;
                 const float age = static_cast<float>(seconds / blast.duration);
                 const float growth = 1.f - (1.f - age) * (1.f - age);
                 const float rx = std::lerp(blast.initial_radius, blast.final_radius, growth);
-                const float ry = rx * (blast.kind == DestructionBlast::Dome ? .78f : .65f);
+                const float aspect = domes ? .78f : blast.kind == video_gl::BlastQuad::HeatHaze ? 1.35f : .65f;
+                const float ry = rx * aspect;
                 const Point center{blast.origin.x, blast.origin.y - blast.rise * age};
                 if (!intersects(center, 1.16f * rx, 1.16f * ry, view)) continue;
                 quads[count++] = {center.x - view.x, center.y - view.y, rx, ry,
                                   age, blast.seed, blast.kind, blast.intensity};
             }
         };
-        collect_layer(buildings);
-        collect_layer(vehicles);
+        collect_layer(buildings, false);
+        collect_layer(vehicles, false);
+        if (damage_haze_viewer == viewer) {
+            for (std::size_t i = 0; i < damage_haze_count && count < quads.size(); ++i)
+                quads[count++] = damage_hazes[i];
+        }
+        collect_layer(buildings, true);
+        collect_layer(vehicles, true);
         return {quads.data(), count};
     }
 
@@ -1793,7 +1807,7 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
         vehicles = {};
     }
     ++frame;
-    struct DamageCandidate { EmitterKey key; Point center; float hp, distance; };
+    struct DamageCandidate { EmitterKey key; Point center; float half_w, half_h, hp, distance; bool is_building; };
     struct VehicleCandidate {
         VehicleHistory* history;
         EmitterKey key;
@@ -1811,14 +1825,17 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
     const auto candidate = [&](const SpriteBounds& bounds) {
         return intersects(bounds.center, 0.f, view) && visible(bounds.center.x, bounds.center.y, viewer);
     };
-    const auto damage = [&](EmitterKey key, Point center, int hp, int maximum) {
-        shortlist(damage_candidates, damage_count, {key, center, static_cast<float>(hp) / maximum, distance(center)},
+    const auto damage = [&](EmitterKey key, Point center, float half_w, float half_h,
+                            int hp, int maximum, bool is_building) {
+        shortlist(damage_candidates, damage_count,
+                  {key, center, half_w, half_h, static_cast<float>(hp) / maximum, distance(center), is_building},
                   [](const auto& a, const auto& b) { return a.hp < b.hp || (a.hp == b.hp && a.distance < b.distance); });
     };
     for (const auto* building = building_head(); building; building = building->next) {
         if (!building->type || building->hp <= 0 || building->hp * 2LL >= building->type->max_hp) continue;
         if (const auto bounds = building_sprite_bounds(*building, true); bounds && candidate(*bounds))
-            damage({building, building->id}, bounds->center, building->hp, building->type->max_hp);
+            damage({building, building->id}, bounds->center, bounds->half_w, bounds->half_h,
+                   building->hp, building->type->max_hp, true);
     }
     for (const auto& player : teams()) {
         for (const auto* unit = player.unit_head; unit; unit = unit->next) {
@@ -1833,7 +1850,7 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
             const auto center = bounds->center;
             // Stock infantry mass is 1; vehicle-class mass starts at 10.
             if (unit->type->mass >= 10 && unit->hp * 2LL < unit->type->max_hp)
-                damage({unit, unit->id}, center, unit->hp, unit->type->max_hp);
+                damage({unit, unit->id}, center, bounds->half_w, bounds->half_h, unit->hp, unit->type->max_hp, false);
             if (!moves_on_surface) continue;
             const EmitterKey key{unit, unit->id};
             const auto position = motion::position(element);
@@ -1854,12 +1871,26 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
     }
     const auto previous = damaged;
     damaged = {};
+    detonations.damage_haze_count = 0;
+    detonations.damage_haze_viewer = viewer;
     for (std::size_t i = 0; i < damage_count; ++i) {
         const auto& target = damage_candidates[i];
         auto& emitter = damaged[i];
         const auto found = std::ranges::find(previous, target.key, &DamageEmitter::key);
         emitter = found == previous.end() ? DamageEmitter{target.key} : *found;
         const float phase = weather_sample(static_cast<std::uint32_t>(target.key.id));
+        if (target.is_building && detonations.damage_haze_count < Detonations::damage_haze_capacity) {
+            const float severity = std::clamp((.5f - target.hp) * 2.f, 0.f, 1.f);
+            const float rx = std::clamp(target.half_w * .85f, 10.f, 34.f);
+            const float ry = rx * 1.25f;
+            const Point origin{target.center.x, target.center.y - std::max(6.f, target.half_h * .55f)};
+            if (intersects(origin, rx, ry, view)) {
+                const float scroll = static_cast<float>(std::fmod(now * .55 + phase, 1.));
+                detonations.damage_hazes[detonations.damage_haze_count++] = {
+                    origin.x - view.x, origin.y - view.y, rx, ry, 0.f, scroll,
+                    video_gl::BlastQuad::HeatHaze, std::lerp(.50f, .95f, severity)};
+            }
+        }
         if (now >= emitter.smoke_at) {
             damage_smoke(target.center, 6.f, .19f, now, viewer);
             emitter.smoke_at = now + .65 + .45 * phase;
@@ -2298,16 +2329,16 @@ struct DestructionTier {
 
 constexpr DestructionTier building_tiers[]{
     {.upper = .15f, .initial_radius = 10.f, .radius = {24.f, 32.f}, .rise = {5.f, 7.f}, .duration = {.48f, .58f},
-     .intensity = .85f, .ring_start = 8.f, .ring_radius = {35.f, 50.f}, .ring_duration = .33f, .ring_intensity = .50f,
+     .intensity = .85f, .ring_start = 8.f, .ring_radius = {35.f, 50.f}, .ring_duration = .46f, .ring_intensity = .55f,
      .streaks = {5.f, 7.f}, .foliage_power = {.25f, .35f}, .foliage_radius = {120.f, 170.f}},
     {.upper = .40f, .initial_radius = 12.f, .radius = {34.f, 52.f}, .rise = {7.f, 11.f}, .duration = {.62f, .78f},
-     .intensity = .93f, .ring_start = 9.f, .ring_radius = {55.f, 95.f}, .ring_duration = .42f, .ring_intensity = .68f,
+     .intensity = .93f, .ring_start = 9.f, .ring_radius = {55.f, 95.f}, .ring_duration = .58f, .ring_intensity = .72f,
      .streaks = {8.f, 11.f}, .foliage_power = {.45f, .65f}, .foliage_radius = {200.f, 300.f}},
     {.upper = .75f, .initial_radius = 14.f, .radius = {54.f, 76.f}, .rise = {11.f, 16.f}, .duration = {.80f, 1.f},
-     .intensity = 1.f, .ring_start = 10.f, .ring_radius = {100.f, 150.f}, .ring_duration = .48f, .ring_intensity = .88f,
+     .intensity = 1.f, .ring_start = 10.f, .ring_radius = {100.f, 150.f}, .ring_duration = .68f, .ring_intensity = .90f,
      .streaks = {12.f, 15.f}, .foliage_power = {.68f, .88f}, .foliage_radius = {320.f, 450.f}},
     {.upper = 1.f, .initial_radius = 14.f, .radius = {78.f, 98.f}, .rise = {16.f, 22.f}, .duration = {1.f, 1.25f},
-     .intensity = 1.f, .ring_start = 10.f, .ring_radius = {155.f, 200.f}, .ring_duration = .55f, .ring_intensity = 1.f,
+     .intensity = 1.f, .ring_start = 10.f, .ring_radius = {155.f, 200.f}, .ring_duration = .76f, .ring_intensity = 1.f,
      .streaks = {15.f, 18.f}, .foliage_power = {.90f, 1.f}, .foliage_radius = {460.f, 580.f}},
 };
 
@@ -2338,9 +2369,9 @@ void emit_primary_blast(auto& layer, Point center, const DestructionTier& tier, 
                         double now, int viewer, bool ring) {
     if (ring)
         layer.add({center, center, now, tier.ring_duration, tier.ring_start, tier.ring_radius.at(t), 0.f, 0.f,
-                   tier.ring_intensity, DestructionBlast::Shockwave, viewer});
+                   tier.ring_intensity, video_gl::BlastQuad::Shockwave, viewer});
     layer.add({center, center, now, tier.duration.at(t), tier.initial_radius, tier.radius.at(t), tier.rise.at(t),
-               0.f, tier.intensity, DestructionBlast::Dome, viewer});
+               0.f, tier.intensity, video_gl::BlastQuad::Dome, viewer});
 }
 
 bool combat_projectile(const WEAPON_TYPE& weapon) {
@@ -2387,12 +2418,15 @@ void notify_building_destroyed(const BUILDING& building) {
                       starts_with_ascii(name, "wall");
     auto& layer = detonations.buildings;
     emit_primary_blast(layer, center, tier, t, now, viewer, index != 0 || !wall);
+    layer.add({center, {center.x, center.y - std::max(7.f, h * .55f)}, now, 3.5,
+               radius * .44f, radius * .67f, rise * .75f, 0.f,
+               std::lerp(.72f, 1.f, scale), video_gl::BlastQuad::HeatHaze, viewer});
     if (scale >= .30f) {
         layer.add({center, {center.x - .42f * w, center.y + .22f * h}, now + .08, duration * .83,
-                   10.f, radius * .67f, rise * .75f, 0.f, .84f, DestructionBlast::Dome, viewer});
+                   10.f, radius * .67f, rise * .75f, 0.f, .84f, video_gl::BlastQuad::Dome, viewer});
         if (index == 3 || (index == 2 && t >= .5f))
             layer.add({center, {center.x + .46f * w, center.y - .30f * h}, now + .17, duration * .75,
-                       9.f, radius * .57f, rise * .65f, 0.f, .78f, DestructionBlast::Dome, viewer});
+                       9.f, radius * .57f, rise * .65f, 0.f, .78f, video_gl::BlastQuad::Dome, viewer});
     }
     ability_pulse(center, {1.f, .84f, .54f}, radius * 1.22f, std::lerp(.32f, .75f, scale),
                   std::lerp(.28, .55, static_cast<double>(scale)), now);
@@ -2429,7 +2463,7 @@ void notify_unit_destroyed(const UNIT& unit) {
     emit_primary_blast(layer, center, tier, t, now, viewer, index != 0);
     if (index == 2) {
         layer.add({center, {center.x + .35f * w, center.y - .35f * h}, now + .07, tier.duration.at(t) * .79,
-                   8.f, tier.radius.at(t) * .62f, tier.rise.at(t) * .70f, 0.f, .78f, DestructionBlast::Dome, viewer});
+                   8.f, tier.radius.at(t) * .62f, tier.rise.at(t) * .70f, 0.f, .78f, video_gl::BlastQuad::Dome, viewer});
         vehicle_embers[next_vehicle_ember++ % vehicle_embers.size()] =
             {{center, 18.f + 8.f * t, 1.f, .29f, .10f, .12f}, now, 1.6, viewer};
     }
@@ -2487,7 +2521,8 @@ void notify_vortex(float x, float y) {
     if (!accepts_battlefield(center)) return;
     const double now = visual_seconds();
     ability_pulse(center, {.45f, .71f, 1.f}, 83.f, 1.5f, .36, now);
-    battlefield.ring({center, {.64f, .57f, 1.f}, now, .48, 9.f, 112.f, .73f, 4.f, g_viewing_team});
+    detonations.buildings.add({center, center, now, .72, 9.f, 112.f, 0.f, 0.f, 1.f,
+                               video_gl::BlastQuad::VortexShockwave, g_viewing_team});
     battlefield.sparks(center, 12, 72.f, .48, now, g_viewing_team, true);
     wildlife::notify_heavy_blast(static_cast<int>(x), static_cast<int>(y), .85f, 300.f);
 }
@@ -2512,6 +2547,13 @@ void notify_power_spike(const BUILDING& building) {
 }
 
 namespace {
+void queue_weapon_shockwave(float power, int x, int y, double now) {
+    const Point center{static_cast<float>(x), static_cast<float>(y)};
+    if (!accepts_battlefield(center)) return;
+    detonations.vehicles.add({center, center, now, .58, 8.f, std::lerp(40.f, 100.f, power),
+                              0.f, 0.f, power, video_gl::BlastQuad::Shockwave, g_viewing_team});
+}
+
 void queue_blast_shake(float power, int x, int y, double now) {
     if (!map_clip_rectangle) return;
     const auto& clip = *map_clip_rectangle;

@@ -924,6 +924,17 @@ vec3 frame_rgb(COORD vec2 uv) {
 #endif
 }
 
+COORD vec2 safe_world_sample(COORD vec2 uv, COORD vec2 offset) {
+    COORD vec2 half_texel = 0.5 / u_clip_size;
+    COORD vec2 sample_uv = clamp(uv + offset, half_texel, 1.0 - half_texel);
+    COORD vec2 sample_pixel = floor(sample_uv * u_clip_size);
+    if (sample_pixel == floor(uv * u_clip_size)) return uv;
+    sample_uv = (sample_pixel + 0.5) / u_clip_size;
+    if (texture2D(u_mask, sample_uv).r < 0.5 || scene_fog(sample_uv).y >= 0.95)
+        return uv;
+    return sample_uv;
+}
+
 float smoke_transmission(COORD vec2 uv) {
     float luma = dot(frame_rgb(uv), vec3(0.2126, 0.7152, 0.0722));
     return 1.0 - smoothstep(0.55, 0.85, luma);
@@ -1105,16 +1116,38 @@ void main() {
     float age = v_blast.x, seed = v_blast.y;
     float strength = v_blast.w * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
     vec2 phase = vec2(seed, seed * 0.73);
-    if (v_blast.z > 0.5) {
-        if (d >= 1.03 || d <= 0.52) discard;
+    if (v_blast.z > 1.5 && v_blast.z < 2.5) { // HeatHaze
+        if (d >= 1.0) discard;
+        float fade = 1.0 - smoothstep(0.15, 1.0, age);
+        float plume = 1.0 - smoothstep(0.25, 1.0, d);
+        vec2 noise = texture2D(u_noise, radial * vec2(0.34, 0.42) + phase + vec2(0.0, age * 3.2)).ra;
+        COORD vec2 offset = (noise * 2.0 - 1.0) * vec2(4.0, 5.5) * (v_blast.w * fade * plume) / u_clip_size;
+        COORD vec2 sample_uv = safe_world_sample(uv, offset);
+        if (sample_uv == uv || !terrain_visible(sample_uv)) discard;
+        float alpha = plume * fade * (1.0 - fog.y);
+        gl_FragColor = vec4(frame_rgb(sample_uv) * alpha, alpha);
+        return;
+    }
+    if (v_blast.z > 0.5) { // Shockwave or VortexShockwave (pure refraction)
+        if (d >= 0.90 || d <= 0.45) discard;
         float noise = texture2D(u_noise, radial * 0.44 + phase).r;
-        float edge = d + (noise - 0.5) * 0.05;
-        float front = smoothstep(0.88, 0.962, edge) * (1.0 - smoothstep(0.968, 1.01, edge));
-        float wake = smoothstep(0.54, 0.88, edge) * (1.0 - smoothstep(0.88, 0.97, edge));
-        float decay = (1.0 - age) * (1.0 - age);
-        float crest = front * mix(0.72, 1.0, noise);
-        vec3 glow = (vec3(1.0, 0.75, 0.43) * crest + vec3(0.32, 0.13, 0.035) * wake) * decay;
-        gl_FragColor = strength * vec4(glow, decay * (0.13 * crest + 0.08 * wake));
+        float band = smoothstep(0.45, 0.65, d) * (1.0 - smoothstep(0.75, 0.90, d));
+        band *= mix(0.85, 1.0, noise);
+        COORD vec2 dir = normalize(radial);
+        float decay = 1.0 - smoothstep(0.0, 1.0, age);
+        float strength_px = 14.0 * v_blast.w * decay;
+        COORD vec2 offset = dir * (band * strength_px) / u_clip_size;
+        COORD vec2 uv_g = safe_world_sample(uv, offset);
+        if (!terrain_visible(uv_g)) uv_g = uv;
+        float end_fade = 1.0 - smoothstep(0.65, 1.0, age);
+        float alpha = uv_g == uv ? 0.0 : band * end_fade * (1.0 - fog.y);
+        if (alpha <= 0.0) discard;
+        COORD vec2 uv_r = safe_world_sample(uv, offset * 1.22);
+        COORD vec2 uv_b = safe_world_sample(uv, offset * 0.78);
+        if (!terrain_visible(uv_r)) uv_r = uv_g;
+        if (!terrain_visible(uv_b)) uv_b = uv_g;
+        vec3 refracted = vec3(frame_rgb(uv_r).r, frame_rgb(uv_g).g, frame_rgb(uv_b).b) * alpha;
+        gl_FragColor = vec4(refracted, alpha);
         return;
     }
 
@@ -1854,7 +1887,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     }
     const float shake_x = shaking ? shake.x : 0.f, shake_y = shaking ? shake.y : 0.f;
     const float u_shift = shake_x / clip.w, v_shift = shake_y / clip.h;
-    const bool sample_frame = shaking || !overlay.smoke.empty() || !overlay.trails.empty();
+    const bool sample_frame = shaking || !overlay.smoke.empty() || !overlay.trails.empty() || !overlay.blasts.empty();
 #ifdef _WIN32
     constexpr bool indexed = false;
 #else
@@ -1890,6 +1923,55 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(program.position);
         api.glDisableVertexAttribArray(program.uv);
     }
+    const auto draw_blasts = [&](bool refraction) {
+        if (overlay.blasts.empty()) return;
+        struct BlastVertex {
+            GLfloat position[2], uv[2], radial[4], style[4];
+        };
+        std::array<BlastVertex, blast_capacity * 6> vertices;
+        std::size_t count = 0;
+        const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
+        for (const auto& quad : overlay.blasts.first(std::min(overlay.blasts.size(), blast_capacity))) {
+            const bool dome = quad.kind == BlastQuad::Dome;
+            if (refraction == dome || quad.radius_x <= 0.f || quad.radius_y <= 0.f ||
+                quad.intensity <= 0.f || quad.age < 0.f || quad.age >= 1.f) continue;
+            const float pad = dome ? 1.16f : 1.f;
+            const float rx = quad.radius_x * pad, ry = quad.radius_y * pad;
+            const float x0 = std::max(0.f, quad.x - rx + std::min(0.f, shake_x));
+            const float x1 = std::min(static_cast<float>(clip.w), quad.x + rx + std::max(0.f, shake_x));
+            const float y0 = std::max(0.f, quad.y - ry + std::min(0.f, shake_y));
+            const float y1 = std::min(static_cast<float>(clip.h), quad.y + ry + std::max(0.f, shake_y));
+            if (x1 <= x0 || y1 <= y0) continue;
+            const float inv_x = 1.f / quad.radius_x, inv_y = 1.f / quad.radius_y;
+            const auto corner = [&](float x, float y) -> BlastVertex {
+                return {{screen_x(clip.x + x), screen_y(clip.y + y)}, {x * inv_w, y * inv_h},
+                        {(x - quad.x) * inv_x, (y - quad.y) * inv_y, inv_x, inv_y},
+                        {quad.age, quad.seed, static_cast<float>(quad.kind), quad.intensity}};
+            };
+            const auto tl = corner(x0, y0), bl = corner(x0, y1), tr = corner(x1, y0), br = corner(x1, y1);
+            for (const auto* vertex : {&tl, &bl, &tr, &tr, &bl, &br}) vertices[count++] = *vertex;
+        }
+        if (!count) return;
+        const auto& blast = overlay_->blast;
+        blast.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
+        api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        const auto& first = vertices.front();
+        constexpr GLsizei stride = sizeof(BlastVertex);
+        const auto attribute = [&](GLint location, GLint size, const float* values) {
+            api.glEnableVertexAttribArray(location);
+            api.glVertexAttribPointer(location, size, GL_FLOAT, GL_FALSE, stride, values);
+        };
+        attribute(blast.position, 2, first.position);
+        attribute(blast.uv, 2, first.uv);
+        attribute(overlay_->blast_radial, 4, first.radial);
+        attribute(overlay_->blast_style, 4, first.style);
+        api.glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(count));
+        for (const auto location : {blast.position, blast.uv, overlay_->blast_radial, overlay_->blast_style})
+            api.glDisableVertexAttribArray(location);
+        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    };
+    api.glEnable(GL_BLEND);
+    draw_blasts(true);
     api.glUseProgram(overlay_->program);
 #ifndef DARKREIGN_PORTMASTER
     api.glUniform1i(overlay_->bloom_active, bloom);
@@ -1923,7 +2005,6 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         phase(13, (wx + 14. * seconds) / 67., (wy - 6. * seconds) / 28.);
         phase(14, (wx - 9. * seconds) / 39. + 21., (wy + 13. * seconds) / 53. - 34.);
     }
-    api.glEnable(GL_BLEND);
     api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     api.glEnableVertexAttribArray(overlay_->position);
     api.glEnableVertexAttribArray(overlay_->uv);
@@ -2045,53 +2126,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(lights.style);
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
-    if (!overlay.blasts.empty()) {
-        struct BlastVertex {
-            GLfloat position[2], uv[2], radial[4], style[4];
-        };
-        std::array<BlastVertex, blast_capacity * 6> vertices;
-        std::size_t count = 0;
-        const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
-        for (const auto& quad : overlay.blasts.first(std::min(overlay.blasts.size(), blast_capacity))) {
-            if (quad.radius_x <= 0.f || quad.radius_y <= 0.f || quad.intensity <= 0.f ||
-                quad.age < 0.f || quad.age >= 1.f) continue;
-            // Pad the geometry for turbulence and both positions allowed by the UI-aware shake sampler.
-            const float pad = quad.kind == 0 ? 1.16f : 1.03f;
-            const float rx = quad.radius_x * pad, ry = quad.radius_y * pad;
-            const float x0 = std::max(0.f, quad.x - rx + std::min(0.f, shake_x));
-            const float x1 = std::min(static_cast<float>(clip.w), quad.x + rx + std::max(0.f, shake_x));
-            const float y0 = std::max(0.f, quad.y - ry + std::min(0.f, shake_y));
-            const float y1 = std::min(static_cast<float>(clip.h), quad.y + ry + std::max(0.f, shake_y));
-            if (x1 <= x0 || y1 <= y0) continue;
-            const float inv_x = 1.f / quad.radius_x, inv_y = 1.f / quad.radius_y;
-            const auto corner = [&](float x, float y) -> BlastVertex {
-                return {{screen_x(clip.x + x), screen_y(clip.y + y)}, {x * inv_w, y * inv_h},
-                        {(x - quad.x) * inv_x, (y - quad.y) * inv_y, inv_x, inv_y},
-                        {quad.age, quad.seed, static_cast<float>(quad.kind), quad.intensity}};
-            };
-            const auto tl = corner(x0, y0), bl = corner(x0, y1), tr = corner(x1, y0), br = corner(x1, y1);
-            for (const auto* vertex : {&tl, &bl, &tr, &tr, &bl, &br}) vertices[count++] = *vertex;
-        }
-        if (count) {
-            const auto& blast = overlay_->blast;
-            blast.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
-            api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            const auto& first = vertices.front();
-            constexpr GLsizei stride = sizeof(BlastVertex);
-            const auto attribute = [&](GLint location, GLint size, const float* values) {
-                api.glEnableVertexAttribArray(location);
-                api.glVertexAttribPointer(location, size, GL_FLOAT, GL_FALSE, stride, values);
-            };
-            attribute(blast.position, 2, first.position);
-            attribute(blast.uv, 2, first.uv);
-            attribute(overlay_->blast_radial, 4, first.radial);
-            attribute(overlay_->blast_style, 4, first.style);
-            api.glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(count));
-            for (const auto location : {blast.position, blast.uv, overlay_->blast_radial, overlay_->blast_style})
-                api.glDisableVertexAttribArray(location);
-            api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        }
-    }
+    draw_blasts(false);
     draw_trails(true);
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);
