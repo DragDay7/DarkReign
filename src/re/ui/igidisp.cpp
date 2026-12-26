@@ -28,6 +28,7 @@
 #include "render/cursor.h"
 #include "core/dk_globals.h"
 #include "sim/endcond.h"
+#include "render/enhanced_visuals.h"
 #include "world/fog.h"
 #include "render/font.h"
 #include "audio/gamemsg.h"
@@ -1263,6 +1264,11 @@ void IGI_DoUnitBorder(UNIT* unit, std::uint8_t hovered) {
     center_x = add(sub(sub(sub(unit->pixel_x, mul(tile_view_x(), 24)), ::dk::view_subtile_offset.x), hotspot_x), width / 2);
     half_width = width / 2;
     top_y = add(sub(sub(sub(unit->pixel_y, mul(tile_view_y(), 24)), ::dk::view_subtile_offset.y), hotspot_y), 28);
+    if (::dk::enhanced_visuals) {
+        const auto offset = motion::offset(element);
+        center_x = add(center_x, offset.x);
+        top_y = add(top_y, offset.y);
+    }
     bottom_offset = add(height, 4);
     bar_half_width = mul(half_width / 3, 2);
     auto* label = ::dk::unit_highlight.label;
@@ -2269,6 +2275,9 @@ void IGI_UpdateGameView() {
     ::dk::Map_DisplayMapView();
     if (display_flags() & 0x80U) ::dk::Pathsrch_DebugShow();
     if (!::dk::Map_ReadyToDraw()) return;
+    if (::dk::enhanced_visuals)
+        motion::begin_frame(::dk::g_video_state == 4 || ::dk::tactics_run_options.paused ||
+                            (!::dk::NET_multiplay() && IGI_IsPopupWindowActive()));
     ::dk::Ovl_ProcessOverlaysOnScreen();
     ::dk::Sortdisp_DisplayLists(local_team());
     ::dk::VORTEX_UpdateDisplay();

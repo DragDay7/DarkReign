@@ -97,6 +97,7 @@ DISPLAY_ELEMENT* allocate() {
 }
 
 void free_element(DISPLAY_ELEMENT* element) {
+    if (::dk::enhanced_visuals) motion::erase(element);
     void* allocation = element;
     dk_free(&allocation);
 }
@@ -176,6 +177,7 @@ DISPLAY_ELEMENT* add_element(SPRITE* sprite, unsigned team_id, unsigned frame_id
         | ((target_layer << 25) & layer_mask) | (copy << 31);
     element->render_flags = z & 0x3FU;
     paste_from_head(element, display_layers()[target_layer][bucket(y)], target_layer);
+    if (::dk::enhanced_visuals) motion::record_spawn(element);
     return element;
 }
 
@@ -201,6 +203,7 @@ void Sortdisp_FreeList(DISPLAY_ELEMENT* head) {
 }
 
 void Sortdisp_FreeLists() {
+    motion::clear();
     for (auto& buckets : display_layers()) {
         for (unsigned i = 0; i < bucket_count; ++i) {
             free_list(buckets[i]);
@@ -336,6 +339,7 @@ SPRITE* Sortdisp_GetSprite(const DISPLAY_ELEMENT* element) { return element->spr
 
 void Sortdisp_UpdateXY(DISPLAY_ELEMENT* element, int x, int y) {
     const int old_y = element->y;
+    if (::dk::enhanced_visuals && (element->x != x || old_y != y)) motion::record_update(element, x, y);
     element->x = x;
     if (old_y != y) Sortdisp_AdjustDisplayOrder(element, y);
 }
@@ -365,7 +369,7 @@ void Sortdisp_UpdateLayer(DISPLAY_ELEMENT* element, unsigned target_layer) {
 
 namespace {
 
-template<bool Wind>
+template<bool Enhanced, bool Wind = Enhanced>
 void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, foliage::Frame wind = {}, int fog_team = -1) {
     const auto* clip = clip_rect();
     const int left = clip->x;
@@ -376,6 +380,7 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
     const int bottom = add(top, clip_height);
     const int view_bottom = add(pixel_y, clip_height);
     int reach = Sprite_MaxYSize();
+    if constexpr (Enhanced) reach += motion::max_step;
     if constexpr (Wind) reach += std::max(wind.padding, wildlife::tree_margin);
 
     int first_bucket = 0;
@@ -393,16 +398,22 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
                 for (auto* element = head; element; element = element->connected_next) {
                     if (!(element->flags & visible_flag)) continue;
                     auto* sprite = element->sprite;
-                    const int world_x = element->x;
-                    const int world_y = element->y;
                     const int frame_id = frame(element);
                     const int rotation = orientation(element);
                     int hotspot_x{}, hotspot_y{};
                     Sprite_Hotspot(sprite, 0, frame_id, rotation, &hotspot_x, &hotspot_y);
-                    const int x = subtract(subtract(subtract(world_x, tile_origin(view_tile_x())),
-                        hotspot_x), view_offset_x());
-                    const int y = add(subtract(subtract(subtract(world_y, tile_origin(view_tile_y())),
-                        hotspot_y), view_offset_y()), 32);
+                    const int screen_x = subtract(0, add(add(tile_origin(view_tile_x()), hotspot_x), view_offset_x()));
+                    const int screen_y = subtract(32, add(add(tile_origin(view_tile_y()), hotspot_y), view_offset_y()));
+                    auto [world_x, world_y] = [&] {
+                        if constexpr (Enhanced) {
+                            const motion::DrawRegion draw{{screen_x, screen_y}, sprite->width, sprite->height,
+                                                          *clip, dirty_grid()};
+                            return motion::position(element, &draw);
+                        } else {
+                            return motion::Position{element->x, element->y};
+                        }
+                    }();
+                    const int x = add(world_x, screen_x), y = add(world_y, screen_y);
                     if constexpr (Wind) {
                         const int width = sprite->width, height = sprite->height;
                         const int margin = std::max(wind.padding, wildlife::tree_margin);
@@ -450,13 +461,13 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
     } while (--remaining);
 }
 
-template<bool Wind>
+template<bool Enhanced, bool Wind = Enhanced>
 void display_all_layers(foliage::Frame wind = {}, int fog_team = -1) {
     auto& layers = display_layers();
-    display_list<Wind>(&layers[0], Backbuf_GetBackbuffer(), wind, fog_team);
+    display_list<Enhanced, Wind>(&layers[0], Backbuf_GetBackbuffer(), wind, fog_team);
     ::dk::Swaves_Draw();
     for (unsigned i = 1; i < sizeof(layers) / sizeof(layers[0]); ++i) {
-        display_list<Wind>(&layers[i], Backbuf_GetBackbuffer(), wind, fog_team);
+        display_list<Enhanced, Wind>(&layers[i], Backbuf_GetBackbuffer(), wind, fog_team);
     }
 }
 
@@ -480,8 +491,10 @@ void Sortdisp_DisplayListToBitmap(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* t
         const auto wind = foliage::begin_frame();
         if (wind.padding) {
             display_list<true>(layer, target, wind);
-            return;
+        } else {
+            display_list<true, false>(layer, target);
         }
+        return;
     }
     display_list<false>(layer, target);
 }
@@ -497,7 +510,7 @@ void Sortdisp_DisplayLists(int fog_team) {
             display_all_layers<true>(wind, fog_team);
             wildlife::draw_birds(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y, wind.seconds);
         } else {
-            display_all_layers<false>();
+            display_all_layers<true, false>();
         }
         if (fog_team >= 0) {
             atmosphere::draw_weather(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y - 32,

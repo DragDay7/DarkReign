@@ -92,6 +92,128 @@ constexpr float max_foliage_motion = 3.4f, vertical_fraction = .6f;
 
 } // namespace
 
+namespace motion {
+namespace {
+
+struct History {
+    Position previous, latest;
+    GRAPH_CLIP_RECT last_draw{};
+    std::uint64_t tick{};
+    bool spawned{};
+};
+std::unordered_map<const DISPLAY_ELEMENT*, History> history;
+Clock::time_point last_tick_time;
+double tick_duration{};
+std::uint64_t tick{};
+double alpha = 1.;
+bool capturing{};
+
+Position interpolate(Position raw, const History& entry) {
+    if (capturing || alpha >= 1. || entry.tick != tick || entry.spawned ||
+        raw.x != entry.latest.x || raw.y != entry.latest.y ||
+        std::abs(static_cast<std::int64_t>(raw.x) - entry.previous.x) > max_step ||
+        std::abs(static_cast<std::int64_t>(raw.y) - entry.previous.y) > max_step) return raw;
+    return {
+        static_cast<int>(std::lround(std::lerp(static_cast<double>(entry.previous.x), static_cast<double>(raw.x), alpha))),
+        static_cast<int>(std::lround(std::lerp(static_cast<double>(entry.previous.y), static_cast<double>(raw.y), alpha))),
+    };
+}
+
+void mark_old_position(GRAPH_CLIP_RECT& last, Position world, const DrawRegion& draw) {
+    const auto& clip = draw.clip;
+    const auto x = static_cast<std::int64_t>(world.x) + draw.screen_offset.x;
+    const auto y = static_cast<std::int64_t>(world.y) + draw.screen_offset.y;
+    const auto left = std::max<std::int64_t>(clip.x, x);
+    const auto top = std::max<std::int64_t>(clip.y, y);
+    const auto right = std::min<std::int64_t>(clip.x + clip.width, x + draw.width);
+    const auto bottom = std::min<std::int64_t>(clip.y + clip.height, y + draw.height);
+    const GRAPH_CLIP_RECT rect = right > left && bottom > top
+        ? GRAPH_CLIP_RECT{static_cast<int>(left), static_cast<int>(top),
+                          static_cast<int>(right - left), static_cast<int>(bottom - top)}
+        : GRAPH_CLIP_RECT{};
+    if (last.x == rect.x && last.y == rect.y && last.width == rect.width && last.height == rect.height) return;
+    if (last.width && draw.dirty) Graph_DirtyGridFill(draw.dirty, last.x, last.y, last.width, last.height, 2);
+    last = rect;
+}
+
+} // namespace
+
+void begin_sim_tick(int speed, Clock::time_point now) {
+    ++tick;
+    last_tick_time = now;
+    tick_duration = 1. / std::max(1, speed);
+    capturing = true;
+}
+
+void end_sim_tick() {
+    if (!capturing) return;
+    capturing = false;
+    alpha = 0.;
+}
+
+void begin_frame(bool paused, Clock::time_point now) {
+    if (paused || !tick || capturing) {
+        alpha = 1.;
+        return;
+    }
+    const double elapsed = std::chrono::duration<double>(now - last_tick_time).count();
+    // Resuming within the same tick must not rewind a frame shown while paused.
+    alpha = std::max(alpha, std::clamp(elapsed / tick_duration, 0., 1.));
+}
+
+void record_spawn(const DISPLAY_ELEMENT* element) {
+    if (!capturing) return;
+    const Position raw{element->x, element->y};
+    history.try_emplace(element, History{raw, raw, {}, tick, true});
+}
+
+void record_update(const DISPLAY_ELEMENT* element, int x, int y) {
+    if (!capturing) {
+        // A position set by an editor or between gameplay ticks should snap.
+        const auto it = history.find(element);
+        if (it != history.end()) it->second.tick = 0;
+        return;
+    }
+    auto& entry = history[element];
+    if (entry.tick != tick) {
+        // Capture the first pre-write coordinates, even if an element is
+        // repositioned several times during this simulation tick.
+        entry.previous = {element->x, element->y};
+        entry.tick = tick;
+        entry.spawned = false;
+    }
+    entry.latest = {x, y};
+}
+
+Position position(const DISPLAY_ELEMENT* element, const DrawRegion* draw) {
+    const Position raw{element->x, element->y};
+    if (!::dk::enhanced_visuals || history.empty()) return raw;
+    const auto it = history.find(element);
+    if (it == history.end()) return raw;
+    auto& entry = it->second;
+    const auto result = interpolate(raw, entry);
+    if (draw) mark_old_position(entry.last_draw, result, *draw);
+    return result;
+}
+
+Position offset(const DISPLAY_ELEMENT* element) {
+    const auto rendered = position(element);
+    return {rendered.x - element->x, rendered.y - element->y};
+}
+
+void erase(const DISPLAY_ELEMENT* element) {
+    if (!history.empty()) history.erase(element);
+}
+
+void clear() {
+    history.clear();
+    tick = 0;
+    alpha = 1.;
+    capturing = false;
+}
+
+} // namespace motion
+
 namespace foliage {
 namespace {
 
@@ -268,6 +390,7 @@ Bend bend_at(Kind kind, float wind, float height_fraction) {
 void invalidate_cache() { cache().type_count = -1; }
 
 void clear_cache() {
+    motion::clear();
     wildlife::reset();
     if (::dk::enhanced_visuals) atmosphere::reset();
     auto& state = cache();
@@ -735,8 +858,9 @@ std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int w
     const auto limit = count + projectile_capacity;
     for (auto* projectile = projectile_head_storage; projectile && count < limit; projectile = projectile->next) {
         if (!projectile->element || !Sortdisp_CheckOn(projectile->element)) continue;
-        int x{}, y{};
-        Sortdisp_GetXY(projectile->element, &x, &y);
+        const auto* element = projectile->element;
+        if (!visible(static_cast<float>(element->x), static_cast<float>(element->y), team)) continue;
+        const auto [x, y] = motion::position(element);
         if (x < world_x || x >= world_x + width || y < world_y || y >= world_y + height) continue;
         emit({{static_cast<float>(x), static_cast<float>(y)}, 34.f, 1.f, .72f, .32f, .25f}, .25f);
     }
@@ -1385,6 +1509,7 @@ void SetEnhancedVisuals(bool enabled) {
     mist::reset();
     wildlife::reset();
     atmosphere::reset();
+    if (!enabled) motion::clear();
     enhanced_visuals = enabled;
 }
 

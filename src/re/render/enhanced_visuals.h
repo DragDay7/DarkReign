@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -10,6 +11,7 @@
 namespace dk {
 
 struct SPRITE;
+struct DISPLAY_ELEMENT;
 struct EXPLOSION_TYPE;
 struct TILE_BITMAP;
 struct GRAPH_CLIP_RECT;
@@ -18,6 +20,32 @@ struct GRAPH_DIRTY_GRID;
 namespace video_gl { struct EnhancedOverlay; }
 
 void SetEnhancedVisuals(bool enabled);
+
+namespace motion {
+
+using Clock = std::chrono::steady_clock;
+constexpr int max_step = 32;
+
+struct Position { int x{}, y{}; };
+struct DrawRegion {
+    Position screen_offset; // Added to the world position, including the sprite hotspot.
+    int width, height;
+    const GRAPH_CLIP_RECT& clip;
+    GRAPH_DIRTY_GRID* dirty;
+};
+
+void begin_sim_tick(int speed, Clock::time_point now = Clock::now());
+void end_sim_tick();
+void begin_frame(bool paused, Clock::time_point now = Clock::now());
+void record_spawn(const DISPLAY_ELEMENT* element);
+// Called before the display element's authoritative coordinates are written.
+void record_update(const DISPLAY_ELEMENT* element, int x, int y);
+Position position(const DISPLAY_ELEMENT* element, const DrawRegion* draw = nullptr);
+Position offset(const DISPLAY_ELEMENT* element);
+void erase(const DISPLAY_ELEMENT* element);
+void clear();
+
+} // namespace motion
 
 namespace wildlife {
 struct Point { float x{}, y{}; };

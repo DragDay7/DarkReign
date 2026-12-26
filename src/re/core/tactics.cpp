@@ -47,6 +47,7 @@
 #include "render/display.h"
 #include "core/dk_globals.h"
 #include "render/effects.h"
+#include "render/enhanced_visuals.h"
 #include "sim/endcond.h"
 #include "sim/event.h"
 #include "render/expl.h"
@@ -1178,7 +1179,10 @@ void Tactics_MainGameLoop() {
             if (current_video_state() != 4 && !menu_flag_b() &&
                 (multiplayer() || !IGI_IsPopupWindowActive())) {
                 const auto start = profile_tick();
+                const bool interpolate = ::dk::enhanced_visuals;
+                if (interpolate) motion::begin_sim_tick(speed());
                 Tactics_GamePlay();
+                if (interpolate) motion::end_sim_tick();
                 profile_report(1, original_data::str_005C62B0, profile_tick() - start);
                 if (mono_active() && advance_profile(gameplay_profile())) {
                     profile_print_value(10, original_data::str_005C62BC, std::bit_cast<int>(gameplay_profile()[2]));

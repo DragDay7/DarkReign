@@ -971,6 +971,160 @@ void check_atmosphere() {
     CHECK(moved_frame && finished.x == 0.f && finished.y == 0.f);
 }
 
+void check_motion() {
+    using namespace std::chrono_literals;
+    constexpr auto start = motion::Clock::time_point{} + 1s;
+    DISPLAY_ELEMENT element{};
+    element.x = 100;
+    element.y = 80;
+    const auto at = [&](int x, int y) {
+        const auto result = motion::position(&element);
+        CHECK(result.x == x && result.y == y);
+    };
+    const auto move = [&](int x, int y) {
+        motion::record_update(&element, x, y);
+        element.x = x;
+        element.y = y;
+    };
+    SetEnhancedVisuals(true);
+    at(100, 80);
+    motion::begin_sim_tick(25, start);
+    move(106, 77);
+    move(132, 68); // A second update in the same tick must preserve the initial position.
+    motion::end_sim_tick();
+    for (int step = 0; step <= 4; ++step) {
+        motion::begin_frame(false, start + step * 10ms);
+        at(100 + step * 8, 80 - step * 3);
+        const auto offset = motion::offset(&element);
+        CHECK(offset.x == (step - 4) * 8 && offset.y == (4 - step) * 3);
+        CHECK(element.x == 132 && element.y == 68);
+    }
+
+    motion::begin_sim_tick(25, start + 40ms);
+    move(165, 70);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 50ms);
+    at(165, 70); // 33 pixels on X snaps.
+    motion::begin_sim_tick(25, start + 80ms);
+    move(164, 37);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 90ms);
+    at(164, 37); // The same guard applies independently on Y.
+
+    motion::begin_sim_tick(25, start + 120ms);
+    move(168, 40);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 140ms);
+    at(166, 39); // 38.5 rounds to the nearest pixel, not down.
+    motion::erase(&element);
+    at(168, 40); // Reuse the same address during a new spawn.
+    motion::begin_sim_tick(25, start + 160ms);
+    element.x = 170;
+    motion::record_spawn(&element);
+    move(173, 41);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 170ms);
+    at(173, 41);
+
+    motion::begin_sim_tick(25, start + 200ms);
+    move(181, 49);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 210ms);
+    at(175, 43);
+    motion::begin_frame(true, start + 211ms);
+    at(181, 49);
+    motion::begin_frame(false, start + 212ms);
+    at(181, 49); // Resuming within the same tick must not rewind the sprite.
+
+    motion::begin_sim_tick(25, start + 240ms);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 240ms);
+    at(181, 49); // A tick with no movement must not replay the previous segment.
+    motion::begin_sim_tick(25, start + 280ms);
+    move(201, 49);
+    motion::end_sim_tick();
+    motion::begin_frame(false, start + 290ms);
+    at(186, 49);
+    enhanced_visuals = false; // Verify OFF ignores even a populated history.
+    at(201, 49);
+    enhanced_visuals = true;
+    SetEnhancedVisuals(false);
+    SetEnhancedVisuals(true);
+    at(201, 49);
+    SetEnhancedVisuals(false);
+}
+
+void check_motion_draw() {
+    using namespace std::chrono_literals;
+    constexpr auto start = motion::Clock::time_point{} + 1s;
+    constexpr int side = 64;
+    constexpr std::uint8_t ground = 2, ink = 42;
+    std::uint8_t rle[]{0, 1, ink};
+    std::uint32_t image_index{}, frame_geometry{};
+    SPRITE_SECTION section{0, 0, 65536, 1};
+    SPRITE_IMAGE image{};
+    SPRITE_HOTSPOT hotspot{0, 0, 1};
+    SPRITE sprite{};
+    sprite.width = sprite.height = sprite.frames = sprite.rotations = 1;
+    sprite.image_indices = &image_index;
+    sprite.frame_geometry = &frame_geometry;
+    sprite.section_data = &section;
+    sprite.image_data = &image;
+    sprite.hotspot_data = &hotspot;
+    sprite.pixels = rle;
+
+    const auto saved_tile = view_tile_coordinates, saved_offset = view_subtile_offset, saved_pixel = view_pixel_origin;
+    view_tile_coordinates = view_subtile_offset = view_pixel_origin = {};
+    constexpr GRAPH_CLIP_RECT clip{0, 32, side, side - 32};
+    std::array<std::uint8_t, side * side> pixels{}, terrain{};
+    terrain.fill(ground);
+    TILE_BITMAP target{pixels.data(), 0, side, side}, background{terrain.data(), 0, side, side};
+    std::array<std::uint8_t, 16> marks{};
+    GRAPH_DIRTY_GRID grid{marks.data(), 1, 4, 4};
+    auto* const old_clip = map_clip_rectangle;
+    auto* const old_grid = map_dirty_grid;
+    map_clip_rectangle = &clip;
+    map_dirty_grid = &grid;
+
+    SetEnhancedVisuals(true);
+    Sortdisp_Init();
+    auto* hull = Sortdisp_AddElement(&sprite, nullptr, 0, 0, 0, 5, 8, 0, 0);
+    auto* turret = Sortdisp_AddElement(&sprite, hull, 0, 0, 0, 7, 8, 0, 0);
+    // No foliage is registered. This must still use the interpolating list path.
+    CHECK(foliage::begin_frame().padding == 0);
+    motion::begin_sim_tick(25, start);
+    Sortdisp_UpdateXY(hull, 37, 8);
+    Sortdisp_UpdateXY(turret, 39, 8);
+    motion::end_sim_tick();
+    std::array<DISPLAY_ELEMENT*, display_bucket_count> buckets{};
+    buckets[0] = hull;
+    auto* layer = buckets.data();
+    const auto draw_frame = [&](int ms) {
+        // The map restores terrain, then sends both old and new dirty cells.
+        Graph_BmpCopy(&target, &clip, nullptr, 0, 32, &background, 0, 32, side, side - 32);
+        marks.fill(0);
+        motion::begin_frame(false, start + std::chrono::milliseconds(ms));
+        Sortdisp_DisplayListToBitmap(&layer, &target);
+    };
+    const auto pixel = [&](int x) { return pixels[40 * side + x]; };
+    draw_frame(10);
+    CHECK(pixel(13) == ink && pixel(15) == ink && pixel(37) == ground);
+    draw_frame(30);
+    CHECK(pixel(29) == ink && pixel(31) == ink && pixel(13) == ground && pixel(15) == ground);
+    CHECK(marks[8] == 2 && marks[9] == 2); // Vacated and newly occupied dirty-grid cells.
+    int x{}, y{};
+    Sortdisp_GetXY(hull, &x, &y);
+    CHECK(x == 37 && y == 8);
+    Sortdisp_DeleteConnected(hull);
+    Sortdisp_FreeLists();
+    SetEnhancedVisuals(false);
+    map_clip_rectangle = old_clip;
+    map_dirty_grid = old_grid;
+    view_tile_coordinates = saved_tile;
+    view_subtile_offset = saved_offset;
+    view_pixel_origin = saved_pixel;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -997,4 +1151,6 @@ int main(int argc, char** argv) {
     check_blast_origins();
     check_bird_flights();
     check_atmosphere();
+    check_motion();
+    check_motion_draw();
 }
