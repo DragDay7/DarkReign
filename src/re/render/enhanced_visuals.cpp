@@ -6,6 +6,7 @@
 #include "render/graph.h"
 #include "render/graph_blit.h"
 #include "render/sortdisp.h"
+#include "render/vortex.h"
 #include "world/fog.h"
 #include "world/map.h"
 
@@ -1229,7 +1230,8 @@ bool excluded_weapon(std::string_view name) {
 bool suppress_in_flight(std::string_view weapon, std::string_view animation) {
     if (excluded_weapon(weapon)) return true;
     // Stock beam, rail and rapid-fire art, including the shared Neutron animation.
-    for (const std::string_view prefix : {"eoncnpr", "eorgnpr", "eolaspr", "eoorbpr", "eolgtpr", "eochfpr", "eorfgpr"})
+    for (const std::string_view prefix : {"eoncnpr", "eorgnpr", "eolaspr", "eoorbpr", "eolgtpr",
+                                         "eochfpr", "eorfgpr", "eotacpr"})
         if (starts_with_ascii(animation, prefix)) return true;
     // Match canonical names even if a mission or mod substitutes the animation.
     // GatPlasma and ElectroBlast share art with travelling PlasmaCannon and TankHunterGun.
@@ -1238,7 +1240,7 @@ bool suppress_in_flight(std::string_view weapon, std::string_view animation) {
                                        "civilianpistol", "phasetankcannon", "lasercannon", "fixedgroundtoairlaser",
                                        "impfixedgroundtoairlaser", "fixedlaserplat", "groundtoairlaser",
                                        "gatlaser", "gatplasma", "furygun2", "geminifull", "geminihalf", "electroblast",
-                                       "temporalrift", "seismicwave", "selfdestruct1"})
+                                       "temporalrift", "seismicwave", "selfdestruct1", "tachyoncannon"})
         if (same_name(weapon, name)) return true;
     return false;
 }
@@ -1634,6 +1636,47 @@ struct Detonations {
 };
 
 Detonations detonations;
+
+struct AbilityEffects {
+    struct Arc { Point center; float radius; double start, duration; int viewer; };
+    std::array<Arc, video_gl::electric_arc_capacity> arcs{};
+    std::array<video_gl::BlastQuad, video_gl::vortex_lens_capacity + video_gl::electric_arc_capacity> quads{};
+    std::size_t next{};
+
+    void arc(Point center, float radius, double now, double duration) {
+        arcs[next] = {center, radius, now, duration, g_viewing_team};
+        next = (next + 1) % arcs.size();
+    }
+
+    std::span<const video_gl::BlastQuad> collect(const GRAPH_CLIP_RECT& view, int team, double now,
+                                                std::span<const VortexVisual> vortices) {
+        std::size_t count = 0;
+        for (const auto& vortex : vortices) {
+            const float radius = std::clamp(128.f * vortex.scale, 20.f, 132.f);
+            const Point center{vortex.x, vortex.y};
+            if (!visible(center.x, center.y, team) || !intersects(center, radius, radius * .78f, view)) continue;
+            const float turn = std::isfinite(vortex.angle)
+                ? std::remainder(vortex.angle, 2.f * std::numbers::pi_v<float>) : 0.f;
+            const float strength = std::min(vortex.remaining / 22.f, 1.f);
+            quads[count++] = {center.x - view.x, center.y - view.y, radius, radius * .78f,
+                              turn, static_cast<float>(std::fmod(now * .36, 1.)),
+                              video_gl::BlastQuad::VortexLens, strength};
+        }
+        for (std::size_t i = 0; i < arcs.size(); ++i) {
+            const auto slot = (next + i) % arcs.size();
+            const auto& arc = arcs[slot];
+            const double elapsed = now - arc.start;
+            if (arc.viewer != team || elapsed < 0. || elapsed >= arc.duration ||
+                !visible(arc.center.x, arc.center.y, team) || !intersects(arc.center, arc.radius, view)) continue;
+            quads[count++] = {arc.center.x - view.x, arc.center.y - view.y, arc.radius, arc.radius * .78f,
+                              static_cast<float>(elapsed / arc.duration), weather_sample(static_cast<unsigned>(slot) + 781),
+                              video_gl::BlastQuad::ElectricArc, static_cast<float>(arc.duration)};
+        }
+        return {quads.data(), count};
+    }
+};
+
+AbilityEffects abilities;
 
 constexpr std::size_t ring_capacity = 8, particle_capacity = 112, particle_draw_cap = 64;
 constexpr std::size_t damage_emitter_cap = 14, vehicle_emitter_cap = 16;
@@ -2150,8 +2193,8 @@ float LightPulse::intensity_at(double now) const {
 std::optional<LightPulse> explosion_light(int size, Point origin, double now) {
     if (size < 24) return std::nullopt;
     const float scale = std::clamp((size - 24) / 104.f, 0.f, 1.f);
-    return LightPulse{{origin, std::lerp(55.f, 180.f, scale), 1.f, .58f, .20f,
-                       std::lerp(.42f, .86f, scale)}, now, std::lerp(.25, .55, static_cast<double>(scale))};
+    return LightPulse{{origin, std::lerp(42.f, 120.f, scale), 1.f, .58f, .20f,
+                       std::lerp(.28f, .52f, scale)}, now, std::lerp(.25, .50, static_cast<double>(scale))};
 }
 
 ShakeImpulse blast_shake(float power, Point origin, const GRAPH_CLIP_RECT& view, double now) {
@@ -2281,7 +2324,25 @@ void notify_explosion_light(int size, int x, int y) {
     if (size < 24) return;
     const Point origin{static_cast<float>(x), static_cast<float>(y)};
     const double now = visual_seconds();
-    if (auto pulse = explosion_light(size, origin, now)) add_pulse(*pulse, PulsePriority::Blast);
+    const auto pulse = explosion_light(size, origin, now);
+    if (!pulse) return;
+    // Coalesce overlapping volley impacts so grouped tank fire doesn't blow out to white.
+    for (std::size_t i = 0; i < blast_pulse_capacity; ++i) {
+        auto& existing = pulses[i];
+        const float live = existing.intensity_at(now);
+        if (live <= 0.f || existing.viewer != pulse->viewer) continue;
+        const float dx = existing.light.origin.x - origin.x;
+        const float dy = existing.light.origin.y - origin.y;
+        if (dx * dx + dy * dy > 56.f * 56.f) continue;
+        existing.light.origin = {(existing.light.origin.x + origin.x) * .5f,
+                                 (existing.light.origin.y + origin.y) * .5f};
+        existing.light.radius = std::max(existing.light.radius, pulse->light.radius);
+        existing.light.intensity = std::min(.58f, std::max(live, pulse->light.intensity) + .08f);
+        existing.start = now;
+        existing.duration = std::max(existing.duration, pulse->duration);
+        return;
+    }
+    add_pulse(*pulse, PulsePriority::Blast);
 }
 
 namespace {
@@ -2360,11 +2421,12 @@ void ability_pulse(Point center, Tint color, float radius, float intensity, doub
               PulsePriority::Blast);
 }
 
-void emp_effect(Point center) {
+void emp_effect(Point center, float arc_radius, double arc_duration) {
     if (!accepts_battlefield(center)) return;
     const double now = visual_seconds();
     ability_pulse(center, electric, 25.f, .42f, .22, now);
     battlefield.ring({center, electric, now, .46, 6.f, 53.f, .46f, 2.2f, g_viewing_team});
+    abilities.arc(center, arc_radius, now, arc_duration);
 }
 } // namespace
 
@@ -2509,17 +2571,18 @@ void notify_phase(const UNIT& unit) {
     if (!bounds || !accepts_battlefield(bounds->center)) return;
     const double now = visual_seconds();
     ability_pulse(bounds->center, electric, 22.f, .65f, .22, now);
+    abilities.arc(bounds->center, 36.f, now, .45);
     battlefield.sparks(bounds->center, 4 + static_cast<unsigned>(unit.id) % 3, 32.f, .31, now, g_viewing_team, true);
 }
 
 void notify_emp(const UNIT& unit) {
     if (!::dk::enhanced_visuals) return;
-    if (const auto bounds = sprite_bounds(unit_element(unit))) emp_effect(bounds->center);
+    if (const auto bounds = sprite_bounds(unit_element(unit))) emp_effect(bounds->center, 55.f, .55);
 }
 
 void notify_power_spike(const BUILDING& building) {
     if (!::dk::enhanced_visuals) return;
-    if (const auto bounds = building_sprite_bounds(building)) emp_effect(bounds->center);
+    if (const auto bounds = building_sprite_bounds(building)) emp_effect(bounds->center, 63.f, .65);
 }
 
 namespace {
@@ -2544,14 +2607,18 @@ void queue_blast_shake(float power, int x, int y, double now) {
 }
 } // namespace
 
-void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
-                  int world_origin_x, int world_origin_y, int team, double now) {
+Biome presentation_biome() {
     const auto bounded = [](const auto& text) {
         return std::string_view(text, std::find(std::begin(text), std::end(text), '\0') - std::begin(text));
     };
     if (!active_biome)
         active_biome = detect_biome(bounded(scenario_paths.terrain_directory), bounded(tactics_save_state.map_palette));
-    const auto biome = *active_biome;
+    return *active_biome;
+}
+
+void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                  int world_origin_x, int world_origin_y, int team, double now) {
+    const auto biome = presentation_biome();
     if (biome == Biome::None) return;
     const int left = std::max(0, clip.x), top = std::max(0, clip.y);
     const int right = std::min(dest.width, clip.x + clip.width);
@@ -2603,6 +2670,7 @@ void reset() {
     smoke_quads = {};
     battlefield = {};
     detonations = {};
+    abilities = {};
     assembly = {};
     weather = {};
     active_biome.reset();
@@ -2783,6 +2851,8 @@ struct EnhancedCompositeFrame {
     GRAPH_CLIP_RECT clip{};
     int pitch{}, height{};
     std::optional<SkyFrame> sky;
+    std::array<VortexVisual, video_gl::vortex_lens_capacity> vortices{};
+    std::size_t vortex_count{};
     mist::View view{};
     const mist::FadeGrid* fog{};
     double mist_seconds{};
@@ -2868,6 +2938,8 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
     overlay.smoke = atmosphere::collect_smoke(team, world_x, world_y, width, height, now);
     overlay.battlefield = atmosphere::battlefield.collect(view, team, now);
     overlay.blasts = atmosphere::detonations.collect(view, team, now);
+    overlay.abilities = atmosphere::abilities.collect(view, team, now,
+        std::span(frame.vortices).first(frame.vortex_count));
     overlay.trails = atmosphere::trails.collect(team, world_x, world_y,
                                                atmosphere::detonations.collect_debris(view, team, now));
 }
@@ -3050,6 +3122,7 @@ void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
     frame.sky = next_sky;
     next_sky.reset();
     frame.gameplay_team = std::exchange(next_gameplay_team, -1);
+    frame.vortex_count = frame.gameplay_team >= 0 ? VORTEX_CollectVisuals(frame.vortices) : 0;
     const auto bounds = intersect(clip, {0, 0, world.width, world.height});
     if ((!frame.sky && !fog) || bounds.width <= 0 || bounds.height <= 0) return;
     frame.world_snapshot.resize(static_cast<std::size_t>(bounds.width) * bounds.height);
@@ -3102,6 +3175,10 @@ video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width
     overlay.clip = {clip.x, clip.y, clip.width, clip.height};
     overlay.mask = ui_mask.data();
     overlay.gameplay = frame.gameplay_team >= 0 && frame.gameplay_team < 9;
+    if (overlay.gameplay) {
+        overlay.biome = atmosphere::presentation_biome();
+        overlay.color_grade = true;
+    }
     overlay.fog_width = overlay.fog_height = 1;
     static constexpr std::uint8_t clear_fog[]{0, 0};
     overlay.fog = clear_fog;
@@ -3112,6 +3189,9 @@ video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width
         overlay.map_size = {sky.map_width, sky.map_height};
         overlay.sky_clip = {cloud_clip.x - clip.x, cloud_clip.y - clip.y, cloud_clip.width, cloud_clip.height};
         overlay.cloud_seconds = sky.seconds;
+#ifndef DARKREIGN_PORTMASTER
+        overlay.weather_seconds = sky.seconds;
+#endif
         if (overlay.gameplay)
             collect_water_and_lights(overlay);
     }

@@ -984,8 +984,8 @@ void check_battlefield_effects() {
         for (int x = 0; x < tiles; ++x) map_rows()[y][x].tile_variants = x >= 5 ? 0 : 1;
     }
 
-    const auto capture = [&] {
-        visuals::record_sky(clip, 0, 0, side, side, 0.);
+    const auto capture = [&](double sky_seconds = 0.) {
+        visuals::record_sky(clip, 0, 0, side, side, sky_seconds);
         visuals::record_gameplay(0);
         visuals::capture_world(bitmap, clip);
         return visuals::prepare_overlay(pixels.data(), side, side, side);
@@ -1097,6 +1097,19 @@ void check_battlefield_effects() {
     CHECK(overlay.blasts.size() == 2 && overlay.blasts[0].kind == video_gl::BlastQuad::HeatHaze &&
           overlay.blasts[1].kind == video_gl::BlastQuad::Dome);
     reset();
+    {
+        auto& terrain = scenario_paths.terrain_directory;
+        std::array<char, sizeof(terrain)> previous{};
+        std::copy(std::begin(terrain), std::end(terrain), previous.begin());
+        std::snprintf(terrain, sizeof(terrain), "snow");
+        overlay = capture(3.75);
+        CHECK(overlay.gameplay && overlay.color_grade && overlay.biome == Biome::Snow);
+#ifndef DARKREIGN_PORTMASTER
+        CHECK(overlay.weather_seconds == 3.75);
+#endif
+        std::copy(previous.begin(), previous.end(), std::begin(terrain));
+        reset();
+    }
 
     std::snprintf(type.name, sizeof(type.name), "HQ");
     body.sprite.width = 132;
@@ -1375,24 +1388,33 @@ void check_battlefield_effects() {
     PhaseEff_Add(&unit);
     overlay = capture();
     CHECK(overlay.lights.size() == 1 && overlay.battlefield.size() >= 4 && overlay.battlefield.size() <= 6);
+    CHECK(overlay.abilities.size() == 1 && overlay.abilities[0].kind == video_gl::BlastQuad::ElectricArc &&
+          overlay.abilities[0].radius_x == 36.f);
     PhaseEff_Delete(unit.id);
     notify_emp(unit);
-    CHECK(rings(capture()) == 1);
+    overlay = capture();
+    CHECK(rings(overlay) == 1 && overlay.abilities.size() == 2 && overlay.abilities[1].radius_x == 55.f);
     BUILDING power_plant{};
     power_plant.overlays[1] = &body.overlay;
     notify_power_spike(power_plant);
-    CHECK(rings(capture()) == 2);
+    overlay = capture();
+    CHECK(rings(overlay) == 2 && overlay.abilities.size() == 3 && overlay.abilities[2].radius_x == 63.f);
     CHECK(VORTEX_ApplyArchive({}));
     projectile.x = projectile.y = 96.f;
     VORTEX_Create(&projectile);
     overlay = capture();
     CHECK(overlay.lights.size() == 4 && rings(overlay) == 2 && overlay.battlefield.size() >= 18);
     CHECK(overlay.blasts.size() == 1 && overlay.blasts[0].kind == video_gl::BlastQuad::VortexShockwave);
+    CHECK(overlay.abilities.size() == 4 && overlay.abilities[0].kind == video_gl::BlastQuad::VortexLens &&
+          std::abs(overlay.abilities[0].x - 96.f) <= 1.f && std::abs(overlay.abilities[0].y - 96.f) <= 1.f);
     CHECK(std::ranges::all_of(overlay.battlefield, &video_gl::LightQuad::additive));
     CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].origin.x == 96.f);
     for (int i = 0; i < 12; ++i) notify_vortex(96.f, 96.f);
     CHECK(capture().blasts.size() == 13);
     VORTEX_Done();
+    CHECK(std::ranges::none_of(capture().abilities, [](const auto& quad) {
+        return quad.kind == video_gl::BlastQuad::VortexLens;
+    }));
 
     teams()[0].unit_head = nullptr;
     SetEnhancedVisuals(false);
@@ -1576,7 +1598,8 @@ void check_projectile_glows() {
         {"Unknown", "eochfpr0_animation"}, {"Unknown", "eorfgpr0_animation"},
         {"TemporalRift", ""}, {"SeismicWave", ""}, {"SelfDestruct1", ""},
         {"neutronass", "custom_animation"}, {"Unknown", "eorgnpr1_animation"},
-        {"Unknown", "eolaspr1_animation"}, {"Unknown", "eoorbpr0_animation"}, {"Unknown", "eolgtpr1_animation"}
+        {"Unknown", "eolaspr1_animation"}, {"Unknown", "eoorbpr0_animation"}, {"Unknown", "eolgtpr1_animation"},
+        {"TachyonCannon", "eotacpr0_animation"}, {"TACHYONCANNON", "eoplspr1_animation"}, {"Unknown", "EOTACPR1_animation"}
     };
     for (const auto& [weapon, animation] : no_projectile_fx) {
         CHECK(!projectile_glow(weapon, animation));
@@ -1595,7 +1618,6 @@ void check_projectile_glows() {
     check("PlasmaCannon", "eoplspr1_animation", 1.f, .68f, .25f);
     check("PlasmaRifle", "eoplspr0_animation", 1.f, .68f, .25f);
     check("FortressCannon", "eoskypr0_animation", 1.f, .68f, .25f);
-    check("TachyonCannon", "eotacpr0_animation", .30f, .78f, 1.f);
     check("FuryGun1", "TWINT_ANIMATION", .30f, .78f, 1.f);
     check("TankHunterGun", "eothnpr0_animation", .30f, .78f, 1.f);
     for (const auto& [weapon, animation] : {std::pair{"IMPArtilleryShell", "eoiarpr0_animation"},
@@ -1613,7 +1635,9 @@ void check_projectile_trails() {
     CHECK(projectile_trail("OutriderMissile", "EOMISPR1_animation") == TrailKind::Smoke);
     CHECK(projectile_trail("IMPArtilleryShell", "eoiarpr0_animation") == TrailKind::FierySmoke);
     CHECK(projectile_trail("PlasmaCannon", "eoplspr1_animation") == TrailKind::Energy);
-    CHECK(projectile_trail("TachyonCannon", "eotacpr0_animation") == TrailKind::Energy);
+    CHECK(projectile_trail("TachyonCannon", "eotacpr0_animation") == TrailKind::None);
+    CHECK(projectile_trail("TACHYONCANNON", "generic_shell") == TrailKind::None);
+    CHECK(projectile_trail("ModCannon", "EOTACPR1_animation") == TrailKind::None);
     CHECK(projectile_trail("ModCannon", "generic_shell") == TrailKind::Tracer);
     for (const auto weapon : {"Claws", "mEdIcHeAl", "MechanicRepair", "Chaff", "NoWeapon"})
         for (const auto anim : {"eothnpr0_animation", "eomispr0_animation", "generic_shell"})
@@ -1999,10 +2023,12 @@ void check_water_smoke_and_building_lights(const std::filesystem::path& build_fi
     }
     projectile_head_storage = projectiles.data();
     overlay = capture();
-    CHECK(overlay.lights.size() == 24);
+    // Overlapping volley impacts at (60, 60) coalesce into one capped blast light plus the 12 projectile glows.
+    CHECK(overlay.lights.size() == 13);
+    CHECK(overlay.lights[0].b == .20f && overlay.lights[0].intensity <= .58f);
     for (std::size_t i = 0; i < 12; ++i) {
-        CHECK(overlay.lights[i].b == .20f);
-        CHECK(overlay.lights[i + 12].b == .25f);
+        CHECK(overlay.lights[i + 1].b == .25f);
+
     }
     projectile_head_storage = nullptr;
 
@@ -2114,7 +2140,7 @@ void check_atmosphere() {
     const auto medium = explosion_light(24, {11, 13}, start);
     const auto large = explosion_light(128, {17, 19}, start);
     CHECK(medium && large && medium->light.origin.x == 11.f && large->light.origin.y == 19.f);
-    CHECK(medium->light.radius == 55.f && large->light.radius == 180.f);
+    CHECK(medium->light.radius == 42.f && large->light.radius == 120.f);
     CHECK(large->light.r > large->light.g && large->light.g > large->light.b);
     CHECK(large->light.intensity > medium->light.intensity && large->duration > medium->duration);
     for (const auto& pulse : {*medium, *large}) {

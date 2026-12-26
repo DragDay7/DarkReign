@@ -212,6 +212,7 @@ Point presentation_shake();
 
 enum class Biome { None, Snow, Barren, Jungle, Alien };
 Biome detect_biome(std::string_view terrain, std::string_view palette);
+Biome presentation_biome();
 
 struct Particle {
     Point position;

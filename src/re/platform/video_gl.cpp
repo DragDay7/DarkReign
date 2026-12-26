@@ -750,6 +750,9 @@ struct OverlayApi {
     CORE(glTexParameteri) CORE(glPixelStorei) CORE(glTexImage2D) CORE(glTexSubImage2D)
     CORE(glEnable) CORE(glDisable) CORE(glScissor) CORE(glBlendFunc) CORE(glDrawArrays)
     CORE(glGetIntegerv) CORE(glViewport)
+#ifndef DARKREIGN_PORTMASTER
+    CORE(glCopyTexSubImage2D)
+#endif
 #undef CORE
     bool load(std::string& error) {
 #define LOAD(type, name) \
@@ -847,7 +850,11 @@ auto make_overlay_noise() {
 #ifdef _WIN32
 constexpr char overlay_prefix[] = "#version 120\n#define COORD\n";
 #else
-constexpr char overlay_prefix[] = R"GLSL(#version 100
+constexpr char overlay_prefix[] = "#version 100\n"
+#ifdef DARKREIGN_PORTMASTER
+"#define PORTABLE_OVERLAY\n"
+#endif
+R"GLSL(
 #define OVERLAY_GLES
 precision mediump float;
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -901,11 +908,13 @@ vec2 scene_fog(COORD vec2 uv) {
     return vec2(0.0);
 }
 
-bool terrain_visible(COORD vec2 uv) {
+vec2 terrain_flags(COORD vec2 uv) {
     COORD vec2 cell = floor((uv * u_clip_size - u_terrain_origin) / 24.0);
-    if (any(lessThan(cell, vec2(0.0))) || any(greaterThanEqual(cell, u_terrain_size))) return false;
-    return texture2D(u_terrain, (cell + 0.5) / u_terrain_size).a >= 0.5;
+    if (any(lessThan(cell, vec2(0.0))) || any(greaterThanEqual(cell, u_terrain_size))) return vec2(0.0);
+    return texture2D(u_terrain, (cell + 0.5) / u_terrain_size).ra;
 }
+
+bool terrain_visible(COORD vec2 uv) { return terrain_flags(uv).y >= 0.5; }
 
 vec4 frame_texel(COORD vec2 uv) {
     // Read a texel center, including when the base frame uses linear filtering.
@@ -943,11 +952,13 @@ float smoke_transmission(COORD vec2 uv) {
 
 constexpr char overlay_fragment[] = R"GLSL(
 uniform sampler2D u_noise, u_water;
+uniform int u_biome;
 )GLSL"
 #ifndef DARKREIGN_PORTMASTER
 R"GLSL(
 uniform sampler2D u_bloom;
-uniform int u_bloom_active;
+uniform int u_bloom_active, u_filmic;
+uniform COORD vec2 u_weather_time; // Visual seconds, slow gust envelope.
 )GLSL"
 #endif
 R"GLSL(
@@ -956,22 +967,101 @@ uniform COORD vec2 u_world, u_map, u_sky_min, u_sky_max;
 uniform COORD vec2 u_cloud_broad, u_cloud_detail, u_mist_broad, u_mist_detail;
 uniform COORD vec2 u_water_origin, u_water_size, u_wave_a, u_wave_b;
 
+)GLSL"
+#ifndef DARKREIGN_PORTMASTER
+R"GLSL(
+COORD vec2 weather_hash(COORD vec2 cell) {
+    COORD vec3 h = fract(cell.xyx * vec3(0.1031, 0.11369, 0.13787));
+    h += dot(h, h.yzx + 19.19);
+    return fract((h.xx + h.yz) * h.zy);
+}
+
+float rain_streak(COORD vec2 world, COORD vec2 size, float rate, float length_px, float width_px) {
+    COORD vec2 grid = vec2(world.x - 0.32 * world.y, world.y) / size;
+    COORD vec2 seed = weather_hash(floor(grid));
+    float fall = fract(u_weather_time.x * rate + seed.y);
+    COORD vec2 local = fract(grid) * size;
+    float dx = local.x - size.x * mix(0.11, 0.89, seed.x);
+    float dy = local.y - mix(length_px + 1.0, size.y - 2.0, fall);
+    float line = 1.0 - smoothstep(0.20, width_px, abs(dx));
+    float tail = smoothstep(-length_px, -0.5 * length_px, dy) * (1.0 - smoothstep(-1.0, 0.7, dy));
+    float life = smoothstep(0.0, 0.12, fall) * (1.0 - smoothstep(0.82, 1.0, fall));
+    return line * tail * life;
+}
+
+float rain_splash(COORD vec2 world, float water) {
+    COORD vec2 size = vec2(27.0, 22.0);
+    COORD vec2 grid = (world + vec2(6.7, 14.8)) / size;
+    COORD vec2 seed = weather_hash(floor(grid) + vec2(31.0, 67.0));
+    float age = fract(u_weather_time.x * mix(1.35, 2.10, seed.x) + seed.y) * 2.3;
+    if (age >= 1.0) return 0.0;
+    COORD vec2 origin = mix(vec2(5.5, 4.0), size - vec2(5.5, 4.0), seed);
+    COORD vec2 p = (fract(grid) * size - origin) * vec2(1.0, 1.7);
+    float radius = mix(0.7, 4.8, age);
+    float ring = 1.0 - smoothstep(0.28, mix(1.02, 0.82, water), abs(length(p) - radius));
+    return ring * (1.0 - smoothstep(0.1, 1.0, age)) * mix(0.23, 0.39, water);
+}
+
+// RGB is the veil tint; alpha is coverage, converted to premultiplied color at the blend.
+vec4 weather_veil(COORD vec2 world, float water) {
+    COORD float time = u_weather_time.x;
+    float gust = u_weather_time.y;
+    if (u_biome == 3) {
+        float distant = rain_streak(world, vec2(17.0, 35.0), 5.3, 10.0, 0.94);
+        float near = rain_streak(world + vec2(57.2, 17.4), vec2(22.0, 51.0), 6.7, 19.0, 1.16);
+        float rain = 1.0 - (1.0 - 0.33 * distant) * (1.0 - 0.48 * near);
+        float splash = rain_splash(world, water);
+        return vec4(0.76, 0.88, 0.96, 1.0 - (1.0 - rain) * (1.0 - splash));
+    }
+
+    COORD vec2 grid = world * u_inv_noise_period;
+    if (u_biome == 1) {
+        COORD vec2 flow = vec2(grid.x, grid.y - 0.27 * grid.x);
+        float broad = texture2D(u_noise, (flow - vec2(10.2, 3.2) * time) / vec2(81.0, 23.0)).r;
+        float fine = texture2D(u_noise, (flow - vec2(19.0, 6.3) * time) / vec2(59.0, 9.0) + vec2(0.31, 0.57)).a;
+        float bank = smoothstep(0.27, 0.63, broad);
+        float spindrift = smoothstep(0.31, 0.65, 0.43 * broad + 0.57 * fine);
+        return vec4(0.84, 0.92, 1.0, 0.22 * gust * (0.32 * bank + 0.68 * spindrift));
+    }
+    if (u_biome == 2) {
+        COORD vec2 flow = vec2(grid.x + 0.34 * grid.y, grid.y - 0.12 * grid.x);
+        float broad = texture2D(u_noise, (flow - vec2(8.6, 1.2) * time) / vec2(108.0, 34.0) + vec2(0.17, 0.36)).a;
+        float fine = texture2D(u_noise, (flow - vec2(16.0, 2.8) * time) / vec2(77.0, 13.0)).r;
+        float sheet = smoothstep(0.24, 0.57, broad);
+        float dust = smoothstep(0.29, 0.63, 0.6 * broad + 0.4 * fine);
+        return vec4(0.82, 0.65, 0.44, 0.20 * gust * (0.57 * sheet + 0.43 * dust));
+    }
+    float bend = sin(world.x * 0.018 + 0.64 * time);
+    float violet = texture2D(u_noise, (grid + vec2(-3.3 * time, 2.2 * bend)) / vec2(75.0, 24.0)).a;
+    float cyan = texture2D(u_noise, (grid + vec2(2.4 * time, -1.6 * bend - 1.5 * time)) /
+                                    vec2(52.0, 15.0) + vec2(0.49, 0.23)).r;
+    float a = smoothstep(0.26, 0.61, violet);
+    float b = smoothstep(0.28, 0.64, cyan);
+    vec3 tint = mix(vec3(0.46, 0.38, 0.78), vec3(0.32, 0.72, 0.78), b / max(a + b, 0.001));
+    return vec4(tint, 0.16 * (0.55 * a + 0.45 * b));
+}
+)GLSL"
+#endif
+R"GLSL(
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 uv = world_uv();
     COORD vec2 p = uv * u_clip_size;
     COORD vec2 noise_p = p * u_inv_noise_period;
     vec2 fog = scene_fog(uv);
-    float mist = 0.0;
-    if (fog.x > 0.0 || fog.y > 0.0) {
-        float broad = texture2D(u_noise, noise_p / 132.0 + u_mist_broad).r;
-        float fine = texture2D(u_noise, noise_p / 61.0 + u_mist_detail).a;
-        mist = clamp(2.0 * (broad + 0.35 * fine) - 1.35, -1.0, 1.0);
-    }
-    vec3 dark = (vec3(7.0, 9.0, 13.0) + mist * 2.5) / 255.0;
+    vec3 dark = vec3(7.0, 9.0, 13.0) / 255.0;
     if (fog.y >= 0.98) {
         gl_FragColor = vec4(dark, 1.0);
         return;
+    }
+    float mist = 0.0, bank = 0.0;
+    if (fog.x > 0.0 || fog.y > 0.0) {
+        float broad = texture2D(u_noise, noise_p / vec2(142.0, 68.0) + u_mist_broad).r;
+        float fine = texture2D(u_noise, noise_p / vec2(57.0, 27.0) + u_mist_detail).a;
+        mist = clamp((broad - 0.5) * 2.4 + (fine - 0.5) * 1.5, -1.0, 1.0);
+        float transition = smoothstep(0.05, 0.26, fog.y) * (1.0 - smoothstep(0.65, 0.95, fog.y));
+        float explored_edge = 4.0 * fog.x * (1.0 - fog.x) * (1.0 - fog.y);
+        bank = max(transition * smoothstep(0.02, 0.15, fog.x), 0.65 * explored_edge);
     }
 
     COORD vec2 world = p + u_world;
@@ -983,15 +1073,23 @@ void main() {
         float density = 0.65 * (2.0 * (broad + 0.35 * detail) - 1.35);
         cloud = 0.34 * smoothstep(0.06, 0.34, density);
     }
-    float dim = fog.x * (0.61 - 0.07 * mist);
+    float dim = clamp(fog.x * (0.60 - 0.045 * mist) + bank * (0.09 + 0.16 * mist), 0.0, 0.94);
     float alpha = mix(cloud + (1.0 - cloud) * dim, 1.0, fog.y);
     // Stack the three layers and submit their premultiplied color.
     vec3 shadow = vec3(0.0, 2.0, 6.0) / 255.0;
-    vec3 slate = vec3(0.0, 2.0, 7.0) / 255.0;
-    vec3 rgb = mix(cloud * shadow * (1.0 - dim) + dim * slate, dark, fog.y);
+    vec3 slate = vec3(0.19, 0.25, 0.34);
+    if (u_biome == 1) slate = vec3(0.24, 0.37, 0.47);
+    if (u_biome == 2) slate = vec3(0.38, 0.27, 0.18);
+    if (u_biome == 3) slate = vec3(0.15, 0.32, 0.31);
+    if (u_biome == 4) slate = vec3(0.26, 0.24, 0.48);
+    vec3 dark_mist = vec3(0.0, 2.0, 7.0) / 255.0;
+    float wisp = bank * smoothstep(-0.45, 0.75, mist);
+    vec3 rgb = mix(cloud * shadow * (1.0 - dim) + dim * mix(dark_mist, slate, wisp),
+                   dark + 0.13 * slate * wisp, fog.y);
+    float water = 0.0;
     if (u_water_size.x > 0.0 && fog.y < 0.95 &&
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
-        float water = texture2D(u_water, (p - u_water_origin) / (24.0 * u_water_size)).r;
+        water = texture2D(u_water, (p - u_water_origin) / (24.0 * u_water_size)).r;
         if (water > 0.05) {
             float a = texture2D(u_noise, noise_p / vec2(67.0, 28.0) + u_wave_a).r;
             float b = texture2D(u_noise, noise_p / vec2(39.0, 53.0) + u_wave_b).a;
@@ -1012,9 +1110,27 @@ R"GLSL(
 )GLSL"
 #else
 R"GLSL(
+    float weather_alpha = 0.0;
+    if (u_biome >= 1 && u_biome <= 4 && fog.y < 0.95 &&
+        all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
+        vec4 veil = weather_veil(world, smoothstep(0.05, 0.75, water));
+        weather_alpha = veil.a * (1.0 - smoothstep(0.65, 0.95, fog.y)) * (1.0 - 0.63 * fog.x);
+        rgb = rgb * (1.0 - weather_alpha) + veil.rgb * weather_alpha;
+        alpha += (1.0 - alpha) * weather_alpha;
+    }
     vec3 bloom = vec3(0.0);
     if (u_bloom_active != 0 && fog.y < 0.95)
         bloom = texture2D(u_bloom, v_uv).rgb * (0.26 * (1.0 - fog.y));
+    if (u_filmic != 0 && any(greaterThan(bloom, vec3(0.0)))) {
+        // Reserve headroom on the normalized backbuffer before additive effects stack.
+        vec3 base = frame_rgb(uv) * (1.0 - alpha) + rgb;
+        float peak = max(base.r, max(base.g, base.b));
+        bloom *= 1.0 - 0.82 * smoothstep(0.52, 1.0, peak);
+        if (weather_alpha > 0.0) {
+            vec3 headroom = max(vec3(0.0), 1.0 - base) / max(bloom, vec3(0.0001));
+            bloom *= min(1.0, min(headroom.r, min(headroom.g, headroom.b)));
+        }
+    }
     if (alpha <= 0.0 && all(equal(bloom, vec3(0.0)))) discard;
     gl_FragColor = vec4(rgb + bloom, alpha);
 )GLSL"
@@ -1026,7 +1142,7 @@ R"GLSL(
 constexpr std::array overlay_uniform_names{
     "u_clip_size", "u_fog_origin", "u_fog_size", "u_world", "u_map", "u_sky_min", "u_sky_max",
     "u_cloud_broad", "u_cloud_detail", "u_mist_broad", "u_mist_detail",
-    "u_water_origin", "u_water_size", "u_wave_a", "u_wave_b"};
+    "u_water_origin", "u_water_size", "u_wave_a", "u_wave_b", "u_biome"};
 
 constexpr char light_vertex[] = R"GLSL(
 attribute vec2 a_position;
@@ -1102,12 +1218,26 @@ void main() {
 
 constexpr char blast_fragment[] = R"GLSL(
 uniform sampler2D u_noise;
+)GLSL"
+#ifndef DARKREIGN_PORTMASTER
+R"GLSL(
+uniform int u_filmic;
+)GLSL"
+#endif
+R"GLSL(
 varying COORD vec4 v_radial;
 varying vec4 v_blast;
+
+COORD vec2 lens_sample(COORD vec2 uv, COORD vec2 offset) {
+    COORD vec2 sample_uv = safe_world_sample(uv, offset);
+    return terrain_visible(sample_uv) ? sample_uv : uv;
+}
+
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 uv = world_uv();
-    if (!terrain_visible(uv)) discard;
+    vec2 terrain = terrain_flags(uv);
+    if (terrain.y < 0.5) discard;
     vec2 fog = scene_fog(uv);
     if (fog.y >= 0.95) discard;
 
@@ -1116,6 +1246,50 @@ void main() {
     float age = v_blast.x, seed = v_blast.y;
     float strength = v_blast.w * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
     vec2 phase = vec2(seed, seed * 0.73);
+    if (v_blast.z > 4.5) { // ElectricArc: flicker at roughly 20 Hz.
+        if (d >= 1.0) discard;
+        float strike = floor(age * v_blast.w * 20.0);
+        vec2 tick = phase + vec2(strike * 0.119, strike * 0.091);
+        float angle = atan(radial.y, radial.x + 0.00001);
+        float warp = texture2D(u_noise, vec2(d * 0.83, angle * 0.16) + tick).r;
+        float detail = texture2D(u_noise, radial * 1.8 + tick.yx).a;
+        float ray = abs(sin(3.0 * angle + 1.7 * warp + d * 1.4 + strike * 0.63 + 4.0 * seed));
+        float ridge = ray + (detail - 0.5) * 0.48;
+        float core = 1.0 - smoothstep(0.035, 0.21, ridge);
+        float halo = 1.0 - smoothstep(0.11, 0.52, ridge);
+        float envelope = (1.0 - smoothstep(0.18, 1.0, age)) * (1.0 - smoothstep(0.70, 1.0, d));
+        float glow = (core * 0.72 + halo * 0.20) * envelope * (1.0 - fog.y);
+        vec3 color = mix(vec3(0.45, 0.88, 1.0), vec3(0.88, 0.98, 1.0), core);
+        gl_FragColor = vec4(color * glow, 0.0); // Premultiplied blending adds emission at zero opacity.
+        return;
+    }
+    if (v_blast.z > 3.5) { // VortexLens: rotating event horizon and plasma.
+        if (d >= 1.0) discard;
+        COORD vec2 dir = radial / max(d, 0.035);
+        vec2 tangent = vec2(-dir.y, dir.x);
+        float horizon = smoothstep(0.17, 0.58, d) * (1.0 - smoothstep(0.67, 1.0, d));
+        COORD vec2 offset = (dir * 8.5 + tangent * 8.0) * (horizon * v_blast.w) / u_clip_size;
+        COORD vec2 green = lens_sample(uv, offset);
+#ifdef PORTABLE_OVERLAY
+        // Two channel samples on handhelds; preserve a visible cyan/violet split.
+        vec3 color = frame_rgb(green);
+        color.r = frame_rgb(lens_sample(uv, offset * 1.22)).r;
+#else
+        vec3 color = vec3(frame_rgb(lens_sample(uv, offset * 1.22)).r, frame_rgb(green).g,
+                          frame_rgb(lens_sample(uv, offset * 0.78)).b);
+#endif
+        float c = cos(age), s = sin(age);
+        vec2 spin = mat2(c, -s, s, c) * radial;
+        float n1 = texture2D(u_noise, spin * 0.67 + phase).r;
+        float n2 = texture2D(u_noise, spin * 1.41 - phase.yx).a;
+        float tendril = smoothstep(0.36, 0.80, 0.63 * n1 + 0.37 * n2);
+        float rim = 1.0 - smoothstep(0.025, 0.22, abs(d - 0.67 + (n1 - 0.5) * 0.14));
+        float pulse = 0.80 + 0.20 * sin(seed * 18.84956);
+        float alpha = horizon * 0.62 * strength;
+        vec3 plasma = mix(vec3(0.45, 0.25, 1.0), vec3(0.35, 0.95, 1.0), n2);
+        gl_FragColor = vec4(color * alpha + plasma * (rim * (0.14 + 0.60 * tendril) * pulse * strength), alpha);
+        return;
+    }
     if (v_blast.z > 1.5 && v_blast.z < 2.5) { // HeatHaze
         if (d >= 1.0) discard;
         float fade = 1.0 - smoothstep(0.15, 1.0, age);
@@ -1169,11 +1343,54 @@ void main() {
     float fade = 1.0 - smoothstep(0.65, 1.0, age);
     float alpha = min(1.0, strength) * density * fade * mix(0.84, 0.16, hot);
     vec3 emission = strength * fade * density * hot * color * mix(0.67, 1.20, heat);
-    gl_FragColor = vec4(color * alpha + emission, alpha);
+    vec3 out_rgb = color * alpha + emission;
+)GLSL"
+#ifndef DARKREIGN_PORTMASTER
+R"GLSL(
+    if (u_filmic != 0) {
+        // Compress dome highlights before the normalized framebuffer can clip them.
+        vec3 base = frame_rgb(uv) * (1.0 - alpha);
+        vec3 combined = base + out_rgb;
+        float peak = max(combined.r, max(combined.g, combined.b));
+        float excess = max(0.0, peak - 0.82);
+        float shoulder = 0.82 + excess / (1.0 + 5.6 * excess);
+        out_rgb = max(vec3(0.0), combined * min(1.0, shoulder / max(peak, 0.001)) - base);
+    }
+)GLSL"
+#endif
+R"GLSL(
+    gl_FragColor = vec4(out_rgb, alpha);
 }
 )GLSL";
 
 #ifndef DARKREIGN_PORTMASTER
+constexpr char grade_fragment[] = R"GLSL(
+uniform sampler2D u_composite;
+uniform COORD vec2 u_copy_origin, u_copy_size;
+uniform int u_biome;
+void main() {
+    if (texture2D(u_mask, v_uv).r < 0.5 || scene_fog(world_uv()).y >= 0.95) discard;
+    vec3 rgb = texture2D(u_composite, (gl_FragCoord.xy - u_copy_origin) / u_copy_size).rgb;
+    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 shadows = vec3(1.0), highlights = vec3(1.0);
+    if (u_biome == 1) { shadows = vec3(0.48, 1.16, 1.72); highlights = vec3(0.83, 1.08, 1.28); }
+    if (u_biome == 2) { shadows = vec3(1.54, 0.78, 0.46); highlights = vec3(1.30, 1.09, 0.70); }
+    if (u_biome == 3) { shadows = vec3(0.52, 1.20, 1.37); highlights = vec3(1.12, 1.32, 0.62); }
+    if (u_biome == 4) { shadows = vec3(1.18, 0.82, 1.81); highlights = vec3(0.79, 1.36, 1.52); }
+    float source_peak = max(rgb.r, max(rgb.g, rgb.b));
+    float contrast = mix(1.11, 1.0, smoothstep(0.72, 0.93, source_peak));
+    vec3 graded = clamp((rgb - 0.5) * contrast + 0.5, 0.0, 1.0);
+    graded *= mix(shadows, highlights, smoothstep(0.15, 0.78, luma));
+    rgb = mix(rgb, graded, u_biome == 0 ? 0.68 : 0.25);
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    float bright = max(0.0, peak - 0.85);
+    rgb *= (peak - bright + bright / (1.0 + 2.8 * bright)) / max(peak, 0.0001);
+    vec2 edge = abs(2.0 * v_uv - 1.0);
+    float vignette = smoothstep(0.45, 1.37, length(edge));
+    gl_FragColor = vec4(rgb * (1.0 - 0.18 * vignette), 1.0);
+}
+)GLSL";
+
 constexpr char bloom_extract_fragment[] = R"GLSL(
 uniform COORD vec2 u_grid;
 #ifdef OVERLAY_GLES
@@ -1597,7 +1814,13 @@ struct OverlayResources {
 #ifndef DARKREIGN_PORTMASTER
     Bloom bloom;
     bool bloom_ready{};
-    GLint bloom_active{};
+    GLint bloom_active{}, filmic{}, filmic_frame_origin{}, filmic_frame_size{}, filmic_indexed{}, weather_time{};
+    GLint blast_filmic{};
+    OverlayPass grade;
+    GLint grade_origin{}, grade_size{}, grade_biome{};
+#ifndef _WIN32
+    decltype(&::glCopyTexSubImage2D) copy_composite{};
+#endif
 #endif
     OverlayPass trail, blast;
     GLint trail_color{}, trail_side{}, trail_additive{}, trail_strict_fog{};
@@ -1616,6 +1839,9 @@ struct OverlayResources {
         GLuint id{};
         int width{}, height{};
     } mask, fog, water;
+#ifndef DARKREIGN_PORTMASTER
+    Texture composite;
+#endif
 
     void upload_mask_and_fog(const OverlayApi& gl, const EnhancedOverlay& overlay) const {
         gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -1698,6 +1924,11 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         overlay_->shake_offset = api.glGetUniformLocation(program, "u_shake");
 #ifndef DARKREIGN_PORTMASTER
         overlay_->bloom_active = api.glGetUniformLocation(program, "u_bloom_active");
+        overlay_->weather_time = api.glGetUniformLocation(program, "u_weather_time");
+        overlay_->filmic = api.glGetUniformLocation(program, "u_filmic");
+        overlay_->filmic_frame_origin = api.glGetUniformLocation(program, "u_clip_origin");
+        overlay_->filmic_frame_size = api.glGetUniformLocation(program, "u_frame_size");
+        overlay_->filmic_indexed = api.glGetUniformLocation(program, "u_indexed");
 #endif
         for (std::size_t i = 0; i < overlay_uniform_names.size(); ++i)
             overlay_->uniforms[i] = api.glGetUniformLocation(program, overlay_uniform_names[i]);
@@ -1708,6 +1939,8 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         api.glUniform1i(api.glGetUniformLocation(program, "u_water"), 5);
 #ifndef DARKREIGN_PORTMASTER
         api.glUniform1i(api.glGetUniformLocation(program, "u_bloom"), 6);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_frame"), 0);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_palette"), 4);
 #endif
         api.glUniform2f(api.glGetUniformLocation(program, "u_inv_noise_period"),
                         1.f / noise_period, 1.f / noise_period);
@@ -1775,12 +2008,35 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         overlay_->trail_additive = api.glGetUniformLocation(trail.program, "u_additive");
         overlay_->trail_strict_fog = api.glGetUniformLocation(trail.program, "u_strict_fog");
     }
-    if (!overlay.blasts.empty() && !overlay_->blast.program) {
+    if ((!overlay.blasts.empty() || !overlay.abilities.empty()) && !overlay_->blast.program) {
         auto& blast = overlay_->blast;
         if (!blast.prepare(api, blast_vertex, blast_fragment, error)) return fail();
         overlay_->blast_radial = api.glGetAttribLocation(blast.program, "a_radial");
         overlay_->blast_style = api.glGetAttribLocation(blast.program, "a_blast");
+#ifndef DARKREIGN_PORTMASTER
+        overlay_->blast_filmic = api.glGetUniformLocation(blast.program, "u_filmic");
+#endif
     }
+#ifndef DARKREIGN_PORTMASTER
+    if (overlay.gameplay && overlay.color_grade && !overlay_->grade.program) {
+#ifndef _WIN32
+        overlay_->copy_composite = reinterpret_cast<decltype(overlay_->copy_composite)>(
+            SDL_GL_GetProcAddress("glCopyTexSubImage2D"));
+        if (!overlay_->copy_composite) {
+            error = "Enhanced grading requires glCopyTexSubImage2D";
+            return fail();
+        }
+#endif
+        auto& grade = overlay_->grade;
+        if (!grade.prepare(api, overlay_vertex, grade_fragment, error)) return fail();
+        overlay_->grade_origin = api.glGetUniformLocation(grade.program, "u_copy_origin");
+        overlay_->grade_size = api.glGetUniformLocation(grade.program, "u_copy_size");
+        overlay_->grade_biome = api.glGetUniformLocation(grade.program, "u_biome");
+        api.glUseProgram(grade.program);
+        api.glUniform1i(api.glGetUniformLocation(grade.program, "u_composite"), 0);
+        api.glUseProgram(0);
+    }
+#endif
     if (!overlay_->noise) {
         const auto texels = make_overlay_noise();
         api.glGenTextures(1, &overlay_->noise);
@@ -1869,11 +2125,11 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     const auto set_vec2 = [&](GLint location, int x, int y) {
         api.glUniform2f(location, static_cast<float>(x), static_cast<float>(y));
     };
+    const auto drawable_edge = [](int pixel, int origin, int extent, int logical) {
+        return origin + static_cast<int>(std::ceil(static_cast<double>(pixel) * extent / logical - .5));
+    };
     bool shaking = false;
     if (shake.active() && overlay_->shake.program) {
-        const auto drawable_edge = [](int pixel, int origin, int extent, int logical) {
-            return origin + static_cast<int>(std::ceil(static_cast<double>(pixel) * extent / logical - .5));
-        };
         const auto& view = shake.viewport;
         const int x0 = drawable_edge(clip.x, view.x, view.w, width_);
         const int x1 = drawable_edge(clip.x + clip.w, view.x, view.w, width_);
@@ -1887,7 +2143,15 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     }
     const float shake_x = shaking ? shake.x : 0.f, shake_y = shaking ? shake.y : 0.f;
     const float u_shift = shake_x / clip.w, v_shift = shake_y / clip.h;
-    const bool sample_frame = shaking || !overlay.smoke.empty() || !overlay.trails.empty() || !overlay.blasts.empty();
+    const bool sample_frame = shaking || !overlay.smoke.empty() || !overlay.trails.empty() ||
+                              !overlay.blasts.empty() || !overlay.abilities.empty()
+#ifndef DARKREIGN_PORTMASTER
+                              || (bloom && overlay.color_grade)
+#endif
+        ;
+#ifndef DARKREIGN_PORTMASTER
+    const bool filmic = overlay.gameplay && overlay.color_grade && overlay_->grade.program;
+#endif
 #ifdef _WIN32
     constexpr bool indexed = false;
 #else
@@ -1923,25 +2187,28 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(program.position);
         api.glDisableVertexAttribArray(program.uv);
     }
-    const auto draw_blasts = [&](bool refraction) {
-        if (overlay.blasts.empty()) return;
+    enum class BlastLayer { Refraction, Emission };
+    const auto draw_blasts = [&](BlastLayer layer) {
         struct BlastVertex {
             GLfloat position[2], uv[2], radial[4], style[4];
         };
-        std::array<BlastVertex, blast_capacity * 6> vertices;
+        constexpr auto max_quads = blast_capacity + vortex_lens_capacity + electric_arc_capacity;
+        std::array<BlastVertex, max_quads * 6> vertices;
         std::size_t count = 0;
         const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
-        for (const auto& quad : overlay.blasts.first(std::min(overlay.blasts.size(), blast_capacity))) {
+        const auto append = [&](const BlastQuad& quad) {
             const bool dome = quad.kind == BlastQuad::Dome;
-            if (refraction == dome || quad.radius_x <= 0.f || quad.radius_y <= 0.f ||
-                quad.intensity <= 0.f || quad.age < 0.f || quad.age >= 1.f) continue;
-            const float pad = dome ? 1.16f : quad.kind == BlastQuad::HeatHaze ? 1.f : 1.13f;
+            const bool lens = quad.kind == BlastQuad::VortexLens;
+            const bool shock = quad.kind == BlastQuad::Shockwave || quad.kind == BlastQuad::VortexShockwave;
+            if (quad.radius_x <= 0.f || quad.radius_y <= 0.f ||
+                (!lens && (quad.age < 0.f || quad.age >= 1.f))) return;
+            const float pad = dome ? 1.16f : shock ? 1.13f : 1.f;
             const float rx = quad.radius_x * pad, ry = quad.radius_y * pad;
             const float x0 = std::max(0.f, quad.x - rx + std::min(0.f, shake_x));
             const float x1 = std::min(static_cast<float>(clip.w), quad.x + rx + std::max(0.f, shake_x));
             const float y0 = std::max(0.f, quad.y - ry + std::min(0.f, shake_y));
             const float y1 = std::min(static_cast<float>(clip.h), quad.y + ry + std::max(0.f, shake_y));
-            if (x1 <= x0 || y1 <= y0) continue;
+            if (x1 <= x0 || y1 <= y0) return;
             const float inv_x = 1.f / quad.radius_x, inv_y = 1.f / quad.radius_y;
             const auto corner = [&](float x, float y) -> BlastVertex {
                 return {{screen_x(clip.x + x), screen_y(clip.y + y)}, {x * inv_w, y * inv_h},
@@ -1950,10 +2217,19 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             };
             const auto tl = corner(x0, y0), bl = corner(x0, y1), tr = corner(x1, y0), br = corner(x1, y1);
             for (const auto* vertex : {&tl, &bl, &tr, &tr, &bl, &br}) vertices[count++] = *vertex;
-        }
+        };
+        const bool refraction = layer == BlastLayer::Refraction;
+        for (const auto& quad : overlay.blasts.first(std::min(overlay.blasts.size(), blast_capacity)))
+            if (quad.intensity > 0.f && (quad.kind != BlastQuad::Dome) == refraction) append(quad);
+        constexpr auto ability_capacity = vortex_lens_capacity + electric_arc_capacity;
+        for (const auto& quad : overlay.abilities.first(std::min(overlay.abilities.size(), ability_capacity)))
+            if (quad.intensity > 0.f && (quad.kind == BlastQuad::VortexLens) == refraction) append(quad);
         if (!count) return;
         const auto& blast = overlay_->blast;
         blast.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
+#ifndef DARKREIGN_PORTMASTER
+        api.glUniform1i(overlay_->blast_filmic, filmic);
+#endif
         api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         const auto& first = vertices.front();
         constexpr GLsizei stride = sizeof(BlastVertex);
@@ -1971,10 +2247,20 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     };
     api.glEnable(GL_BLEND);
-    draw_blasts(true);
+    draw_blasts(BlastLayer::Refraction);
     api.glUseProgram(overlay_->program);
 #ifndef DARKREIGN_PORTMASTER
     api.glUniform1i(overlay_->bloom_active, bloom);
+    api.glUniform1i(overlay_->filmic, filmic);
+    const double weather_seconds = overlay.weather_seconds;
+    const double gust = 0.775 + 0.16 * std::sin(0.71 * weather_seconds + 1.1) +
+                        0.065 * std::sin(1.31 * weather_seconds + 0.5);
+    api.glUniform2f(overlay_->weather_time, static_cast<float>(weather_seconds), static_cast<float>(gust));
+    if (bloom && filmic) {
+        set_vec2(overlay_->filmic_frame_origin, clip.x, clip.y);
+        set_vec2(overlay_->filmic_frame_size, width_, height_);
+        api.glUniform1i(overlay_->filmic_indexed, indexed);
+    }
 #endif
     api.glUniform2f(overlay_->shake_offset, u_shift, v_shift);
     const auto& u = overlay_->uniforms;
@@ -1986,6 +2272,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     vec(4, overlay.map_size.x, overlay.map_size.y);
     vec(5, overlay.sky_clip.x, overlay.sky_clip.y);
     vec(6, overlay.sky_clip.x + overlay.sky_clip.w, overlay.sky_clip.y + overlay.sky_clip.h);
+    api.glUniform1i(u[15], static_cast<int>(overlay.biome));
     // Keep the periodic noise phase small even on mediump-only hardware.
     const auto phase = [&](std::size_t i, double x, double y) {
         api.glUniform2f(u[i], static_cast<float>(std::fmod(x, noise_period) / noise_period),
@@ -1996,8 +2283,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     phase(7, cx / 240. + 53.8, cy / 240. - 19.4);
     phase(8, cx / 110. - 37.2, cy / 110. + 71.6);
     const double mx = overlay.mist_origin.x, my = overlay.mist_origin.y, time = overlay.mist_seconds;
-    phase(9, (mx - 6. * time) / 132., (my - 2. * time) / 132.);
-    phase(10, (mx - 10. * time) / 61. + 17.4, (my - 3. * time) / 61. - 9.2);
+    phase(9, (mx - 6. * time) / 142., (my - 3. * time) / 68.);
+    phase(10, (mx - 19. * time) / 57. + 17.4, (my + 8. * time) / 27. - 9.2);
     vec(12, overlay.water_shimmer ? overlay.water_width : 0, overlay.water_shimmer ? overlay.water_height : 0);
     if (overlay.water_shimmer) {
         vec(11, overlay.water_origin.x, overlay.water_origin.y);
@@ -2126,10 +2413,55 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(lights.style);
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
-    draw_blasts(false);
+    draw_blasts(BlastLayer::Emission);
     draw_trails(true);
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);
+#ifndef DARKREIGN_PORTMASTER
+    if (filmic) {
+        // Read the composited gameplay rectangle only; never allocate a new framebuffer.
+        GLint viewport[4]{};
+        api.glGetIntegerv(GL_VIEWPORT, viewport);
+        const int x0 = drawable_edge(clip.x, viewport[0], viewport[2], width_);
+        const int x1 = drawable_edge(clip.x + clip.w, viewport[0], viewport[2], width_);
+        const int y1 = viewport[1] + viewport[3] - drawable_edge(clip.y, 0, viewport[3], height_);
+        const int y0 = viewport[1] + viewport[3] - drawable_edge(clip.y + clip.h, 0, viewport[3], height_);
+        const int w = x1 - x0, h = y1 - y0;
+        if (w > 0 && h > 0) {
+            auto& target = overlay_->composite;
+            api.glActiveTexture(GL_TEXTURE0);
+            if (!target.id) api.glGenTextures(1, &target.id);
+            api.glBindTexture(GL_TEXTURE_2D, target.id);
+            if (target.width != w || target.height != h) {
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                target.width = w;
+                target.height = h;
+            }
+#ifdef _WIN32
+            api.glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x0, y0, w, h);
+#else
+            overlay_->copy_composite(GL_TEXTURE_2D, 0, 0, 0, x0, y0, w, h);
+#endif
+            const auto& grade = overlay_->grade;
+            grade.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
+            set_vec2(overlay_->grade_origin, x0, y0);
+            set_vec2(overlay_->grade_size, w, h);
+            api.glUniform1i(overlay_->grade_biome, static_cast<int>(overlay.biome));
+            grade.quad(api, positions, uv);
+#ifdef _WIN32
+            api.glBindTexture(GL_TEXTURE_2D, 0);
+#else
+            // The presentation path leaves the uploaded frame bound on unit zero.
+            api.glBindTexture(GL_TEXTURE_2D, texture_);
+#endif
+            api.glActiveTexture(GL_TEXTURE3);
+        }
+    }
+#endif
     api.glUseProgram(0);
     api.glBindTexture(GL_TEXTURE_2D, 0);
 #ifndef _WIN32
@@ -2167,6 +2499,10 @@ void Presenter::ReleaseOverlayTextures() noexcept {
     if (overlay_->fog.id) api.glDeleteTextures(1, &overlay_->fog.id);
     if (overlay_->water.id) api.glDeleteTextures(1, &overlay_->water.id);
     if (overlay_->noise) api.glDeleteTextures(1, &overlay_->noise);
+#ifndef DARKREIGN_PORTMASTER
+    if (overlay_->composite.id) api.glDeleteTextures(1, &overlay_->composite.id);
+    overlay_->composite = {};
+#endif
     overlay_->mask = {};
     overlay_->fog = {};
     overlay_->water = {};
@@ -2191,7 +2527,7 @@ void Presenter::ReleaseOverlay(bool context_current) noexcept {
         for (const auto program : {overlay_->program, overlay_->lights.program, overlay_->shake.program,
                                    overlay_->trail.program, overlay_->blast.program,
 #ifndef DARKREIGN_PORTMASTER
-                                   bloom.extract.program, bloom.blur.program,
+                                   bloom.extract.program, bloom.blur.program, overlay_->grade.program,
 #endif
                                    })
             if (program) api.glDeleteProgram(program);

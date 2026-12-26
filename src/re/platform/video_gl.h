@@ -11,6 +11,7 @@
 #endif
 
 struct SDL_Window;
+namespace dk::atmosphere { enum class Biome; }
 
 namespace dk::video_gl {
 
@@ -48,12 +49,14 @@ struct SmokeQuad {
 
 inline constexpr std::size_t blast_capacity = 32;
 struct BlastQuad {
-    enum Kind { Dome, Shockwave, HeatHaze, VortexShockwave };
+    enum Kind { Dome, Shockwave, HeatHaze, VortexShockwave, VortexLens, ElectricArc };
     float x{}, y{}, radius_x{}, radius_y{}; // Clip-local logical pixels.
     float age{}, seed{}; // Normalized age and tileable noise phase.
     Kind kind{};
     float intensity{};
 };
+
+inline constexpr std::size_t vortex_lens_capacity = 8, electric_arc_capacity = 16;
 
 struct TrailVertex {
     float x{}, y{}, offset_x{}, offset_y{}; // Clip-local logical pixels, before camera shake.
@@ -77,6 +80,9 @@ struct EnhancedOverlay {
     Viewport sky_clip;      // Local to the overlay clip; empty disables clouds
     Point mist_origin;
     double cloud_seconds{}, mist_seconds{};
+#ifndef DARKREIGN_PORTMASTER
+    double weather_seconds{}; // Monotonic visual clock, shared with the captured sky.
+#endif
     std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.
     const std::uint8_t* terrain{}; // Luminance: water coverage. Alpha: current tile visibility.
     int water_width{}, water_height{};
@@ -85,8 +91,11 @@ struct EnhancedOverlay {
     std::span<const SmokeQuad> smoke;
     std::span<const LightQuad> battlefield; // Additive shockwaves/sparks and alpha-blended wakes/dust.
     std::span<const BlastQuad> blasts;
+    std::span<const BlastQuad> abilities;
     std::span<const TrailRibbon> trails;
     bool gameplay{};
+    bool color_grade{};
+    atmosphere::Biome biome{};
 };
 
 struct OverlayResources;

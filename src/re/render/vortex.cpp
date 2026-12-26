@@ -202,6 +202,7 @@ void VORTEX_Done() {
     spin_clock.reset();
     Graph_BmpDispose(&texture());
     GLL_Destroy(effects(), VORTEX_free);
+    effects() = nullptr;
 }
 
 void VORTEX_free(void* allocation) {
@@ -244,6 +245,21 @@ void VORTEX_UpdateDisplay() {
             VortexSpinDelta(vortex->rotation, rotation_steps, original_data::vortex_pi)));
         GLL_Next(effects());
     }
+}
+
+std::size_t VORTEX_CollectVisuals(std::span<VortexVisual> output) {
+    const auto* list = effects();
+    if (!list) return 0;
+    std::size_t count = 0;
+    // Presentation does not change the simulation's list cursor or spin state.
+    for (auto* node = list->head; node && count < output.size(); node = node->next) {
+        const auto* vortex = static_cast<const VORTEX_EFFECT*>(node->data);
+        if (!vortex || vortex->remaining <= 0 || !std::isfinite(vortex->scale) || vortex->scale <= 0.f) continue;
+        const float center = original_data::vortex_center;
+        output[count++] = {vortex->x + center, vortex->y + center, vortex->scale,
+                           vortex->angle, vortex->remaining};
+    }
+    return count;
 }
 
 void VORTEX_UpdateDamage() {

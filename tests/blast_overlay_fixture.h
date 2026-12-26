@@ -2,6 +2,7 @@
 
 #include "platform/sdl_video_options.h"
 #include "platform/video_gl.h"
+#include "render/enhanced_visuals.h"
 
 #include <array>
 #include <cmath>
@@ -132,7 +133,86 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     overlay.blasts = both;
     if (!draw(clipped)) return false;
     overlay.blasts = {};
-    return draw(shaded) && check(clipped == shaded, "detonation drew through opaque soft shroud");
+    if (!draw(shaded) || !check(clipped == shaded, "detonation drew through opaque soft shroud")) return false;
+
+    mask.fill(255);
+    overlay.fog = clear_fog;
+    overlay.fog_width = overlay.fog_height = 1;
+
+    BlastQuad lens{24.5f, 20.5f, 20.f, 16.f, .4f, .27f, BlastQuad::VortexLens, 1.f};
+    overlay.abilities = {&lens, 1};
+    if (!draw(pressure)) return false;
+    paint_rect(34, 0, 38, clip.h, marker, 20);
+    if (!draw(changed)) return false;
+    int warped = 0, plasma = 0;
+    for (int y = 0; y < clip.h; ++y) {
+        for (int x = 0; x < clip.w; ++x) {
+            if (x < 34 || x >= 38) warped += at(changed, x, y)[0] > at(pressure, x, y)[0] + 15;
+            plasma += at(pressure, x, y)[2] > base[2] + 30;
+        }
+    }
+    if (!check(warped > 10 && plasma > 25 && at(pressure, 1, 1) == base,
+               "live vortex lacked scene warp or bright accretion plasma")) return false;
+    paint_rect(34, 0, 38, clip.h, color, 19);
+    BlastQuad arc{24.5f, 20.5f, 19.f, 15.f, .06f, .62f, BlastQuad::ElectricArc, .55f};
+    overlay.abilities = {&arc, 1};
+    if (!draw(changed)) return false;
+    int lightning = 0;
+    for (const auto& pixel : changed) lightning += pixel[2] > base[2] + 45 && pixel[1] > base[1] + 35;
+    arc.age = .22f;
+    if (!draw(pressure) || !check(lightning > 24 && pressure != changed && at(changed, 1, 1) == base,
+                                   "electric arc was dim, stationary, or not localized")) return false;
+    const std::array<BlastQuad, 2> abilities{lens, arc};
+    overlay.abilities = {};
+    overlay.fog = shroud;
+    overlay.fog_width = overlay.fog_height = 3;
+    if (!draw(shaded)) return false;
+    overlay.abilities = abilities;
+    if (!draw(clipped) || !check(clipped == shaded, "abilities drew through shroud")) return false;
+    overlay.abilities = {};
+
+    // Sample a real explored-to-shroud transition while the two layers drift independently.
+    constexpr std::array<std::uint8_t, 18> transition{
+        0, 0, 230, 160, 255, 255, 0, 0, 230, 160, 255, 255, 0, 0, 230, 160, 255, 255};
+    overlay.fog = transition.data();
+    overlay.biome = dk::atmosphere::Biome::Alien;
+    overlay.mist_origin = {70, 112};
+    if (!draw(early)) return false;
+    overlay.mist_seconds = 6.5;
+    if (!draw(changed)) return false;
+    int drifting = 0;
+    for (int y = 0; y < clip.h; ++y)
+        for (int x = 5; x < 36; ++x)
+            drifting += std::abs(at(changed, x, y)[2] - at(early, x, y)[2]) >= 8;
+    if (!check(drifting > 55 && at(early, 46, 20) == at(changed, 46, 20),
+               "fog border did not show drifting mist or changed opaque shroud")) return false;
+
+#ifndef DARKREIGN_PORTMASTER
+    overlay.fog = clear_fog;
+    overlay.fog_width = overlay.fog_height = 1;
+    overlay.gameplay = overlay.color_grade = true;
+    mask[1 * clip.w + 1] = 0;
+    overlay.biome = dk::atmosphere::Biome::Snow;
+    if (!draw(early)) return false;
+    overlay.biome = dk::atmosphere::Biome::Barren;
+    if (!draw(changed) ||
+        !check(at(early, 24, 20)[2] > at(changed, 24, 20)[2] + 8 &&
+               at(changed, 24, 20)[0] > at(early, 24, 20)[0] + 12 &&
+               at(changed, 46, 38)[0] + 12 < at(changed, 24, 20)[0] &&
+               at(early, 1, 1) == base && at(changed, 1, 1) == base,
+               "biome grade or vignette lacked contrast, or affected the UI")) return false;
+    overlay.biome = dk::atmosphere::Biome::None;
+    paint_rect(22, 18, 27, 24, marker, 20);
+    if (!draw(changed) || !check(at(changed, 24, 20)[0] < 236 && at(changed, 24, 20)[0] > 220,
+                                 "filmic shoulder did not roll off highlights")) return false;
+    paint_rect(22, 18, 27, 24, color, 19);
+    overlay.fog = shroud;
+    overlay.fog_width = overlay.fog_height = 3;
+    overlay.biome = dk::atmosphere::Biome::Jungle;
+    mask.fill(255);
+    if (!draw(clipped) || !check(clipped == shaded, "grade changed opaque shroud")) return false;
+#endif
+    return true;
 }
 
 } // namespace blast_overlay_fixture

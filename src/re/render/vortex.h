@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/dk_structs.h"
+#include <span>
 #include <vector>
 
 namespace dk {
@@ -28,6 +29,11 @@ void VORTEX_Done();
 void VORTEX_free(void* allocation);
 int VORTEX_Create(PROJECTILE* projectile);
 void VORTEX_UpdateDisplay();
+struct VortexVisual {
+    float x, y, scale, angle;
+    int remaining;
+};
+std::size_t VORTEX_CollectVisuals(std::span<VortexVisual> output);
 void VORTEX_UpdateDamage();
 void VORTEX_UpdateMinimap(TILE_BITMAP* bitmap);
 void VORTEX_damage(VORTEX_EFFECT* vortex);

@@ -170,8 +170,9 @@ void test_indexed(HWND__* window) {
     SetEnhancedVisuals(true);
     Line_Init();
     for (int y = 0; y < map_height(); ++y)
-        for (int x = 0; x < map_width(); ++x) map_rows()[y][x].tile_variants = x < 4 ? 0 : 1;
+        for (int x = 0; x < map_width(); ++x) map_rows()[y][x].tile_variants = 1;
     frame.points = {{{2, 100}, {215, 100}, {190, 100}, {2, 380}}};
+    std::uint32_t dry = 0;
     const auto effects = [&](double seconds) {
         require(Video_LockOffScreen() == 0, "Water/smoke frame lock failed");
         bitmap.pixels = Video_OffScreenPtr();
@@ -183,9 +184,13 @@ void test_indexed(HWND__* window) {
         const auto previous = frame.sequence;
         require(Video_UnlockOffScreen() == 0 && Video_BlitOffScreen() == 0 && Video_FlipPages() == 0,
                 "Water/smoke frame flip failed");
-        expect(previous, {frame.pixels[0], pack(1, 5), pack(terrain_index, 5), pack(terrain_index, 5)}, 1, GL_NEAREST);
+        if (seconds == 0.) dry = frame.pixels[2]; // The grade also applies to the dry world pixel.
+        expect(previous, {frame.pixels[0], pack(1, 5), dry, pack(terrain_index, 5)}, 1, GL_NEAREST);
         return frame.pixels[0];
     };
+    const unsigned dry_green = (effects(0.) >> 8U) & 255U;
+    for (int y = 0; y < map_height(); ++y)
+        for (int x = 0; x < 4; ++x) map_rows()[y][x].tile_variants = 0;
     const auto first_wave = effects(0.);
     bool animated = false;
     unsigned peak_green = (first_wave >> 8U) & 255U;
@@ -194,7 +199,7 @@ void test_indexed(HWND__* window) {
         animated |= color != first_wave;
         peak_green = std::max(peak_green, (color >> 8U) & 255U);
     }
-    require(animated && peak_green >= ((pack(terrain_index, 5) >> 8U) & 255U) + 2,
+    require(animated && peak_green >= dry_green + 2,
             "Water did not animate with a visible crest over Indexed8");
     Line_Closedown();
     frame.points = {{{2, 100}, {215, 100}, {2, 380}, {215, 380}}};
@@ -313,7 +318,7 @@ void test_shader_filters() {
             "Indexed bloom or projectile trail readback failed");
     for (const auto format : {FrameFormat::Indexed8, FrameFormat::Rgba})
         require(blast_overlay_fixture::verify(context.presenter, format, h, read, gl_error),
-                "Building detonation readback failed");
+                "Detonation, scorch, ability, or atmospheric readback failed");
 
     // Use a low palette index for bright fire and a high index for terrain.
     // Reading the raw index as luminance would give exactly the wrong result.

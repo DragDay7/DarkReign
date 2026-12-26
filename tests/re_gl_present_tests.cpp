@@ -292,6 +292,99 @@ bool OverlayReadback(Context& context, int drawable_height) {
     return true;
 }
 
+bool WeatherVeilReadback(Presenter& context, int drawable_height) {
+    using dk::atmosphere::Biome;
+    using namespace dk::video_gl;
+    constexpr int width = 100, height = 84;
+    constexpr Viewport view{5, 6, width, height}, clip{3, 4, 92, 76};
+    using Rgb = std::array<GLubyte, 4>;
+    using Image = std::array<Rgb, clip.w * clip.h>;
+    constexpr Rgb base{0x60, 0x50, 0x40, 255};
+    std::array<std::uint32_t, width * height> pixels{};
+    pixels.fill(0xFF605040);
+    std::array<std::uint8_t, clip.w * clip.h> mask{};
+    mask.fill(255);
+    for (int y = 12; y < 25; ++y)
+        std::fill_n(mask.begin() + y * clip.w + 17, 12, 0);
+
+    constexpr std::uint8_t clear_fog[]{0, 0};
+    std::array<std::uint8_t, 5 * 5 * 2> shroud{};
+    for (std::size_t i = 1; i < shroud.size(); i += 2) shroud[i] = 255;
+    EnhancedOverlay overlay{};
+    overlay.clip = clip;
+    overlay.mask = mask.data();
+    overlay.fog = clear_fog;
+    overlay.fog_width = overlay.fog_height = 1;
+    overlay.world_origin = {-9, -6};
+    overlay.map_size = {73, 59};
+    std::string error;
+    REQUIRE(context.SetScalingFilter(dk::sdl_video::ScalingFilter::Off, error));
+    REQUIRE(context.AllocateFrame(width, height, false, error));
+    const auto draw = [&](Image& image) {
+        if (!context.PrepareOverlay(overlay, error) || !context.Draw(pixels.data(), view, drawable_height, &error)) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return false;
+        }
+        context.DrawOverlay(overlay);
+        glReadPixels(view.x + clip.x, drawable_height - view.y - clip.y - clip.h, clip.w, clip.h,
+                     GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+        return glGetError() == GL_NO_ERROR;
+    };
+    const auto at = [](const Image& image, int x, int y) -> const Rgb& {
+        return image[(clip.h - 1 - y) * clip.w + x];
+    };
+    const auto difference = [](const Rgb& a, const Rgb& b) {
+        return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
+    };
+
+    Image neutral{}, early{}, late{}, panned{}, shaded{};
+    overlay.weather_seconds = 0.75;
+    REQUIRE(draw(neutral));
+    overlay.weather_seconds = 4.4;
+    REQUIRE(draw(late) && neutral == late);
+    REQUIRE(std::ranges::all_of(neutral, [&](const auto& pixel) { return pixel == base; }));
+    overlay.fog = shroud.data();
+    overlay.fog_width = overlay.fog_height = 5;
+    REQUIRE(draw(shaded) && at(shaded, 40, 40) != base);
+
+    for (const auto biome : {Biome::Snow, Biome::Barren, Biome::Jungle, Biome::Alien}) {
+        overlay.biome = biome;
+        overlay.fog = clear_fog;
+        overlay.fog_width = overlay.fog_height = 1;
+        overlay.weather_seconds = 0.75;
+        REQUIRE(draw(early));
+        overlay.weather_seconds = 4.4;
+        REQUIRE(draw(late));
+        int visible = 0, animated = 0;
+        for (int y = 0; y < clip.h; ++y) {
+            for (int x = 0; x < clip.w; ++x) {
+                if (!mask[y * clip.w + x] || x < 9 || x >= 82 || y < 6 || y >= 65) {
+                    REQUIRE(at(early, x, y) == base && at(late, x, y) == base);
+                } else {
+                    visible += difference(at(early, x, y), base) >= 12;
+                    animated += difference(at(early, x, y), at(late, x, y)) >= 8;
+                }
+            }
+        }
+        if (visible <= 90 || animated <= 75)
+            std::fprintf(stderr, "Weather biome %d: %d visible, %d animated pixels\n",
+                         static_cast<int>(biome), visible, animated);
+        REQUIRE(visible > 90 && animated > 75);
+
+        overlay.world_origin = {-5, -3};
+        REQUIRE(draw(panned));
+        for (int y = 30; y < 55; ++y)
+            for (int x = 35; x < 70; ++x)
+                REQUIRE(difference(at(panned, x, y), at(late, x + 4, y + 3)) <= 1);
+        overlay.world_origin = {-9, -6};
+
+        overlay.fog = shroud.data();
+        overlay.fog_width = overlay.fog_height = 5;
+        REQUIRE(draw(late) && late == shaded);
+    }
+    return true;
+}
+
 bool Readback(bool& core_available) {
     std::string info, error;
     const Window window{Presenter::CreateGlWindow("Dark Reign GL readback", 116, 101, SDL_WINDOW_HIDDEN, error)};
@@ -355,7 +448,9 @@ bool Readback(bool& core_available) {
     REQUIRE(OverlayReadback(context, h));
     REQUIRE(world_shake_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
     REQUIRE(bloom_trail_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
-    REQUIRE(blast_overlay_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
+    REQUIRE(blast_overlay_fixture::verify(
+        context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
+    REQUIRE(WeatherVeilReadback(context, h));
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());
