@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <vector>
 
 namespace dk::video_gl {
 namespace {
@@ -273,7 +274,8 @@ void Presenter::ReleaseFrame() {
     check_frame_error_ = true;
 }
 
-bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error) {
+bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error,
+                     const FrameEffects& effects) {
     if (!texture_ || !argb || viewport.w <= 0 || viewport.h <= 0 ||
         SDL_GL_GetCurrentContext() != context_) {
         if (error) *error = "frame draw: no usable texture, drawable or current OpenGL context";
@@ -282,6 +284,7 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     ActivateSourceTexture();
     glBindTexture(GL_TEXTURE_2D, texture_);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_BGRA, GL_UNSIGNED_BYTE, argb);
+    RenderBloom(effects, nullptr);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(viewport.x, drawable_height - viewport.y - viewport.h, viewport.w, viewport.h);
@@ -307,7 +310,8 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     return false;
 }
 
-bool Presenter::DrawIndexed(const std::uint8_t*, const std::uint32_t*, bool, Viewport, int, std::string* error) {
+bool Presenter::DrawIndexed(const std::uint8_t*, const std::uint32_t*, bool, Viewport, int, std::string* error,
+                            const FrameEffects&) {
     if (error) *error = "Indexed presentation requires GLES";
     return false;
 }
@@ -631,7 +635,8 @@ void Presenter::ReleaseFrame() {
     check_frame_error_ = true;
 }
 
-bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error) {
+bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error,
+                     const FrameEffects& effects) {
     if (!gles_ || !texture_ || !argb || frame_format_ != FrameFormat::Rgba || viewport.w <= 0 || viewport.h <= 0 ||
         SDL_GL_GetCurrentContext() != context_) {
         if (error) *error = "GLES frame or current context is unavailable";
@@ -642,11 +647,12 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     api.glBindTexture(GL_TEXTURE_2D, texture_);
     api.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, argb);
+    RenderBloom(effects, nullptr);
     return DrawGlesFrame(viewport, drawable_height, FrameFormat::Rgba, error);
 }
 
 bool Presenter::DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
-                            Viewport viewport, int drawable_height, std::string* error) {
+                            Viewport viewport, int drawable_height, std::string* error, const FrameEffects& effects) {
     if (!gles_ || !texture_ || !palette_texture_ || !indexed_program_ || !indices || !palette_argb ||
         frame_format_ != FrameFormat::Indexed8 || viewport.w <= 0 || viewport.h <= 0 ||
         SDL_GL_GetCurrentContext() != context_) {
@@ -665,6 +671,7 @@ bool Presenter::DrawIndexed(const std::uint8_t* indices, const std::uint32_t* pa
     api.glBindTexture(GL_TEXTURE_2D, texture_);
     api.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_LUMINANCE, GL_UNSIGNED_BYTE, indices);
+    RenderBloom(effects, palette_argb);
     const bool drawn = DrawGlesFrame(viewport, drawable_height, FrameFormat::Indexed8, error);
     if (upload_palette) palette_uploaded_ = drawn;
     return drawn;
@@ -885,10 +892,14 @@ vec2 scene_fog(COORD vec2 uv) {
     return vec2(0.0);
 }
 
-vec3 frame_rgb(COORD vec2 uv) {
+vec4 frame_texel(COORD vec2 uv) {
     // Read a texel center, including when the base frame uses linear filtering.
     COORD vec2 p = min(floor(uv * u_clip_size), u_clip_size - 1.0);
-    vec4 c = texture2D(u_frame, (u_clip_origin + p + 0.5) / u_frame_size);
+    return texture2D(u_frame, (u_clip_origin + p + 0.5) / u_frame_size);
+}
+
+vec3 frame_rgb(COORD vec2 uv) {
+    vec4 c = frame_texel(uv);
 #ifdef OVERLAY_GLES
     if (u_indexed != 0)
         c = texture2D(u_palette, vec2((c.r * 255.0 + 0.5) / 256.0, 0.5));
@@ -906,6 +917,8 @@ float smoke_transmission(COORD vec2 uv) {
 
 constexpr char overlay_fragment[] = R"GLSL(
 uniform sampler2D u_noise, u_water;
+uniform sampler2D u_bloom;
+uniform int u_bloom_active;
 uniform COORD vec2 u_inv_noise_period;
 uniform COORD vec2 u_world, u_map, u_sky_min, u_sky_max;
 uniform COORD vec2 u_cloud_broad, u_cloud_detail, u_mist_broad, u_mist_detail;
@@ -940,7 +953,7 @@ void main() {
     }
     float dim = fog.x * (0.61 - 0.07 * mist);
     float alpha = mix(cloud + (1.0 - cloud) * dim, 1.0, fog.y);
-    // Stack the three layers as premultiplied terms, then blend straight alpha.
+    // Stack the three layers and submit their premultiplied color.
     vec3 shadow = vec3(0.0, 2.0, 6.0) / 255.0;
     vec3 slate = vec3(0.0, 2.0, 7.0) / 255.0;
     vec3 rgb = mix(cloud * shadow * (1.0 - dim) + dim * slate, dark, fog.y);
@@ -959,8 +972,11 @@ void main() {
             alpha += (1.0 - alpha) * shimmer;
         }
     }
-    if (alpha <= 0.0) discard;
-    gl_FragColor = vec4(rgb / alpha, alpha);
+    vec3 bloom = vec3(0.0);
+    if (u_bloom_active != 0 && fog.y < 0.95)
+        bloom = texture2D(u_bloom, v_uv).rgb * (0.18 * (1.0 - fog.y));
+    if (alpha <= 0.0 && all(equal(bloom, vec3(0.0)))) discard;
+    gl_FragColor = vec4(rgb + bloom, alpha);
 }
 )GLSL";
 
@@ -1014,15 +1030,19 @@ void main() {
 )GLSL";
 
 constexpr char bloom_extract_fragment[] = R"GLSL(
-uniform COORD vec2 u_step;
-vec3 emissive(COORD vec2 pos) {
-    COORD vec2 half_texel = 0.5 / u_clip_size;
-    COORD vec2 screen = clamp(pos, half_texel, 1.0 - half_texel);
-    if (texture2D(u_mask, screen).r < 0.5) return vec3(0.0);
-    COORD vec2 world = world_uv_at(screen);
-    vec2 fog = scene_fog(world);
-    if (fog.y >= 0.95) return vec3(0.0);
-    vec3 c = frame_rgb(world);
+uniform COORD vec2 u_grid;
+#ifdef OVERLAY_GLES
+uniform sampler2D u_emissive;
+#endif
+vec3 emissive(COORD vec2 world, COORD vec2 half_texel) {
+    vec4 texel = frame_texel(clamp(world, half_texel, 1.0 - half_texel));
+#ifdef OVERLAY_GLES
+    if (u_indexed != 0)
+        return texture2D(u_emissive, vec2((texel.r * 255.0 + 0.5) / 256.0, 0.5)).rgb;
+    vec3 c = texel.bgr;
+#else
+    vec3 c = texel.rgb;
+#endif
     float peak = max(c.r, max(c.g, c.b));
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float saturation = (peak - min(c.r, min(c.g, c.b))) / max(peak, 0.001);
@@ -1031,14 +1051,43 @@ vec3 emissive(COORD vec2 pos) {
     float weight = smoothstep(threshold, threshold + 0.14, peak) *
                    smoothstep(0.48, 0.72, luma) *
                    smoothstep(0.20, 0.45, saturation);
-    return c * (weight * (1.0 - fog.y) * (1.0 - 0.85 * fog.x));
+    return c * weight;
 }
 void main() {
-    vec3 a = emissive(v_uv + vec2(-u_step.x, -u_step.y));
-    vec3 b = emissive(v_uv + vec2( u_step.x, -u_step.y));
-    vec3 c = emissive(v_uv + vec2(-u_step.x,  u_step.y));
-    vec3 d = emissive(v_uv + vec2( u_step.x,  u_step.y));
-    gl_FragColor = vec4(mix((a + b + c + d) * 0.25, max(max(a, b), max(c, d)), 0.15), 1.0);
+    COORD vec2 world = world_uv();
+    vec2 fog = scene_fog(world);
+    if (fog.y >= 0.95) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+    COORD vec2 half_texel = 0.5 / u_clip_size;
+    vec4 coverage;
+    COORD vec2 lo, hi;
+    if (u_shake == vec2(0.0)) {
+        // The quarter-res mask packs the four tap coverages in one texel.
+        coverage = texture2D(u_mask, v_uv);
+        COORD vec2 cell = floor(v_uv * u_grid);
+        COORD vec2 scale = u_clip_size / u_grid;
+        // Address exact texel centers to match the CPU-side mask packing.
+        lo = (floor((cell + 0.25) * scale + 0.0001) + 0.5) / u_clip_size;
+        hi = (floor((cell + 0.75) * scale + 0.0001) + 0.5) / u_clip_size;
+    } else {
+        // A blast moves the tap footprint; use the full mask for those frames.
+        lo = v_uv - 0.25 / u_grid;
+        hi = v_uv + 0.25 / u_grid;
+        coverage = step(0.5, vec4(texture2D(u_mask, lo).r, texture2D(u_mask, vec2(hi.x, lo.y)).r,
+                                  texture2D(u_mask, vec2(lo.x, hi.y)).r, texture2D(u_mask, hi).r));
+    }
+    if (all(equal(coverage, vec4(0.0)))) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+    vec3 a = coverage.x * emissive(world_uv_at(lo), half_texel);
+    vec3 b = coverage.y * emissive(world_uv_at(vec2(hi.x, lo.y)), half_texel);
+    vec3 c = coverage.z * emissive(world_uv_at(vec2(lo.x, hi.y)), half_texel);
+    vec3 d = coverage.w * emissive(world_uv_at(hi), half_texel);
+    vec3 rgb = mix((a + b + c + d) * 0.25, max(max(a, b), max(c, d)), 0.15);
+    gl_FragColor = vec4(rgb * ((1.0 - fog.y) * (1.0 - 0.85 * fog.x)), 1.0);
 }
 )GLSL";
 
@@ -1050,16 +1099,6 @@ void main() {
     c += (texture2D(u_bloom, v_uv - u_step).rgb + texture2D(u_bloom, v_uv + u_step).rgb) * 0.25;
     c += (texture2D(u_bloom, v_uv - 2.0 * u_step).rgb + texture2D(u_bloom, v_uv + 2.0 * u_step).rgb) * 0.0625;
     gl_FragColor = vec4(c, 1.0);
-}
-)GLSL";
-
-constexpr char bloom_composite_fragment[] = R"GLSL(
-uniform sampler2D u_bloom;
-void main() {
-    if (texture2D(u_mask, v_uv).r < 0.5) discard;
-    vec2 fog = scene_fog(world_uv());
-    if (fog.y >= 0.95) discard;
-    gl_FragColor = vec4(texture2D(u_bloom, v_uv).rgb * (0.18 * (1.0 - fog.y)), 0.0);
 }
 )GLSL";
 
@@ -1168,6 +1207,7 @@ struct OverlayPass {
         api.glUniform1i(location("u_fog"), 2);
         api.glUniform1i(location("u_palette"), 4);
         api.glUniform1i(location("u_bloom"), 6);
+        api.glUniform1i(location("u_emissive"), 7);
         api.glUseProgram(0);
         return true;
     }
@@ -1196,21 +1236,33 @@ struct OverlayPass {
 };
 
 struct Bloom {
-    OverlayPass extract, blur, composite;
+    OverlayPass extract, blur;
     FramebufferApi framebuffer_api;
     std::array<GLuint, 2> targets{}, textures{};
+    GLuint coverage_texture{};
+    GLint grid{};
+    std::vector<std::array<std::uint8_t, 4>> coverage;
+    std::vector<std::array<int, 2>> coverage_columns;
+    int coverage_pitch{};
+#ifndef _WIN32
+    std::array<std::uint32_t, 256> emissive_palette{};
+    GLuint emissive_texture{};
+#endif
     int width{}, height{};
     bool disabled{};
 
     void release_targets(const OverlayApi& api) {
         if (targets[0] || targets[1]) framebuffer_api.glDeleteFramebuffers(2, targets.data());
         if (textures[0] || textures[1]) api.glDeleteTextures(2, textures.data());
+        if (coverage_texture) api.glDeleteTextures(1, &coverage_texture);
+        coverage_texture = 0;
         targets = {};
         textures = {};
         width = height = 0;
+        coverage_pitch = 0;
     }
 
-    void prepare(const OverlayApi& api, int clip_width, int clip_height) {
+    void prepare(const OverlayApi& api, int clip_width, int clip_height, GLuint framebuffer) {
         if (disabled) return;
         const auto& fb = framebuffer_api;
         if (!extract.program && !framebuffer_api.load()) {
@@ -1220,18 +1272,16 @@ struct Bloom {
         if (!extract.program) {
             std::string error;
             if (!extract.prepare(api, overlay_vertex, bloom_extract_fragment, error) ||
-                !blur.prepare(api, overlay_vertex, bloom_blur_fragment, error) ||
-                !composite.prepare(api, overlay_vertex, bloom_composite_fragment, error)) {
+                !blur.prepare(api, overlay_vertex, bloom_blur_fragment, error)) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Enhanced bloom disabled: %s", error.c_str());
                 disabled = true;
                 return;
             }
+            grid = api.glGetUniformLocation(extract.program, "u_grid");
         }
         const int w = std::max(1, clip_width / 4), h = std::max(1, clip_height / 4);
         if (width == w && height == h) return;
         release_targets(api);
-        GLint previous{};
-        api.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
         api.glGenTextures(2, textures.data());
         fb.glGenFramebuffers(2, targets.data());
         api.glActiveTexture(GL_TEXTURE6);
@@ -1254,11 +1304,18 @@ struct Bloom {
                 break;
             }
         }
-        fb.glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        api.glGenTextures(1, &coverage_texture);
+        api.glBindTexture(GL_TEXTURE_2D, coverage_texture);
+        api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         api.glBindTexture(GL_TEXTURE_2D, 0);
         api.glActiveTexture(GL_TEXTURE0);
         const auto error = api.glGetError();
-        if (!complete || error != GL_NO_ERROR) {
+        if (!complete || !coverage_texture || error != GL_NO_ERROR) {
             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Enhanced bloom disabled: quarter-resolution framebuffer unavailable");
             release_targets(api);
             disabled = true;
@@ -1266,25 +1323,87 @@ struct Bloom {
         }
         width = w;
         height = h;
+        coverage.resize(static_cast<std::size_t>(w) * h);
     }
 
-    void draw(const OverlayApi& api, const EnhancedOverlay& overlay, int frame_w, int frame_h,
-              float u_shift, float v_shift, bool indexed, bool shaking,
-              const GLfloat* positions, const GLfloat* uv) const {
+    void bind_coverage(const OverlayApi& api, const EnhancedOverlay& overlay) {
+        const int pitch = overlay.clip.w;
+        if (pitch != coverage_pitch) {
+            coverage_columns.resize(width);
+            for (int x = 0; x < width; ++x)
+                coverage_columns[x] = {(4 * x + 1) * pitch / (4 * width), (4 * x + 3) * pitch / (4 * width)};
+            coverage_pitch = pitch;
+        }
+        auto* out = coverage.data();
+        for (int y = 0; y < height; ++y) {
+            const auto* lo = overlay.mask + ((4 * y + 1) * overlay.clip.h / (4 * height)) * pitch;
+            const auto* hi = overlay.mask + ((4 * y + 3) * overlay.clip.h / (4 * height)) * pitch;
+            for (const auto& [a, b] : coverage_columns) {
+                *out++ = {lo[a], lo[b], hi[a], hi[b]};
+            }
+        }
+        api.glActiveTexture(GL_TEXTURE1);
+        api.glBindTexture(GL_TEXTURE_2D, coverage_texture);
+        api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, coverage.data());
+    }
+
+#ifndef _WIN32
+    bool bind_emissive(const OverlayApi& api, const std::uint32_t* palette) {
+        api.glActiveTexture(GL_TEXTURE7);
+        const bool allocate = !emissive_texture;
+        if (allocate) api.glGenTextures(1, &emissive_texture);
+        api.glBindTexture(GL_TEXTURE_2D, emissive_texture);
+        if (allocate || !std::equal(emissive_palette.begin(), emissive_palette.end(), palette)) {
+            std::copy_n(palette, emissive_palette.size(), emissive_palette.begin());
+            std::array<std::array<std::uint8_t, 4>, 256> lut{};
+            const auto smooth = [](float edge0, float edge1, float value) {
+                const float t = std::clamp((value - edge0) / (edge1 - edge0), 0.f, 1.f);
+                return t * t * (3.f - 2.f * t);
+            };
+            const auto byte = [](float x) { return static_cast<std::uint8_t>(std::lround(255.f * x)); };
+            for (std::size_t i = 0; i < lut.size(); ++i) {
+                const auto color = palette[i];
+                const float r = ((color >> 16) & 255) / 255.f;
+                const float g = ((color >> 8) & 255) / 255.f;
+                const float b = (color & 255) / 255.f;
+                const float peak = std::max({r, g, b});
+                const float luma = .2126f * r + .7152f * g + .0722f * b;
+                const float sat = (peak - std::min({r, g, b})) / std::max(peak, .001f);
+                const float threshold = .94f * (1.f - sat) + .84f * sat;
+                const float weight = smooth(threshold, threshold + .14f, peak) *
+                                     smooth(.48f, .72f, luma) * smooth(.20f, .45f, sat);
+                lut[i] = {byte(r * weight), byte(g * weight), byte(b * weight), 255};
+            }
+            if (allocate) {
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, lut.data());
+            } else {
+                api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, lut.data());
+            }
+            if (!emissive_texture || api.glGetError() != GL_NO_ERROR) {
+                disabled = true;
+                return false;
+            }
+        }
+        return true;
+    }
+#endif
+
+    void render(const OverlayApi& api, const EnhancedOverlay& overlay, int frame_w, int frame_h,
+                float u_shift, float v_shift, bool indexed, GLuint framebuffer) const {
         const auto& fb = framebuffer_api;
         // Store gameplay row zero in texture row zero, not at the top of the FBO.
         constexpr GLfloat fbo_quad[]{-1, -1, -1, 1, 1, -1, 1, 1};
-        GLint previous{};
-        GLint viewport[4]{};
-        api.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
-        api.glGetIntegerv(GL_VIEWPORT, viewport);
-        if (shaking) api.glDisable(GL_SCISSOR_TEST);
+        constexpr GLfloat uv[]{0, 0, 0, 1, 1, 0, 1, 1};
         api.glDisable(GL_BLEND);
         api.glActiveTexture(GL_TEXTURE6);
         api.glViewport(0, 0, width, height);
         fb.glBindFramebuffer(GL_FRAMEBUFFER, targets[0]);
         extract.use(api, overlay, frame_w, frame_h, u_shift, v_shift, indexed);
-        api.glUniform2f(extract.step, .25f / width, .25f / height);
+        api.glUniform2f(grid, static_cast<float>(width), static_cast<float>(height));
         extract.quad(api, fbo_quad, uv);
 
         api.glUseProgram(blur.program);
@@ -1297,17 +1416,8 @@ struct Bloom {
         api.glUniform2f(blur.step, 0.f, 1.f / height);
         blur.quad(api, fbo_quad, uv);
 
-        fb.glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
-        api.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        if (shaking) api.glEnable(GL_SCISSOR_TEST);
-        api.glEnable(GL_BLEND);
-        api.glBlendFunc(GL_ONE, GL_ONE);
-        api.glBindTexture(GL_TEXTURE_2D, textures[0]);
-        composite.use(api, overlay, frame_w, frame_h, u_shift, v_shift, indexed);
-        composite.quad(api, positions, uv);
-        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         api.glBindTexture(GL_TEXTURE_2D, 0);
-        api.glActiveTexture(GL_TEXTURE3);
     }
 };
 
@@ -1322,6 +1432,8 @@ struct OverlayResources {
     GLint position{}, uv{}, shake_offset{};
     std::array<GLint, overlay_uniform_names.size()> uniforms{};
     Bloom bloom;
+    bool bloom_ready{};
+    GLint bloom_active{};
     OverlayPass trail;
     GLint trail_color{}, trail_side{}, trail_additive{};
     struct {
@@ -1337,7 +1449,58 @@ struct OverlayResources {
         GLuint id{};
         int width{}, height{};
     } mask, fog, water;
+
+    void upload_mask_and_fog(const OverlayApi& gl, const EnhancedOverlay& overlay) const {
+        gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        gl.glActiveTexture(GL_TEXTURE1);
+        gl.glBindTexture(GL_TEXTURE_2D, mask.id);
+        gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, overlay.clip.w, overlay.clip.h,
+                            GL_LUMINANCE, GL_UNSIGNED_BYTE, overlay.mask);
+        gl.glActiveTexture(GL_TEXTURE2);
+        gl.glBindTexture(GL_TEXTURE_2D, fog.id);
+        gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, overlay.fog_width, overlay.fog_height,
+                            GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, overlay.fog);
+    }
 };
+
+void Presenter::RenderBloom(const FrameEffects& effects, const std::uint32_t* palette) {
+    if (!overlay_) return;
+    overlay_->bloom_ready = false;
+    const auto* overlay = effects.overlay;
+    if (!overlay || !overlay->gameplay || !overlay->mask) return;
+#ifdef _WIN32
+    const auto& api = overlay_->api;
+#else
+    const auto& api = *gles_;
+#endif
+    auto& bloom = overlay_->bloom;
+    bloom.prepare(api, overlay->clip.w, overlay->clip.h, effects.framebuffer);
+    if (!bloom.width || bloom.disabled) return;
+    const bool indexed = palette != nullptr;
+#ifndef _WIN32
+    if (indexed && !bloom.bind_emissive(api, palette)) {
+        api.glActiveTexture(GL_TEXTURE0);
+        return;
+    }
+#endif
+    overlay_->upload_mask_and_fog(api, *overlay);
+    const auto& shake = effects.shake;
+    if (!shake.active()) bloom.bind_coverage(api, *overlay);
+    bloom.render(api, *overlay, width_, height_, shake.active() ? shake.x / overlay->clip.w : 0.f,
+                 shake.active() ? shake.y / overlay->clip.h : 0.f, indexed, effects.framebuffer);
+    overlay_->bloom_ready = true;
+#ifdef _WIN32
+    // The unfiltered desktop base draw uses the fixed-function pipeline.
+    api.glUseProgram(0);
+#else
+    if (indexed) {
+        api.glActiveTexture(GL_TEXTURE1);
+        api.glBindTexture(GL_TEXTURE_2D, palette_texture_);
+    }
+#endif
+    api.glActiveTexture(GL_TEXTURE0);
+    api.glPixelStorei(GL_UNPACK_ALIGNMENT, indexed ? 1 : 4);
+}
 
 bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& error, bool shaking) {
     if (overlay_failed_) return false;
@@ -1364,6 +1527,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         overlay_->position = api.glGetAttribLocation(program, "a_position");
         overlay_->uv = api.glGetAttribLocation(program, "a_uv");
         overlay_->shake_offset = api.glGetUniformLocation(program, "u_shake");
+        overlay_->bloom_active = api.glGetUniformLocation(program, "u_bloom_active");
         for (std::size_t i = 0; i < overlay_uniform_names.size(); ++i)
             overlay_->uniforms[i] = api.glGetUniformLocation(program, overlay_uniform_names[i]);
         api.glUseProgram(program);
@@ -1371,6 +1535,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         api.glUniform1i(api.glGetUniformLocation(program, "u_fog"), 2);
         api.glUniform1i(api.glGetUniformLocation(program, "u_noise"), 3);
         api.glUniform1i(api.glGetUniformLocation(program, "u_water"), 5);
+        api.glUniform1i(api.glGetUniformLocation(program, "u_bloom"), 6);
         api.glUniform2f(api.glGetUniformLocation(program, "u_inv_noise_period"),
                         1.f / noise_period, 1.f / noise_period);
         api.glUseProgram(0);
@@ -1477,7 +1642,6 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         error = "Could not allocate enhanced overlay textures";
         return fail();
     }
-    if (overlay.gameplay) overlay_->bloom.prepare(api, overlay.clip.w, overlay.clip.h);
     return true;
 }
 
@@ -1496,14 +1660,19 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     const float l = screen_x(static_cast<float>(clip.x)), r = screen_x(static_cast<float>(clip.x + clip.w));
     const float t = screen_y(static_cast<float>(clip.y)), b = screen_y(static_cast<float>(clip.y + clip.h));
     const GLfloat positions[]{l, t, l, b, r, t, r, b};
-    api.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    api.glActiveTexture(GL_TEXTURE1);
-    api.glBindTexture(GL_TEXTURE_2D, overlay_->mask.id);
-    api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, clip.w, clip.h, GL_LUMINANCE, GL_UNSIGNED_BYTE, overlay.mask);
-    api.glActiveTexture(GL_TEXTURE2);
-    api.glBindTexture(GL_TEXTURE_2D, overlay_->fog.id);
-    api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, overlay.fog_width, overlay.fog_height,
-                        GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, overlay.fog);
+    const bool bloom = overlay.gameplay && overlay_->bloom_ready;
+    overlay_->bloom_ready = false;
+    if (bloom) {
+        api.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        api.glActiveTexture(GL_TEXTURE1);
+        api.glBindTexture(GL_TEXTURE_2D, overlay_->mask.id);
+        api.glActiveTexture(GL_TEXTURE2);
+        api.glBindTexture(GL_TEXTURE_2D, overlay_->fog.id);
+        api.glActiveTexture(GL_TEXTURE6);
+        api.glBindTexture(GL_TEXTURE_2D, overlay_->bloom.textures[0]);
+    } else {
+        overlay_->upload_mask_and_fog(api, overlay);
+    }
     if (overlay.water) {
         api.glActiveTexture(GL_TEXTURE5);
         api.glBindTexture(GL_TEXTURE_2D, overlay_->water.id);
@@ -1533,8 +1702,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     }
     const float shake_x = shaking ? shake.x : 0.f, shake_y = shaking ? shake.y : 0.f;
     const float u_shift = shake_x / clip.w, v_shift = shake_y / clip.h;
-    const bool bloom = overlay.gameplay && overlay_->bloom.width > 0;
-    const bool sample_frame = shaking || bloom || !overlay.smoke.empty() || !overlay.trails.empty();
+    const bool sample_frame = shaking || !overlay.smoke.empty() || !overlay.trails.empty();
 #ifdef _WIN32
     constexpr bool indexed = false;
 #else
@@ -1571,6 +1739,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(program.uv);
     }
     api.glUseProgram(overlay_->program);
+    api.glUniform1i(overlay_->bloom_active, bloom);
     api.glUniform2f(overlay_->shake_offset, u_shift, v_shift);
     const auto& u = overlay_->uniforms;
     const auto vec = [&](std::size_t i, int x, int y) { set_vec2(u[i], x, y); };
@@ -1601,7 +1770,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         phase(14, (wx - 9. * seconds) / 39. + 21., (wy + 13. * seconds) / 53. - 34.);
     }
     api.glEnable(GL_BLEND);
-    api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     api.glEnableVertexAttribArray(overlay_->position);
     api.glEnableVertexAttribArray(overlay_->uv);
     api.glVertexAttribPointer(overlay_->position, 2, GL_FLOAT, GL_FALSE, 0, positions);
@@ -1609,6 +1778,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     api.glDisableVertexAttribArray(overlay_->position);
     api.glDisableVertexAttribArray(overlay_->uv);
+    api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     const auto draw_trails = [&](bool additive) {
         if (!std::ranges::any_of(overlay.trails, [&](const TrailRibbon& ribbon) {
                 return ribbon.additive == additive && ribbon.vertices.size() >= 4;
@@ -1696,7 +1866,6 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
     draw_trails(true);
-    if (bloom) overlay_->bloom.draw(api, overlay, width_, height_, u_shift, v_shift, indexed, shaking, positions, uv);
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);
     api.glUseProgram(0);
@@ -1709,6 +1878,10 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
 #endif
     if (overlay.water) {
         api.glActiveTexture(GL_TEXTURE5);
+        api.glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    if (bloom) {
+        api.glActiveTexture(GL_TEXTURE6);
         api.glBindTexture(GL_TEXTURE_2D, 0);
     }
     api.glActiveTexture(GL_TEXTURE2);
@@ -1744,11 +1917,13 @@ void Presenter::ReleaseOverlay(bool context_current) noexcept {
 #else
         const auto& api = *gles_;
 #endif
-        auto& bloom = overlay_->bloom;
+    auto& bloom = overlay_->bloom;
         bloom.release_targets(api);
+#ifndef _WIN32
+        if (bloom.emissive_texture) api.glDeleteTextures(1, &bloom.emissive_texture);
+#endif
         for (const auto program : {overlay_->program, overlay_->lights.program, overlay_->shake.program,
-                                   overlay_->trail.program, bloom.extract.program, bloom.blur.program,
-                                   bloom.composite.program})
+                                   overlay_->trail.program, bloom.extract.program, bloom.blur.program})
             if (program) api.glDeleteProgram(program);
     }
     delete overlay_;

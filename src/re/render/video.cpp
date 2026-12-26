@@ -615,10 +615,11 @@ bool present_locked(bool pace_flip, std::string* error = nullptr) {
             return false;
         }
     }
+    const video_gl::FrameEffects effects{g_sdl.overlay.mask ? &g_sdl.overlay : nullptr, shake};
     const bool drawn = indexed
         ? g_sdl.presenter.DrawIndexed(g_sdl.primary_buffer.data(), g_sdl.palette_argb.data(),
-                                      g_sdl.palette_dirty, g_sdl.viewport, g_sdl.drawable_height, detail)
-        : g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), g_sdl.viewport, g_sdl.drawable_height, detail);
+                                      g_sdl.palette_dirty, g_sdl.viewport, g_sdl.drawable_height, detail, effects)
+        : g_sdl.presenter.Draw(g_sdl.rgba_buffer.data(), g_sdl.viewport, g_sdl.drawable_height, detail, effects);
     if (indexed && drawn) g_sdl.palette_dirty = false;
     if (drawn && g_sdl.overlay.mask) g_sdl.presenter.DrawOverlay(g_sdl.overlay, shake);
     if (!drawn || !g_sdl.presenter.Swap(detail)) {
@@ -1271,10 +1272,15 @@ void set_palette_locked(const PALETTEENTRY* entries, int first, int count) {
     if (entries && count > 0) {
         const int begin = std::clamp(first, 0, 256);
         const int end = std::clamp(first + count, begin, 256);
+        bool colors_changed = false;
         for (int i = begin; i < end; ++i) {
             const auto& entry = entries[i];
+            const auto& previous = saved_video_palette[i];
+            colors_changed |= previous.red != entry.peRed || previous.green != entry.peGreen ||
+                              previous.blue != entry.peBlue;
             saved_video_palette[i] = {entry.peRed, entry.peGreen, entry.peBlue, entry.peFlags};
         }
+        if (colors_changed) foliage::invalidate_poses();
         rebuild_palette_lut_locked(begin, end - begin);
     } else {
         rebuild_palette_lut_locked(0, 256);

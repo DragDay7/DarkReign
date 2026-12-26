@@ -73,6 +73,12 @@ struct EnhancedOverlay {
 
 struct OverlayResources;
 
+struct FrameEffects {
+    const EnhancedOverlay* overlay{}; // Prepared by PrepareOverlay, valid through this draw.
+    WorldShake shake{};
+    unsigned framebuffer{}; // Target to restore after the offscreen bloom passes.
+};
+
 bool IsDesktopVersionSupported(const char* version) noexcept;
 Viewport FitViewport(int frame_w, int frame_h, int drawable_w, int drawable_h) noexcept;
 Point LogicalToClient(Viewport viewport, int x, int y, int frame_w, int frame_h,
@@ -103,9 +109,10 @@ public:
                        FrameFormat format = FrameFormat::Rgba);
     bool SetScalingFilter(sdl_video::ScalingFilter filter, std::string& error);
     void ReleaseFrame(); // Also releases the overlay textures, including its noise tile.
-    bool Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error = nullptr);
+    bool Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error = nullptr,
+              const FrameEffects& effects = {});
     bool DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
-                     Viewport viewport, int drawable_height, std::string* error);
+                     Viewport viewport, int drawable_height, std::string* error, const FrameEffects& effects = {});
     bool PrepareOverlay(const EnhancedOverlay& overlay, std::string& error, bool shaking = false);
     void DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& shake = {});
     bool OverlayAvailable() const noexcept { return !overlay_failed_; }
@@ -114,6 +121,7 @@ public:
     bool HasFrame() const noexcept { return texture_ != 0; }
 
 private:
+    void RenderBloom(const FrameEffects& effects, const std::uint32_t* palette);
     void ReleaseOverlay(bool context_current) noexcept;
     void ReleaseOverlayTextures() noexcept;
     bool PreparePixelFilter(sdl_video::ScalingFilter filter, FrameFormat format, std::string& error);

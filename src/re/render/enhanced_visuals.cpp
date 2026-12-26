@@ -11,10 +11,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <list>
 #include <numbers>
 #include <unordered_map>
 #include <utility>
@@ -326,12 +328,70 @@ struct RowBounds {
     int left{}, right{};
 };
 
+constexpr int wind_steps = 12;
+
+struct PoseKey {
+    const std::uint8_t* source;
+    std::uint64_t remap;
+    int width, height, encoding, effect, step;
+    Kind kind;
+
+    bool operator==(const PoseKey&) const = default;
+};
+
+struct PoseHash {
+    std::size_t operator()(const PoseKey& key) const {
+        std::size_t hash = std::hash<const std::uint8_t*>{}(key.source);
+        const auto mix = [&](std::size_t value) { hash ^= value + 0x9e3779b9U + (hash << 6) + (hash >> 2); };
+        mix(std::hash<std::uint64_t>{}(key.remap));
+        for (const int value : {key.width, key.height, key.encoding, key.effect, key.step, static_cast<int>(key.kind)})
+            mix(static_cast<std::size_t>(value));
+        return hash;
+    }
+};
+
+struct Pose {
+    struct Span {
+        int first, last;
+        std::size_t offset;
+        bool opaque;
+    };
+    struct Row {
+        int y;
+        std::size_t first, last;
+    };
+    struct Fringe {
+        LinearRgbSum foreground;
+        float alpha;
+    };
+    std::vector<Row> rows;
+    std::vector<Span> spans;
+    std::vector<std::uint8_t> indices;
+    std::vector<Fringe> fringe;
+
+    std::size_t bytes() const {
+        return rows.capacity() * sizeof(Row) + spans.capacity() * sizeof(Span) +
+               indices.capacity() + fringe.capacity() * sizeof(Fringe);
+    }
+};
+
 struct Cache {
+    using Poses = std::list<std::pair<PoseKey, Pose>>;
+    Poses poses; // Most recently used first.
+    std::unordered_map<PoseKey, Poses::iterator, PoseHash> pose_lookup;
+    std::size_t pose_bytes{};
+    std::atomic<bool> poses_dirty{};
     std::unordered_map<const SPRITE*, Kind> sprites;
     std::vector<std::uint16_t> decoded;
     std::vector<RowBounds> rows;
     int type_count = -1;
     int max_padding = 0;
+
+    void clear_poses() {
+        pose_lookup.clear();
+        poses.clear();
+        pose_bytes = 0;
+    }
 };
 
 Cache& cache() {
@@ -340,6 +400,7 @@ Cache& cache() {
 }
 
 void rebuild(Cache& state, int count) {
+    state.clear_poses();
     state.sprites.clear();
     const auto add = [&](const SPRITE* sprite, Kind kind) {
         if (sprite && sprite->width > 0 && sprite->height > 0) state.sprites.try_emplace(sprite, kind);
@@ -362,6 +423,180 @@ void rebuild(Cache& state, int count) {
     state.decoded.resize(area);
     state.rows.resize(rows);
     state.type_count = count;
+}
+
+int decode_rows(Cache& state, const std::uint8_t* source, int width, int height, bool mask) {
+    auto& decoded = state.decoded;
+    std::fill_n(decoded.begin(), static_cast<std::size_t>(width) * height, std::uint16_t{});
+    graph_decode_foliage_rle(decoded.data(), source, width, height, mask);
+    auto* rows = state.rows.data() + 1;
+    rows[-1] = rows[height] = {width, 0};
+    int base = -1;
+    for (int row = 0; row < height; ++row) {
+        const auto* pixels = decoded.data() + row * width;
+        int first = 0, end = width;
+        while (first < width && !pixels[first]) ++first;
+        if (first < width) {
+            while (!pixels[end - 1]) --end;
+            base = row;
+        } else {
+            end = 0;
+        }
+        rows[row] = {first, end};
+    }
+    return base;
+}
+
+template<class Pixel>
+void rasterize(const Cache& state, int width, int height, int base, Kind kind, float motion_x, float motion_y,
+               int left, int top, int right, int bottom, Pixel&& pixel) {
+    if (base < 0) return;
+    const auto* rows = state.rows.data() + 1;
+    const auto* decoded = state.decoded.data();
+    // The placement hotspot can be at the top. Anchor the lowest opaque row.
+    const float pivot_y = static_cast<float>(base);
+    const float pivot_x = width * .5f;
+    const float inverse_height = 1.f / std::max(1.f, pivot_y);
+    for (int py = top; py < bottom; ++py) {
+        const float dy = static_cast<float>(py) - pivot_y;
+        const float h = -dy * inverse_height;
+        const auto [shift_x, angle] = bend_at(kind, motion_x, h);
+        const float shift_y = bend_at(kind, motion_y, h).shift;
+        const float sine = std::sin(angle), cosine = std::cos(angle);
+        const float dx = -pivot_x - shift_x;
+        // The inverse is affine along each scanline. First find every source
+        // row the scanline can touch (including the bilinear neighbor).
+        const float origin_x = cosine * dx + sine * (dy - shift_y) + pivot_x;
+        const float origin_y = -sine * dx + cosine * (dy - shift_y) + pivot_y;
+        const float start_y = origin_y - sine * left, end_y = origin_y - sine * (right - 1);
+        const int first_row = std::max(0, static_cast<int>(std::floor(std::min(start_y, end_y))));
+        const int last_row = std::min(height - 1, static_cast<int>(std::floor(std::max(start_y, end_y))) + 1);
+        int first = width, end = 0;
+        for (int row = first_row; row <= last_row; ++row) {
+            first = std::min(first, rows[row].left);
+            end = std::max(end, rows[row].right);
+        }
+        if (!end) continue;
+        // Project the covered source columns back to the destination. Round
+        // outwards; the footprint checks below still decide exact coverage.
+        const float inverse_cosine = 1.f / cosine;
+        const int begin = std::max(left, static_cast<int>(std::floor((first - 1.f - origin_x) * inverse_cosine)));
+        const int limit = std::min(right, static_cast<int>(std::ceil((end - origin_x) * inverse_cosine)) + 1);
+        for (int px = begin; px < limit; ++px) {
+            const float sx = origin_x + cosine * px, sy = origin_y - sine * px;
+            if (sx <= -1.f || sy <= -1.f || sx >= width || sy >= height) continue;
+            const int x0 = sx < 0.f ? -1 : static_cast<int>(sx);
+            const int y0 = sy < 0.f ? -1 : static_cast<int>(sy);
+            const auto a = rows[y0], b = rows[y0 + 1];
+            const int row_end = std::max(a.right, b.right);
+            if (!row_end || x0 + 1 < std::min(a.left, b.left) || x0 >= row_end) continue;
+            const auto* upper = y0 >= 0 ? decoded + y0 * width : nullptr;
+            const auto* lower = y0 + 1 < height ? decoded + (y0 + 1) * width : nullptr;
+            const auto sample = [width](const std::uint16_t* row, int col) {
+                return row && col >= 0 && col < width ? row[col] : std::uint16_t{};
+            };
+            const auto s0 = sample(upper, x0), s1 = sample(upper, x0 + 1);
+            const auto s2 = sample(lower, x0), s3 = sample(lower, x0 + 1);
+            if (!(s0 | s1 | s2 | s3)) continue;
+            pixel(px, py, s0, s1, s2, s3, sx - x0, sy - y0);
+        }
+    }
+}
+
+Footprint footprint(std::uint16_t s0, std::uint16_t s1, std::uint16_t s2, std::uint16_t s3, float u, float v) {
+    return {{s0, s1, s2, s3}, {(1.f - u) * (1.f - v), u * (1.f - v), (1.f - u) * v, u * v}};
+}
+
+std::uint8_t remap_color(std::uint16_t sample, const std::uint8_t* colors, int effect) {
+    const auto index = static_cast<std::uint8_t>(sample);
+    return effect == 1 || (sample & 0x200U) ? colors[index] : index;
+}
+
+std::uint64_t remap_hash(const std::uint8_t* colors) {
+    // The remap can be rewritten in place. Hash its contents, not its address.
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (int i = 0; i < 256; i += sizeof(std::uint64_t)) {
+        std::uint64_t chunk;
+        std::memcpy(&chunk, colors + i, sizeof(chunk));
+        hash = (hash ^ chunk) * 1099511628211ULL;
+    }
+    return hash;
+}
+
+Pose bake_pose(const Cache& state, const PoseKey& key, const std::uint8_t* colors, int base, int pad) {
+    const int width = key.width, height = key.height, effect = key.effect;
+    Pose pose;
+    rasterize(state, width, height, base, key.kind, static_cast<float>(key.step) / wind_steps, 0.f,
+              -pad, -pad, width + pad, height + pad,
+              [&](int px, int py, auto s0, auto s1, auto s2, auto s3, float u, float v) {
+        const bool uniform = s0 == s1 && s0 == s2 && s0 == s3;
+        Pose::Fringe fringe{};
+        bool opaque = uniform;
+        std::uint8_t index{};
+        if (uniform) {
+            if (effect != 2) index = remap_color(s0, colors, effect);
+        } else {
+            const auto taps = footprint(s0, s1, s2, s3, u, v);
+            opaque = true;
+            for (std::size_t i = 0; i < taps.samples.size(); ++i) {
+                const float weight = taps.weights[i];
+                if (weight == 0.f) continue;
+                const auto sample = taps.samples[i];
+                const bool covered = effect == 2 ? sample != 0 : static_cast<std::uint8_t>(sample) != 0;
+                if (!covered) {
+                    opaque = false;
+                    continue;
+                }
+                fringe.alpha += weight;
+                if (effect != 2) fringe.foreground.add(remap_color(sample, colors, effect), weight);
+            }
+            if (fringe.alpha == 0.f) return;
+            if (opaque && effect != 2) index = fringe.foreground.quantize();
+        }
+        if (pose.rows.empty() || pose.rows.back().y != py)
+            pose.rows.push_back({py, pose.spans.size(), pose.spans.size()});
+        auto& row = pose.rows.back();
+        if (row.first == row.last || pose.spans.back().last != px || pose.spans.back().opaque != opaque) {
+            pose.spans.push_back({px, px, opaque ? pose.indices.size() : pose.fringe.size(), opaque});
+            ++row.last;
+        }
+        ++pose.spans.back().last;
+        if (opaque) pose.indices.push_back(index);
+        else pose.fringe.push_back(fringe);
+    });
+    return pose;
+}
+
+void blit_pose(const Pose& pose, TILE_BITMAP* dest, const std::uint8_t* colors, int effect, int x, int y,
+               int left, int top, int right, int bottom) {
+    for (const auto& row : pose.rows) {
+        const int py = y + row.y;
+        if (py < top) continue;
+        if (py >= bottom) break;
+        auto* output_row = dest->pixels + py * dest->width;
+        for (auto i = row.first; i < row.last; ++i) {
+            const auto& span = pose.spans[i];
+            const int start = std::max(left, x + span.first), end = std::min(right, x + span.last);
+            if (start >= end) continue;
+            auto* out = output_row + start;
+            const auto offset = span.offset + (start - x - span.first);
+            if (span.opaque) {
+                if (effect == 2) {
+                    for (int px = start; px < end; ++px, ++out) *out = colors[*out];
+                } else {
+                    std::memcpy(out, pose.indices.data() + offset, end - start);
+                }
+            } else {
+                const auto* fringe = pose.fringe.data() + offset;
+                for (int px = start; px < end; ++px, ++out, ++fringe) {
+                    auto rgb = fringe->foreground;
+                    if (effect == 2) rgb.add(colors[*out], fringe->alpha);
+                    rgb.add(*out, std::max(0.f, 1.f - fringe->alpha));
+                    *out = rgb.quantize();
+                }
+            }
+        }
+    }
 }
 
 } // namespace
@@ -403,7 +638,17 @@ wildlife::Point soft_motion(float wind, wildlife::Point shock) {
     return {saturate(wind + shock.x), saturate(shock.y) * vertical_fraction};
 }
 
-void invalidate_cache() { cache().type_count = -1; }
+void invalidate_poses() {
+    // Palette uploads may come through the movie path. Only the renderer
+    // mutates or frees cached poses.
+    cache().poses_dirty.store(true, std::memory_order_release);
+}
+
+void invalidate_cache() {
+    auto& state = cache();
+    state.clear_poses();
+    state.type_count = -1;
+}
 
 void clear_cache() {
     motion::clear();
@@ -413,6 +658,7 @@ void clear_cache() {
         atmosphere::reset();
     }
     auto& state = cache();
+    state.clear_poses();
     state.sprites.clear();
     state.decoded.clear();
     state.rows.clear();
@@ -453,83 +699,59 @@ bool draw(TILE_BITMAP* dest, const GRAPH_CLIP_RECT* clip, GRAPH_DIRTY_GRID* dirt
     if (left >= right || top >= bottom) return true;
 
     auto& state = cache();
-    auto& decoded = state.decoded;
     const auto area = static_cast<std::size_t>(width) * height;
-    if (area > decoded.size() || static_cast<std::size_t>(height) + 2 > state.rows.size()) return false;
+    if (area > state.decoded.size() || static_cast<std::size_t>(height) + 2 > state.rows.size()) return false;
     // Terrain is restored before the display lists each frame. Keep the whole swept
     // region dirty for presentation, including pixels the current silhouette vacates.
     if (dirty) Graph_DirtyGridFill(dirty, left, top, right - left, bottom - top, 2);
-    std::fill_n(decoded.begin(), area, std::uint16_t{});
-    const bool mask = encoding == 1;
-    graph_decode_foliage_rle(decoded.data(), source, width, height, mask);
-
-    auto* rows = state.rows.data() + 1;
-    rows[-1] = rows[height] = {width, 0};
-    int base = -1;
-    for (int row = 0; row < height; ++row) {
-        const auto* pixels = decoded.data() + row * width;
-        int first = 0, end = width;
-        while (first < width && !pixels[first]) ++first;
-        if (first < width) {
-            while (!pixels[end - 1]) --end;
-            base = row;
+    if (motion_y == 0.f && std::abs(motion_x) <= 1.f && effect <= 2) {
+        if (state.poses_dirty.load(std::memory_order_acquire) &&
+            state.poses_dirty.exchange(false, std::memory_order_acquire)) state.clear_poses();
+        const PoseKey key{source, effect == 2 ? 0 : remap_hash(colors), width, height, encoding,
+                          effect, static_cast<int>(std::lround(motion_x * wind_steps)), kind};
+        const auto it = state.pose_lookup.find(key);
+        if (it != state.pose_lookup.end()) {
+            state.poses.splice(state.poses.begin(), state.poses, it->second);
+            blit_pose(it->second->second, dest, colors, effect, x, y, left, top, right, bottom);
         } else {
-            end = 0;
-        }
-        rows[row] = {first, end};
-    }
-    if (base < 0) return true;
-    // The placement hotspot can be at the top. Anchor the lowest opaque row.
-    const float pivot_y = static_cast<float>(base);
-    const float pivot_x = width * .5f;
-    const float inverse_height = 1.f / std::max(1.f, pivot_y);
-    const auto* blend = effect < 5 ? terrain_blend_low : terrain_blend_high;
-    for (int py = top; py < bottom; ++py) {
-        const float dy = static_cast<float>(py - y) - pivot_y;
-        const float h = -dy * inverse_height;
-        const auto [shift_x, angle] = bend_at(kind, motion_x, h);
-        const float shift_y = bend_at(kind, motion_y, h).shift;
-        const float sine = std::sin(angle), cosine = std::cos(angle);
-        const float dx = static_cast<float>(left - x) - pivot_x - shift_x;
-        // The inverse is affine along each scanline. Integer source coordinates
-        // are texel centers; bilinear sampling also covers the fringe outside them.
-        float sx = cosine * dx + sine * (dy - shift_y) + pivot_x;
-        float sy = -sine * dx + cosine * (dy - shift_y) + pivot_y;
-        auto* out = dest->pixels + py * dest->width + left;
-        for (int px = left; px < right; ++px, ++out, sx += cosine, sy -= sine) {
-            if (sx <= -1.f || sy <= -1.f || sx >= width || sy >= height) continue;
-            // Within the clipped source range, the only negative floor is -1.
-            const int x0 = sx < 0.f ? -1 : static_cast<int>(sx);
-            const int y0 = sy < 0.f ? -1 : static_cast<int>(sy);
-            const auto a = rows[y0], b = rows[y0 + 1];
-            const int end = std::max(a.right, b.right);
-            if (!end || x0 + 1 < std::min(a.left, b.left) || x0 >= end) continue;
-            const auto* upper = y0 >= 0 ? decoded.data() + y0 * width : nullptr;
-            const auto* lower = y0 + 1 < height ? decoded.data() + (y0 + 1) * width : nullptr;
-            const auto sample = [width](const std::uint16_t* row, int col) {
-                return row && col >= 0 && col < width ? row[col] : std::uint16_t{};
-            };
-            const auto s0 = sample(upper, x0), s1 = sample(upper, x0 + 1);
-            const auto s2 = sample(lower, x0), s3 = sample(lower, x0 + 1);
-            if (!(s0 | s1 | s2 | s3)) continue;
-            if (effect <= 2 && s0 == s1 && s0 == s2 && s0 == s3) {
-                const auto index = static_cast<std::uint8_t>(s0);
-                if (effect == 2) *out = colors[*out];
-                else *out = effect == 1 || (s0 & 0x200U) ? colors[index] : index;
-                continue;
+            const auto base = decode_rows(state, source, width, height, encoding == 1);
+            auto pose = bake_pose(state, key, colors, base, pad);
+            blit_pose(pose, dest, colors, effect, x, y, left, top, right, bottom);
+            constexpr std::size_t max_bytes = 24 * 1024 * 1024, max_poses = 2048;
+            const auto bytes = pose.bytes();
+            if (bytes <= max_bytes) {
+                while (state.pose_bytes + bytes > max_bytes || state.poses.size() >= max_poses) {
+                    const auto& oldest = state.poses.back();
+                    state.pose_bytes -= oldest.second.bytes();
+                    state.pose_lookup.erase(oldest.first);
+                    state.poses.pop_back();
+                }
+                state.poses.emplace_front(key, std::move(pose));
+                state.pose_lookup.emplace(key, state.poses.begin());
+                state.pose_bytes += bytes;
             }
-            const float u = sx - x0, v = sy - y0;
-            const Footprint footprint{{s0, s1, s2, s3},
-                                      {(1.f - u) * (1.f - v), u * (1.f - v), (1.f - u) * v, u * v}};
+        }
+        return true;
+    }
+
+    const auto base = decode_rows(state, source, width, height, encoding == 1);
+    const auto* blend = effect < 5 ? terrain_blend_low : terrain_blend_high;
+    rasterize(state, width, height, base, kind, motion_x, motion_y, left - x, top - y, right - x, bottom - y,
+              [&](int px, int py, auto s0, auto s1, auto s2, auto s3, float u, float v) {
+            auto* out = dest->pixels + (py + y) * dest->width + (px + x);
+            if (effect <= 2 && s0 == s1 && s0 == s2 && s0 == s3) {
+                *out = effect == 2 ? colors[*out] : remap_color(s0, colors, effect);
+                return;
+            }
+            const auto taps = footprint(s0, s1, s2, s3, u, v);
             if (effect == 2) {
-                shade_pixel(*out, footprint, colors);
+                shade_pixel(*out, taps, colors);
             } else {
                 const bool stippled = effect == 8 && !((reinterpret_cast<std::uintptr_t>(out) +
-                                                       py + y - std::max(y, clip_top)) & 1U);
-                color_pixel(*out, footprint, colors, blend, effect, stippled ? rgb555_palette_indices[0x3DEF] : -1);
+                                                       (py + y) + y - std::max(y, clip_top)) & 1U);
+                color_pixel(*out, taps, colors, blend, effect, stippled ? rgb555_palette_indices[0x3DEF] : -1);
             }
-        }
-    }
+    });
     return true;
 }
 
@@ -884,8 +1106,8 @@ constexpr WeatherStyle styles[]{
     {},
     {40,  7.f, 19.f, 13.f, .67f, 232, 247, 255}, // Snow
     {32, 27.f,  2.f, 18.f, .34f, 214, 174, 117}, // Sand
-    {32,  3.f, -5.f,  6.f, .50f, 222, 237, 129}, // Pollen
-    {36,  5.f, -6.f,  8.f, .47f, 139, 227, 231}, // Spores
+    {32,  3.f, -3.f,  6.f, .50f, 222, 237, 129}, // Pollen
+    {36,  5.f, -4.f,  8.f, .47f, 139, 227, 231}, // Spores
 };
 
 float wrap(float value, float origin, float extent) {
@@ -893,6 +1115,15 @@ float wrap(float value, float origin, float extent) {
     const float relative = std::fmod(value - origin, extent);
     const float wrapped = origin + (relative < 0.f ? relative + extent : relative);
     return wrapped < origin + extent ? wrapped : origin;
+}
+
+float weather_sample(std::uint32_t seed) {
+    seed ^= seed >> 16;
+    seed *= 0x7feb352dU;
+    seed ^= seed >> 15;
+    seed *= 0x846ca68bU;
+    seed ^= seed >> 16;
+    return (seed >> 8) * (1.f / 16777216.f);
 }
 
 bool visible(float x, float y, int team) {
@@ -919,9 +1150,14 @@ std::string_view name_view(const char (&name)[N]) {
     return {name, static_cast<std::size_t>(std::find(std::begin(name), std::end(name), '\0') - std::begin(name))};
 }
 
-constexpr std::size_t trail_capacity = 32, trail_point_capacity = 14;
+constexpr std::size_t trail_capacity = 64, trail_point_capacity = 14;
 constexpr double trail_lifetime(TrailKind kind) {
+    if (kind == TrailKind::Tracer) return .085;
     return kind == TrailKind::Energy ? .14 : kind == TrailKind::FierySmoke ? 1.2 : 1.1;
+}
+
+constexpr bool trail_drifts(TrailKind kind) {
+    return kind == TrailKind::Smoke || kind == TrailKind::FierySmoke;
 }
 
 struct TrailPoint {
@@ -1013,14 +1249,20 @@ struct Trails {
             }
             if (it == pool.end()) {
                 it = std::ranges::find_if(pool, [](const ProjectileTrail& trail) { return !trail.count; });
+                // A ballistic streak can yield its slot, but never displaces a plume or energy trail.
+                if (it == pool.end() && kind != TrailKind::Tracer)
+                    it = std::ranges::find_if(pool, [](const ProjectileTrail& trail) {
+                        return trail.kind == TrailKind::Tracer;
+                    });
                 if (it == pool.end()) continue;
+                *it = {};
                 it->projectile = projectile;
                 it->id = projectile->id;
                 it->kind = kind;
                 if (kind == TrailKind::Energy) it->glow = *projectile_glow(weapon, anim);
             }
             it->visited = true;
-            const TrailPoint sample{position, now, kind == TrailKind::Energy ? 0.f : foliage::wind_at(x, y, now)};
+            const TrailPoint sample{position, now, trail_drifts(kind) ? foliage::wind_at(x, y, now) : 0.f};
             // The final sample follows the head every frame; older ones are
             // spaced in time so 14 points cover the full fade even at high FPS.
             const double spacing = trail_lifetime(kind) / (trail_point_capacity - 2);
@@ -1045,12 +1287,14 @@ struct Trails {
             if (trail.count < 2) continue;
             const bool energy = trail.kind == TrailKind::Energy;
             const bool fiery = trail.kind == TrailKind::FierySmoke;
+            const bool tracer = trail.kind == TrailKind::Tracer;
+            const bool additive = energy || tracer;
             std::array<Point, trail_point_capacity> positions{};
             for (std::size_t i = 0; i < trail.count; ++i) {
                 const auto& p = trail.points[i];
                 const auto age = static_cast<float>(now - p.seconds);
                 positions[i] = {p.position.x - world_x + p.wind * age * 5.f,
-                                p.position.y - world_y - (energy ? 0.f : age * 2.f)};
+                                p.position.y - world_y - (trail_drifts(trail.kind) ? age * 2.f : 0.f)};
             }
             auto& out = vertices[count];
             for (std::size_t i = 0; i < trail.count; ++i) {
@@ -1059,20 +1303,36 @@ struct Trails {
                 const float dx = after.x - before.x, dy = after.y - before.y;
                 const float t = std::clamp(static_cast<float>((now - trail.points[i].seconds) / trail_lifetime(trail.kind)),
                                            0.f, 1.f);
-                const float tail = energy && i == 0 ? 0.f : 1.f - t;
-                const float width = energy ? 1.2f * tail : std::lerp(1.f, 2.75f, t);
+                const float tail = additive && i == 0 ? 0.f : 1.f - t;
+                float width = std::lerp(1.f, 2.75f, t);
+                float r = .78f, g = .76f, b = .72f, alpha = .36f * tail * tail;
+                if (energy) {
+                    width = 1.2f * tail;
+                    r = trail.glow.r;
+                    g = trail.glow.g;
+                    b = trail.glow.b;
+                    alpha = .65f * tail * tail;
+                } else if (tracer) {
+                    width = .95f * tail;
+                    r = 1.f;
+                    g = .88f;
+                    b = .62f;
+                    alpha = .42f * tail * tail;
+                } else if (fiery) {
+                    const float heat = std::max(0.f, 1.f - 6.5f * t);
+                    width = std::lerp(1.4f, 3.8f, t);
+                    r = std::lerp(.14f, 1.f, heat);
+                    g = std::lerp(.12f, .52f, heat);
+                    b = std::lerp(.11f, .16f, heat);
+                    alpha = .54f * std::pow(tail, 1.35f);
+                }
                 const float scale = width / std::max(.01f, std::sqrt(dx * dx + dy * dy));
                 const float ox = -dy * scale, oy = dx * scale;
-                const float heat = fiery ? std::max(0.f, 1.f - 4.f * t) : 0.f;
-                const float r = energy ? trail.glow.r : fiery ? std::lerp(.24f, 1.f, heat) : .78f;
-                const float g = energy ? trail.glow.g : fiery ? std::lerp(.21f, .52f, heat) : .76f;
-                const float b = energy ? trail.glow.b : fiery ? std::lerp(.19f, .16f, heat) : .72f;
-                const float alpha = (energy ? .65f : .36f) * tail * tail;
                 const auto [x, y] = positions[i];
                 out[i * 2] = {x, y, ox, oy, r, g, b, alpha, -1.f};
                 out[i * 2 + 1] = {x, y, -ox, -oy, r, g, b, alpha, 1.f};
             }
-            ribbons[count++] = {{out.data(), 2 * trail.count}, energy};
+            ribbons[count++] = {{out.data(), 2 * trail.count}, additive};
         }
         return {ribbons.data(), count};
     }
@@ -1258,7 +1518,7 @@ std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std:
         return std::ranges::any_of(prefixes, [&](auto prefix) { return starts_with_ascii(anim_name, prefix); });
     };
     if (has_prefix({"eomispr", "eofarpr", "eorgnpr", "eochfpr", "eorfgpr"})) return std::nullopt;
-    if (starts_with_ascii(anim_name, "eoiarpr")) return ProjectileGlow{44.f, 1.f, .52f, .16f, .34f};
+    if (starts_with_ascii(anim_name, "eoiarpr")) return ProjectileGlow{34.f, 1.f, .52f, .16f, .22f};
     if (has_prefix({"eolaspr", "eoorbpr"})) return ProjectileGlow{30.f, 1.f, .42f, .22f, .24f};
     if (has_prefix({"eoplspr", "eoncnpr", "eoskypr"})) return ProjectileGlow{34.f, 1.f, .68f, .25f, .26f};
     constexpr std::string_view fury = "twint_animation";
@@ -1272,7 +1532,7 @@ TrailKind projectile_trail(std::string_view weapon_name, std::string_view anim_n
     if (excluded_weapon(weapon_name)) return TrailKind::None;
     if (starts_with_ascii(anim_name, "eofarpr") || starts_with_ascii(anim_name, "eomispr")) return TrailKind::Smoke;
     if (starts_with_ascii(anim_name, "eoiarpr")) return TrailKind::FierySmoke;
-    return projectile_glow(weapon_name, anim_name) ? TrailKind::Energy : TrailKind::None;
+    return projectile_glow(weapon_name, anim_name) ? TrailKind::Energy : TrailKind::Tracer;
 }
 
 std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now) {
@@ -1419,19 +1679,60 @@ void Weather::advance(Biome biome, const GRAPH_CLIP_RECT& view, double now) {
         for (std::size_t i = 0; i < count_; ++i) {
             const float u = (i + .5f) / count_;
             const float v = ((i * 13) % count_ + .5f) / count_;
-            particles_[i] = {{left + u * width, top + v * height},
-                             ((i * 7) % count_ + .5f) / count_, 2.f * std::numbers::pi_v<float> * v};
+            const auto seed = static_cast<std::uint32_t>(i) * 8U;
+            constexpr float turn = 2.f * std::numbers::pi_v<float>;
+            particles_[i] = {
+                {left + u * width, top + v * height},
+                weather_sample(seed + 1), turn * weather_sample(seed + 2), turn * weather_sample(seed + 3),
+                std::lerp(.8f, 2.1f, weather_sample(seed + 4)),
+                std::lerp(.45f, .75f, weather_sample(seed + 5)),
+                weather_sample(seed + 6), std::lerp(.4f, 1.2f, weather_sample(seed + 7))
+            };
         }
         last_ = now;
     }
     const float dt = static_cast<float>(std::clamp(now - last_, 0., .1));
     last_ = now;
-    const float wind = foliage::wind_at(view.x + view.width * .5, view.y + view.height * .5, now) * style.wind;
     for (std::size_t i = 0; i < count_; ++i) {
         auto& particle = particles_[i];
-        const float speed = .65f + .7f * particle.variation;
-        particle.position.x = wrap(particle.position.x + (style.dx + wind) * speed * dt, left, width);
-        particle.position.y = wrap(particle.position.y + style.dy * speed * dt, top, height);
+        auto& [x, y] = particle.position;
+        // A camera move can put particles outside the new view without a lifecycle wrap.
+        x = wrap(x, left, width);
+        y = wrap(y, top, height);
+        if (dt == 0.f) continue;
+
+        const float depth = particle.depth, drift = particle.drift;
+        const float wind = foliage::wind_at(x, y, now) * style.wind * particle.wind_response;
+        const float flutter = static_cast<float>(std::sin(now * particle.flutter_speed + particle.phase));
+        const float bob = static_cast<float>(std::sin(now * particle.bob_speed + particle.vertical_phase));
+        float dx = style.dx * std::lerp(.65f, 1.35f, drift) + wind;
+        float dy = style.dy;
+        switch (biome) {
+            case Biome::Snow:
+                dx += std::lerp(5.f, 13.f, depth) * flutter;
+                dy = dy * std::lerp(.6f, 1.25f, depth) + 2.f * bob;
+                break;
+            case Biome::Barren:
+                dx += 4.f * flutter;
+                dy += std::lerp(-4.f, 3.f, depth) + 3.f * bob;
+                break;
+            case Biome::Jungle:
+            case Biome::Alien:
+                dx += std::lerp(4.f, 10.f, depth) * flutter;
+                dy = dy * std::lerp(.65f, 1.2f, depth) + std::lerp(4.f, 7.f, drift) * bob;
+                break;
+            case Biome::None:
+                break;
+        }
+
+        const float next_x = x + dx * dt, next_y = y + dy * dt;
+        x = wrap(next_x, left, width);
+        y = wrap(next_y, top, height);
+        if (next_x != x || next_y != y) {
+            const float entry = weather_sample(++particle.wraps * 0x9e3779b9U + static_cast<std::uint32_t>(i));
+            if (next_y != y) x = wrap(left + entry * width, left, width);
+            else y = wrap(top + entry * height, top, height);
+        }
     }
 }
 
@@ -1493,9 +1794,18 @@ void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GR
         const int y = static_cast<int>(particle.position.y - world_origin_y);
         const float pulse = pulsing ? .5f + .5f * std::sin(static_cast<float>(now) * 2.f + particle.phase) : 1.f;
         if (pulse < .4f) continue;
-        const float alpha = style.opacity * pulse * (.72f + .28f * particle.variation);
+        const float edge = std::min({particle.position.x - (world_origin_x + left),
+                                     world_origin_x + right - particle.position.x,
+                                     particle.position.y - (world_origin_y + top),
+                                     world_origin_y + bottom - particle.position.y});
+        const float alpha = style.opacity * pulse * std::lerp(.55f, 1.f, particle.depth) *
+                            std::min(1.f, edge / 3.f);
+        if (alpha <= 0.f) continue;
         point(x, y, alpha);
-        if (biome != Biome::Barren && particle.variation > .86f) point(x, y + 1, alpha * .65f);
+        if (particle.depth > .86f) {
+            if (biome == Biome::Barren) point(x - 1, y, alpha * .65f);
+            else point(x, y + 1, alpha * .65f);
+        }
     }
 }
 

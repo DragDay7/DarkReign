@@ -71,6 +71,7 @@ Bend bend_at(Kind kind, float wind, float height_fraction);
 wildlife::Point soft_motion(float wind, wildlife::Point shock);
 
 void invalidate_cache();
+void invalidate_poses();
 void clear_cache();
 Frame begin_frame();
 Kind sprite_kind(const SPRITE* sprite);
@@ -179,7 +180,7 @@ struct ProjectileGlow {
 };
 std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std::string_view anim_name);
 
-enum class TrailKind { None, Smoke, FierySmoke, Energy };
+enum class TrailKind { None, Smoke, FierySmoke, Energy, Tracer };
 TrailKind projectile_trail(std::string_view weapon_name, std::string_view anim_name);
 
 struct LightPulse {
@@ -204,7 +205,9 @@ Biome detect_biome(std::string_view terrain, std::string_view palette);
 
 struct Particle {
     Point position;
-    float variation{}, phase{};
+    float depth{}, phase{}, vertical_phase{};
+    float flutter_speed{}, bob_speed{}, drift{}, wind_response{};
+    std::uint32_t wraps{};
 };
 class Weather {
 public:

@@ -12,6 +12,7 @@
 
 #include "core/dk_numeric.h"
 #include "io/packman.h"
+#include "render/enhanced_visuals.h"
 
 #include <algorithm>
 #include <cstring>
@@ -131,7 +132,10 @@ int Palstuff_Init(const char* filename) {
     int version = 0;
     PackMan_ReadFile(&version, 4, file);
     if (version != 0x102) error(4, original_data::str_005C2F4C, 0x11A, original_data::str_005C2F74, filename);
-    else palette_blocks([file](void* buffer, unsigned size) { PackMan_ReadFile(buffer, size, file); });
+    else {
+        palette_blocks([file](void* buffer, unsigned size) { PackMan_ReadFile(buffer, size, file); });
+        foliage::invalidate_poses();
+    }
     PackMan_CloseFile(file);
     setup_phong_shade();
     Palstuff_ComputeGrey();

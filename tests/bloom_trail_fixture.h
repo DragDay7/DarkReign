@@ -45,15 +45,16 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
         !presenter.AllocateFrame(width, height, false, error, format)) return false;
 
     using Image = std::array<std::array<std::uint8_t, 4>, width * height>;
-    const auto capture = [&](Image& image, const WorldShake& shake = {}) {
+    const auto capture = [&](Image& image, const WorldShake& shake = {}, bool palette_dirty = true) {
         if (!presenter.PrepareOverlay(overlay, error, shake.active())) {
             std::fprintf(stderr, "Bloom/trail setup: %s\n", error.c_str());
             return false;
         }
         std::ranges::transform(indices, argb.begin(), [&](auto i) { return palette[i]; });
+        const FrameEffects effects{&overlay, shake};
         const auto drawn = format == FrameFormat::Indexed8
-            ? presenter.DrawIndexed(indices.data(), palette.data(), true, view, drawable_height, &error)
-            : presenter.Draw(argb.data(), view, drawable_height, &error);
+            ? presenter.DrawIndexed(indices.data(), palette.data(), palette_dirty, view, drawable_height, &error, effects)
+            : presenter.Draw(argb.data(), view, drawable_height, &error, effects);
         if (!drawn) return false;
         presenter.DrawOverlay(overlay, shake);
         read(view.x, drawable_height - view.y - view.h, view.w, view.h, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
@@ -68,9 +69,23 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
         at(enhanced, 16, 10) != at(plain, 16, 10) ||
         at(enhanced, 36, 10) != at(plain, 36, 10) ||
         at(enhanced, 53, 10) != at(plain, 53, 10)) {
-        std::fprintf(stderr, "Fire did not bloom selectively, or snow or UI contributed to bloom\n");
+        std::fprintf(stderr, "Bloom readback reds (off -> on): fire %u -> %u, masked edge %u -> %u, "
+                     "snow %u -> %u, UI %u -> %u\n", at(plain, 17, 10)[0], at(enhanced, 17, 10)[0],
+                     at(plain, 16, 10)[0], at(enhanced, 16, 10)[0], at(plain, 36, 10)[0],
+                     at(enhanced, 36, 10)[0], at(plain, 53, 10)[0], at(enhanced, 53, 10)[0]);
         return false;
     }
+    // The emissive lookup must follow a palette uploaded while bloom is off,
+    // even if the next indexed frame doesn't upload the base palette again.
+    palette[1] = colors[2];
+    overlay.gameplay = false;
+    if (!capture(plain)) return false;
+    overlay.gameplay = true;
+    if (!capture(enhanced, {}, false) || plain != enhanced) {
+        std::fprintf(stderr, "Bloom kept a stale emissive palette\n");
+        return false;
+    }
+    palette[1] = colors[1];
 
     constexpr std::uint8_t shroud[]{0, 255, 0, 255, 0, 0, 0, 255, 0, 255, 0, 0};
     overlay.fog = shroud;

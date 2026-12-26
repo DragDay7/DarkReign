@@ -342,13 +342,12 @@ void check_rendering() {
             actual.fill(ground);
             CHECK(draw(&target, &clip, nullptr, x, y, source, width, height,
                        palette_remaps, encoding, effect, Kind::Tall, 0.f));
-            // Mixed footprints use RGB555, while solid shadow interiors retain
-            // the exact shaded index. Uncovered pixels retain the background.
+            // Fully covered shadow pixels use the exact shaded index, even
+            // next to a transparent texel with zero weight at this pose.
             for (int py = clip.y; py < y + base_row + 1; ++py) {
                 for (int px = x + 2; px < x + width - encoding; ++px) {
                     const auto offset = py * side + px;
-                    const bool uniform_shadow = encoding == 1 && py < y + base_row && px < x + width - 2;
-                    if (!uniform_shadow) expected[offset] = rounded_gray(expected[offset]);
+                    if (effect != 2) expected[offset] = rounded_gray(expected[offset]);
                 }
             }
             if (actual != expected) {
@@ -426,6 +425,45 @@ void check_rendering() {
         CHECK((actual[(y + 1) * side + center] != ground) == (vertical < 0.f));
         CHECK(actual[(y + base_row) * side + center] == rounded_gray(expected[(y + base_row) * side + center]));
     }
+    // Both the pose blit and the clamped live raster agree with a crop of an
+    // unclipped draw; the live affine transform must not depend on the clip.
+    const GRAPH_CLIP_RECT inner{x + 4, y + 3, 12, 14};
+    for (const wildlife::Point shock : {wildlife::Point{}, wildlife::Point{3.f, -4.f}}) {
+        actual.fill(ground);
+        expected.fill(ground);
+        CHECK(draw(&reference, nullptr, nullptr, x, y, pixels.data(), width, height,
+                   palette_remaps, 0, 0, Kind::Tall, .4f, shock));
+        CHECK(draw(&target, &inner, nullptr, x, y, pixels.data(), width, height,
+                   palette_remaps, 0, 0, Kind::Tall, .4f, shock));
+        for (int py = 0; py < side; ++py) {
+            for (int px = 0; px < side; ++px) {
+                const int offset = py * side + px;
+                const bool inside = px >= inner.x && px < inner.x + inner.width &&
+                                    py >= inner.y && py < inner.y + inner.height;
+                CHECK(actual[offset] == (inside ? expected[offset] : ground));
+            }
+        }
+    }
+
+    actual.fill(ground);
+    expected.fill(ground);
+    CHECK(draw(&target, nullptr, nullptr, x, y, pixels.data(), width, height,
+               palette_remaps, 0, 1, Kind::Tall, -.015f));
+    CHECK(draw(&reference, nullptr, nullptr, x, y, pixels.data(), width, height,
+               palette_remaps, 0, 1, Kind::Tall, .015f));
+    CHECK(actual == expected); // The shared zero pose still uses the bilinear filter.
+    palette_remaps[87] = 170;
+    actual.fill(ground);
+    CHECK(draw(&target, nullptr, nullptr, x, y, pixels.data(), width, height,
+               palette_remaps, 0, 1, Kind::Tall, 0.f));
+    const auto edge = (y + base_row) * side + x + width - 1;
+    CHECK(actual[edge] == rounded_gray(170));
+    std::fill_n(rgb555_palette_indices, 32768, std::uint8_t{9});
+    invalidate_poses();
+    actual.fill(ground);
+    CHECK(draw(&target, nullptr, nullptr, x, y, pixels.data(), width, height,
+               palette_remaps, 0, 1, Kind::Tall, 0.f));
+    CHECK(actual[edge] == 9);
     map_clip_rectangle = nullptr;
     Ovl_DeleteAllOverlayTypes();
 }
@@ -474,8 +512,10 @@ void check_fractional_blending() {
             constexpr float cap = 1.95f;
             const float wind = cap * std::atanh(motion / cap);
             pixels.fill(ground);
+            // A negligible vertical component selects the live rasterizer
+            // without moving this fixture off its chosen sampling positions.
             CHECK(draw(&target, nullptr, nullptr, x, y, source, width, height,
-                       palette_remaps, mask ? 1 : 0, mask ? 2 : 0, kind, wind));
+                       palette_remaps, mask ? 1 : 0, mask ? 2 : 0, kind, wind, {0.f, 1.e-8f}));
             const int column = source == interior ? 2 : 1;
             const auto result = pixels[(y + 1) * side + x + column];
             CHECK(result == 51 + i);
@@ -1077,7 +1117,7 @@ void check_projectile_glows() {
                                             std::pair{"HadesBomb", "eoiarpr1_animation"}}) {
         const auto fireball = projectile_glow(weapon, animation);
         CHECK(fireball && fireball->r == 1.f && fireball->g == .52f && fireball->b == .16f);
-        CHECK(fireball->radius == 44.f && fireball->intensity == .34f);
+        CHECK(fireball->radius == 34.f && fireball->intensity == .22f);
     }
 }
 
@@ -1089,10 +1129,14 @@ void check_projectile_trails() {
     CHECK(projectile_trail("IMPArtilleryShell", "eoiarpr0_animation") == TrailKind::FierySmoke);
     CHECK(projectile_trail("LaserRifle", "eolaspr2_animation") == TrailKind::Energy);
     CHECK(projectile_trail("TachyonCannon", "eotacpr0_animation") == TrailKind::Energy);
-    CHECK(projectile_trail("RailGun", "eorgnpr5_animation") == TrailKind::None);
-    CHECK(projectile_trail("SniperRifle", "eorgnpr1_animation") == TrailKind::None);
-    CHECK(projectile_trail("Claws", "eothnpr0_animation") == TrailKind::None);
-    CHECK(projectile_trail("Chaff", "eomispr0_animation") == TrailKind::None);
+    CHECK(projectile_trail("RailGun", "eorgnpr5_animation") == TrailKind::Tracer);
+    CHECK(projectile_trail("SniperRifle", "eorgnpr1_animation") == TrailKind::Tracer);
+    CHECK(projectile_trail("FlakGun", "eochfpr0_animation") == TrailKind::Tracer);
+    CHECK(projectile_trail("RapidFireGun", "eorfgpr0_animation") == TrailKind::Tracer);
+    CHECK(projectile_trail("ModCannon", "generic_shell") == TrailKind::Tracer);
+    for (const auto weapon : {"Claws", "mEdIcHeAl", "MechanicRepair", "Chaff", "NoWeapon"})
+        for (const auto anim : {"eothnpr0_animation", "eomispr0_animation", "generic_shell"})
+            CHECK(projectile_trail(weapon, anim) == TrailKind::None);
 
     constexpr int tiles = 8, side = tiles * 24;
     constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
@@ -1157,6 +1201,83 @@ void check_projectile_trails() {
     CHECK(energy[0].vertices.front().alpha == 0.f && energy[0].vertices.front().offset_y == 0.f);
     projectile_head_storage = nullptr;
     CHECK(frame(14.08, 140).size() == 1 && frame(14.18, 140).empty());
+
+    projectile_head_storage = &projectile;
+    std::snprintf(missile.name, sizeof(missile.name), "RailGun");
+    std::snprintf(animation.name, sizeof(animation.name), "eorgnpr5_animation");
+    CHECK(frame(15., 110).empty());
+    CHECK(frame(15.02, 120).size() == 1);
+    const auto tracer = frame(15.04, 130);
+    CHECK(tracer.size() == 1 && tracer[0].additive && tracer[0].vertices.size() == 6);
+    const auto streak = tracer[0].vertices;
+    CHECK(streak.front().x == 110.f && streak.front().y == 60.f);
+    CHECK(streak.front().alpha == 0.f && streak.front().offset_y == 0.f);
+    CHECK(streak[2].x == 120.f && streak[2].y == 60.f);
+    CHECK(streak[2].alpha > 0.f && streak[2].alpha < streak.back().alpha);
+    CHECK(std::abs(std::abs(streak.back().offset_y) - .95f) < .001f && streak.back().alpha == .42f);
+    CHECK(streak.back().r == 1.f && streak.back().g == .88f && streak.back().b == .62f);
+    projectile_head_storage = nullptr;
+    CHECK(frame(15.12, 130).size() == 1 && frame(15.126, 130).empty());
+
+    projectile_head_storage = &projectile;
+    std::snprintf(missile.name, sizeof(missile.name), "IMPArtilleryShell");
+    std::snprintf(animation.name, sizeof(animation.name), "eoiarpr0_animation");
+    CHECK(frame(16., 110).empty());
+    const auto fiery = frame(16.216, 130);
+    CHECK(fiery.size() == 1 && !fiery[0].additive);
+    const auto soot = fiery[0].vertices.front(), ember = fiery[0].vertices.back();
+    constexpr float age = .18f;
+    CHECK(soot.r == .14f && soot.g == .12f && soot.b == .11f);
+    CHECK(soot.alpha > .36f * (1.f - age) * (1.f - age));
+    CHECK(std::hypot(soot.offset_x, soot.offset_y) > std::lerp(1.f, 2.75f, age));
+    CHECK(ember.r == 1.f && ember.g == .52f && ember.b == .16f && ember.alpha == .54f);
+
+    // Fill the pool in both orders: a tracer flood cannot displace special
+    // trails, and special trails still get slots when the pool starts full.
+    constexpr std::size_t capacity = 64, special_count = 3, total = capacity + special_count;
+    ANIM trail_anims[4]{};
+    constexpr const char* names[]{"eomispr1_animation", "eoiarpr0_animation", "eolaspr2_animation", "shell"};
+    for (int i = 0; i < 4; ++i) std::snprintf(trail_anims[i].name, sizeof(trail_anims[i].name), "%s", names[i]);
+    std::array<DISPLAY_ELEMENT, total> elements{};
+    std::array<PROJECTILE, total> projectiles{};
+    for (std::size_t i = 0; i < total; ++i) {
+        elements[i].y = 80 + static_cast<int>(i);
+        Sortdisp_TurnOn(&elements[i]);
+        projectiles[i].type = &missile;
+        projectiles[i].animation.type = &trail_anims[std::min(i, special_count)];
+        projectiles[i].element = &elements[i];
+    }
+    const auto link = [&](std::size_t first, std::size_t end) {
+        projectile_head_storage = &projectiles[first];
+        for (auto i = first; i < end; ++i)
+            projectiles[i].next = i + 1 < end ? &projectiles[i + 1] : nullptr;
+    };
+    const auto pool_frame = [&](double now, int x) {
+        for (auto& entry : elements) entry.x = x;
+        return frame(now, x);
+    };
+    for (const bool tracers_first : {false, true}) {
+        atmosphere::reset();
+        if (tracers_first) link(special_count, total);
+        else link(0, special_count);
+        CHECK(pool_frame(20., 110).empty());
+        CHECK(pool_frame(20.02, 120).size() == (tracers_first ? capacity : special_count));
+        link(0, total);
+        pool_frame(20.04, 130);
+        const auto saturated = pool_frame(20.06, 140);
+        CHECK(saturated.size() == capacity);
+        std::array<bool, special_count> found{};
+        for (const auto& ribbon : saturated) {
+            const auto& head = ribbon.vertices.back();
+            if (head.y >= 80.f + special_count) continue;
+            const auto i = static_cast<std::size_t>(head.y - 80.f);
+            CHECK(ribbon.additive == (i == 2));
+            CHECK(head.alpha == (i == 0 ? .36f : i == 1 ? .54f : .65f));
+            found[i] = true;
+        }
+        CHECK(std::ranges::all_of(found, [](bool present) { return present; }));
+    }
+    projectile_head_storage = nullptr;
     SetEnhancedVisuals(false);
     Fog_Done();
     map_width() = map_height() = 0;
@@ -1490,10 +1611,24 @@ void check_atmosphere() {
     for (const auto biome : {Biome::Snow, Biome::Barren, Biome::Jungle, Biome::Alien}) {
         weather.advance(biome, view, start);
         CHECK(weather.particles().size() >= 32 && weather.particles().size() <= 40);
-        const auto initial = weather.particles().front().position;
-        weather.advance(biome, view, start + .08);
-        const auto advanced = weather.particles().front().position;
-        CHECK(biome == Biome::Snow || biome == Biome::Barren ? advanced.y > initial.y : advanced.y < initial.y);
+        const auto initial = weather;
+        weather.advance(biome, view, start + .02);
+        float min_speed = 100.f, max_speed = 0.f;
+        Point first_delta{};
+        bool different_angle = false;
+        for (std::size_t i = 0; i < weather.particles().size(); ++i) {
+            const auto& particle = weather.particles()[i];
+            const auto before = initial.particles()[i].position;
+            const Point delta{particle.position.x - before.x, particle.position.y - before.y};
+            CHECK(particle.wraps == 0);
+            if (biome == Biome::Snow) CHECK(delta.y > 0.f);
+            if (i == 0) first_delta = delta;
+            different_angle |= std::abs(delta.x * first_delta.y - delta.y * first_delta.x) > .005f;
+            const float speed = std::hypot(delta.x, delta.y);
+            min_speed = std::min(min_speed, speed);
+            max_speed = std::max(max_speed, speed);
+        }
+        CHECK(different_angle && max_speed - min_speed > .05f);
         weather.advance(biome, moved, start + .16);
         for (const auto& particle : weather.particles()) {
             CHECK(particle.position.x >= moved.x && particle.position.x < moved.x + moved.width);
@@ -1501,6 +1636,28 @@ void check_atmosphere() {
         }
     }
     weather.advance(Biome::None, view, start + .2);
+    constexpr GRAPH_CLIP_RECT wrap_view{120, 80, 640, 12};
+    Weather looping, replay;
+    looping.advance(Biome::Snow, wrap_view, start);
+    replay.advance(Biome::Snow, wrap_view, start);
+    int reentries = 0;
+    float previous_entry = -1.f;
+    for (int step = 1; step <= 120 && reentries < 3; ++step) {
+        const auto before = looping.particles().front();
+        looping.advance(Biome::Snow, wrap_view, start + step * .05);
+        replay.advance(Biome::Snow, wrap_view, start + step * .05);
+        const auto& after = looping.particles().front();
+        const auto& repeated = replay.particles().front();
+        CHECK(after.position.x == repeated.position.x && after.position.y == repeated.position.y);
+        if (after.position.y >= before.position.y) continue;
+        CHECK(after.wraps == before.wraps + 1);
+        CHECK(after.position.x >= wrap_view.x && after.position.x < wrap_view.x + wrap_view.width);
+        CHECK(std::abs(after.position.x - before.position.x) > 4.f);
+        CHECK(std::abs(after.position.x - previous_entry) > 4.f);
+        previous_entry = after.position.x;
+        ++reentries;
+    }
+    CHECK(reentries == 3);
     CHECK(weather.particles().empty() && random_sync_seed() == sync && random_non_sync_seed() == client);
 
     const Point center{150.f, 112.f};
@@ -1521,6 +1678,56 @@ void check_atmosphere() {
     }
     const auto finished = shake_offset(stack, start + .29);
     CHECK(moved_frame && finished.x == 0.f && finished.y == 0.f);
+}
+
+void check_weather_clip_and_fog() {
+    constexpr int tiles = 8, side = tiles * 24, hidden_x = 4 * 24;
+    constexpr GRAPH_CLIP_RECT clip{23, 24, 126, 128};
+    std::array<std::uint8_t, side * side> clear{}, masked{};
+    TILE_BITMAP bitmap{clear.data(), 0, side, side};
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    const auto previous_paths = scenario_paths;
+    map_width() = map_height() = tiles;
+    Mapgrid_Init();
+    Fog_Init(0, "", 1, 1);
+    use_gray_palette();
+    for (const char* terrain : {"snow", "barren", "jungle", "alien"}) {
+        atmosphere::reset();
+        auto& directory = scenario_paths.terrain_directory;
+        std::snprintf(directory, sizeof(directory), "%s", terrain);
+        for (int y = 0; y < tiles; ++y) std::fill_n(low_fog_grids[0][y], tiles, std::uint16_t{0x8001U});
+        clear.fill(0);
+        masked.fill(0);
+        bitmap.pixels = clear.data();
+        atmosphere::draw_weather(bitmap, clip, nullptr, 0, 0, 0, 10.);
+        for (int y = 0; y < tiles; ++y) std::fill_n(low_fog_grids[0][y] + 4, tiles - 4, std::uint16_t{0});
+        bitmap.pixels = masked.data();
+        atmosphere::draw_weather(bitmap, clip, nullptr, 0, 0, 0, 10.);
+        int shown = 0, hidden = 0;
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const int offset = y * side + x;
+                const bool clipped = x < clip.x || x >= clip.x + clip.width ||
+                                     y < clip.y || y >= clip.y + clip.height;
+                if (clipped) CHECK(clear[offset] == 0 && masked[offset] == 0);
+                else if (x >= hidden_x) {
+                    CHECK(masked[offset] == 0);
+                    hidden += clear[offset] != 0;
+                } else {
+                    CHECK(masked[offset] == clear[offset]);
+                    shown += masked[offset] != 0;
+                }
+            }
+        }
+        CHECK(shown > 0 && hidden > 0);
+    }
+    atmosphere::reset();
+    scenario_paths = previous_paths;
+    Fog_Done();
+    Mapgrid_Done();
+    map_width() = map_height() = 0;
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
 }
 
 void check_weapon_blasts() {
@@ -1757,6 +1964,7 @@ int main(int argc, char** argv) {
     check_blast_origins();
     check_bird_flights();
     check_atmosphere();
+    check_weather_clip_and_fog();
     check_motion();
     check_motion_draw();
 }
