@@ -1,4 +1,5 @@
 #include "render/vortex.h"
+#include "render/vortex_spin_clock.h"
 #include "core/dk_data.h"
 #include "core/error.h"
 #include "sim/weapon.h"
@@ -37,6 +38,7 @@ struct VORTEX_EFFECT {
 namespace {
 
 TILE_BITMAP texture_storage{};
+VortexSpinClock spin_clock;
 inline auto& texture() noexcept { return texture_storage; }
 auto& effects() noexcept { return active_vortices; }
 inline auto& arrival_message() noexcept { return ::dk::game_message_slots[87]; }
@@ -176,6 +178,7 @@ bool VORTEX_ApplyArchive(const VortexSaveState& state) {
 }
 
 void VORTEX_ClearArchiveState() {
+    spin_clock.reset();
     auto* list = effects();
     if (!list) return;
     while (list->count) {
@@ -185,6 +188,7 @@ void VORTEX_ClearArchiveState() {
 }
 
 void VORTEX_Init() {
+    spin_clock.reset();
     if (!Pcx_LoadToBitmap(::dk::tactics_save_state.media_directory, original_data::str_005ED700, &texture(), 256, 256)) {
         error_file() = original_data::str_005ED70C;
         error_line() = 0x4B;
@@ -194,6 +198,7 @@ void VORTEX_Init() {
 }
 
 void VORTEX_Done() {
+    spin_clock.reset();
     Graph_BmpDispose(&texture());
     GLL_Destroy(effects(), VORTEX_free);
 }
@@ -219,14 +224,20 @@ int VORTEX_Create(PROJECTILE* projectile) {
         * original_data::vortex_speed_factor;
     const float maximum = original_data::vortex_maximum;
     vortex->maximum_scale = maximum > scale ? static_cast<float>(scale) : maximum;
+    if (effects()->count == 0) spin_clock.reset();
     return GLL_Insert(effects(), vortex);
 }
 
 void VORTEX_UpdateDisplay() {
+    if (!effects() || effects()->count == 0) {
+        spin_clock.reset();
+        return;
+    }
     GLL_First(effects());
+    const double rotation_steps = spin_clock.advance(VortexSpinClock::Clock::now());
     while (have_effect()) {
         auto* vortex = static_cast<VORTEX_EFFECT*>(GLL_Get(effects()));
-        VORTEX_apply_effect(vortex, vortex->rotation);
+        VORTEX_apply_effect(vortex, static_cast<float>(vortex->rotation * rotation_steps));
         GLL_Next(effects());
     }
 }

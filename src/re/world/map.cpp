@@ -1,4 +1,5 @@
 #include "world/map.h"
+#include "world/map_tile_animation.h"
 #include "core/dk_data.h"
 #include <cerrno>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include "world/mapgrid.h"
 #include "world/pathsrch.h"
 #include "core/random.h"
+#include "core/timer.h"
 #include "world/terrain.h"
 #include "world/tile.h"
 #include "core/utils.h"
@@ -84,6 +86,7 @@ std::uint32_t mapsetup_state_storage[5]{};
 inline auto& mapsetup_state() noexcept { return mapsetup_state_storage; }
 MAP_ANIMATION animations_storage[80]{};
 inline auto& animations() noexcept { return animations_storage; }
+MapTileAnimationStepper tile_animation_stepper;
 inline const char*& error_file() noexcept { return ::dk::g_error_file; }
 inline int& error_line() noexcept { return ::dk::g_error_line; }
 
@@ -109,6 +112,7 @@ bool tile_visible(int x, int y) {
 }
 
 void reset_animation_tables() {
+    tile_animation_stepper.reset();
     std::ranges::fill(tile_anim_slots_vec, -1);
     animation_count() = std::clamp(Tile_AnimationsOnScreen(), 0, 80);
     animation_delay() = std::max(1, Tile_AnimationDelay());
@@ -531,21 +535,17 @@ std::int32_t Map_ReadyToDraw() {
 void Map_DisplayMapView() {
     const int cache_count = cache_cols * cache_rows;
     if (animation_enabled()) {
-        for (int i = 0; i < animation_count(); ++i) {
-            auto& animation = animations()[i];
-            if (--animation.countdown != 0) continue;
-            ++animation.frame;
-            animation.countdown = static_cast<std::uint8_t>(animation_delay());
-            if (animation.frame != 8) continue;
-            Map_DoneAnim(i);
-            const auto cursor = animation_cursor();
-            animation_cursor() = add(cursor, 1);
-            animation.tile = anim_order_vec[cursor];
-            animation.frame = 0;
-            animation.countdown = static_cast<std::uint8_t>(Random_NonSync(8) + animation_delay());
-            tile_anim_slots_vec[animation.tile] = i;
-            if (animation_cursor() == cache_count) animation_cursor() = 0;
-        }
+        tile_animation_stepper.advance(Timer_get_ms(), animations(), animation_count(), animation_delay(),
+            [cache_count](int i, MAP_ANIMATION& animation) {
+                Map_DoneAnim(i);
+                const auto cursor = animation_cursor();
+                animation_cursor() = add(cursor, 1);
+                animation.tile = anim_order_vec[cursor];
+                animation.frame = 0;
+                animation.countdown = static_cast<std::uint8_t>(Random_NonSync(8) + animation_delay());
+                tile_anim_slots_vec[animation.tile] = i;
+                if (animation_cursor() == cache_count) animation_cursor() = 0;
+            });
     }
 
     const auto abs_delta = [](int first, int second) {
