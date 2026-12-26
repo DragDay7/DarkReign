@@ -904,6 +904,184 @@ bool visible(float x, float y, int team) {
         (low_fog_grids[team] && Fog_Visible(static_cast<int>(x) / 24, static_cast<int>(y) / 24, team));
 }
 
+bool starts_with_ascii(std::string_view name, std::string_view prefix) {
+    return name.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), name.begin(),
+        [](char lower, char c) { return lower == (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+}
+
+bool excluded_weapon(std::string_view name) {
+    for (const std::string_view weapon : {"claws", "contaminator", "medicheal", "amperamp", "mechanicrepair",
+                                          "chaff", "polyacid", "shredder", "noweapon", "noweapon2", "suicidenuke"})
+        if (name.size() == weapon.size() && starts_with_ascii(name, weapon)) return true;
+    return false;
+}
+
+template<std::size_t N>
+std::string_view name_view(const char (&name)[N]) {
+    return {name, static_cast<std::size_t>(std::find(std::begin(name), std::end(name), '\0') - std::begin(name))};
+}
+
+constexpr std::size_t trail_capacity = 32, trail_point_capacity = 14;
+constexpr double trail_lifetime(TrailKind kind) {
+    return kind == TrailKind::Energy ? .14 : kind == TrailKind::FierySmoke ? 1.2 : 1.1;
+}
+
+struct TrailPoint {
+    Point position;
+    double seconds{};
+    float wind{};
+};
+struct ProjectileTrail {
+    const PROJECTILE* projectile{};
+    int id{};
+    TrailKind kind{};
+    ProjectileGlow glow{};
+    std::array<TrailPoint, trail_point_capacity> points{};
+    std::size_t count{};
+    bool visited{};
+};
+
+// Check each crossed terrain cell before joining two samples. In particular,
+// never bridge an invisible gap between two otherwise visible endpoints.
+bool visible_segment(Point from, Point to, int team) {
+    if (!fog_visibility_enabled && !fog_shroud_enabled) return true;
+    int x = static_cast<int>(from.x) / 24, y = static_cast<int>(from.y) / 24;
+    const int end_x = static_cast<int>(to.x) / 24, end_y = static_cast<int>(to.y) / 24;
+    const float dx = to.x - from.x, dy = to.y - from.y;
+    const int sx = dx > 0.f ? 1 : -1, sy = dy > 0.f ? 1 : -1;
+    while (true) {
+        if (!visible(x * 24.f + 12.f, y * 24.f + 12.f, team)) return false;
+        if (x == end_x && y == end_y) return true;
+        if (y == end_y || (x != end_x &&
+            std::abs((x + (sx > 0)) * 24.f - from.x) * std::abs(dy) <=
+            std::abs((y + (sy > 0)) * 24.f - from.y) * std::abs(dx))) x += sx;
+        else y += sy;
+    }
+}
+
+struct Trails {
+    std::array<ProjectileTrail, trail_capacity> pool{};
+    std::array<std::array<video_gl::TrailVertex, 2 * trail_point_capacity>, trail_capacity> vertices{};
+    std::array<video_gl::TrailRibbon, trail_capacity> ribbons{};
+    int team = -1;
+    double now{};
+
+    void capture(int viewer, double seconds, const GRAPH_CLIP_RECT& view) {
+        if (team != viewer || seconds < now) *this = {};
+        team = viewer;
+        now = seconds;
+        for (auto& trail : pool) {
+            trail.visited = false;
+            if (!trail.count) continue;
+            const double cutoff = now - trail_lifetime(trail.kind);
+            if (trail.points[trail.count - 1].seconds <= cutoff) {
+                trail = {};
+                continue;
+            }
+            // Keep the first expired point for a soft, interpolated tail.
+            std::size_t first = 0;
+            while (first + 1 < trail.count && trail.points[first + 1].seconds <= cutoff) ++first;
+            if (first) {
+                std::move(trail.points.begin() + first, trail.points.begin() + trail.count, trail.points.begin());
+                trail.count -= first;
+            }
+        }
+        for (auto* projectile = projectile_head_storage; projectile; projectile = projectile->next) {
+            const auto* element = projectile->element;
+            if (!projectile->type || !projectile->animation.type || !element || !Sortdisp_CheckOn(element) ||
+                !visible(static_cast<float>(element->x), static_cast<float>(element->y), team)) continue;
+            const auto [x, y] = motion::position(element);
+            constexpr int margin = 96;
+            if (x < view.x - margin || x >= view.x + view.width + margin ||
+                y < view.y - margin || y >= view.y + view.height + margin ||
+                !visible(static_cast<float>(x), static_cast<float>(y), team)) continue;
+            const auto weapon = name_view(projectile->type->name), anim = name_view(projectile->animation.type->name);
+            const auto kind = projectile_trail(weapon, anim);
+            if (kind == TrailKind::None) continue;
+            const Point position{static_cast<float>(x), static_cast<float>(y)};
+            auto it = std::ranges::find_if(pool, [&](const ProjectileTrail& trail) {
+                return trail.projectile == projectile && trail.id == projectile->id && trail.kind == kind;
+            });
+            if (it != pool.end()) {
+                const auto& tip = it->points[it->count - 1];
+                const float dx = position.x - tip.position.x, dy = position.y - tip.position.y;
+                if (dx * dx + dy * dy > margin * margin || !visible_segment(tip.position, position, team)) {
+                    it->projectile = nullptr;
+                    it = pool.end();
+                } else if (dx == 0.f && dy == 0.f) {
+                    it->visited = true;
+                    continue;
+                }
+            }
+            if (it == pool.end()) {
+                it = std::ranges::find_if(pool, [](const ProjectileTrail& trail) { return !trail.count; });
+                if (it == pool.end()) continue;
+                it->projectile = projectile;
+                it->id = projectile->id;
+                it->kind = kind;
+                if (kind == TrailKind::Energy) it->glow = *projectile_glow(weapon, anim);
+            }
+            it->visited = true;
+            const TrailPoint sample{position, now, kind == TrailKind::Energy ? 0.f : foliage::wind_at(x, y, now)};
+            // The final sample follows the head every frame; older ones are
+            // spaced in time so 14 points cover the full fade even at high FPS.
+            const double spacing = trail_lifetime(kind) / (trail_point_capacity - 2);
+            if (it->count >= 2 && it->points[it->count - 1].seconds - it->points[it->count - 2].seconds < spacing &&
+                visible_segment(it->points[it->count - 2].position, position, team)) {
+                it->points[it->count - 1] = sample;
+            } else {
+                if (it->count == it->points.size()) {
+                    std::move(it->points.begin() + 1, it->points.end(), it->points.begin());
+                    --it->count;
+                }
+                it->points[it->count++] = sample;
+            }
+        }
+        for (auto& trail : pool) if (!trail.visited) trail.projectile = nullptr;
+    }
+
+    std::span<const video_gl::TrailRibbon> collect(int viewer, int world_x, int world_y) {
+        if (team != viewer) return {};
+        std::size_t count = 0;
+        for (const auto& trail : pool) {
+            if (trail.count < 2) continue;
+            const bool energy = trail.kind == TrailKind::Energy;
+            const bool fiery = trail.kind == TrailKind::FierySmoke;
+            std::array<Point, trail_point_capacity> positions{};
+            for (std::size_t i = 0; i < trail.count; ++i) {
+                const auto& p = trail.points[i];
+                const auto age = static_cast<float>(now - p.seconds);
+                positions[i] = {p.position.x - world_x + p.wind * age * 5.f,
+                                p.position.y - world_y - (energy ? 0.f : age * 2.f)};
+            }
+            auto& out = vertices[count];
+            for (std::size_t i = 0; i < trail.count; ++i) {
+                const auto before = positions[i ? i - 1 : i];
+                const auto after = positions[std::min(i + 1, trail.count - 1)];
+                const float dx = after.x - before.x, dy = after.y - before.y;
+                const float t = std::clamp(static_cast<float>((now - trail.points[i].seconds) / trail_lifetime(trail.kind)),
+                                           0.f, 1.f);
+                const float tail = energy && i == 0 ? 0.f : 1.f - t;
+                const float width = energy ? 1.2f * tail : std::lerp(1.f, 2.75f, t);
+                const float scale = width / std::max(.01f, std::sqrt(dx * dx + dy * dy));
+                const float ox = -dy * scale, oy = dx * scale;
+                const float heat = fiery ? std::max(0.f, 1.f - 4.f * t) : 0.f;
+                const float r = energy ? trail.glow.r : fiery ? std::lerp(.24f, 1.f, heat) : .78f;
+                const float g = energy ? trail.glow.g : fiery ? std::lerp(.21f, .52f, heat) : .76f;
+                const float b = energy ? trail.glow.b : fiery ? std::lerp(.19f, .16f, heat) : .72f;
+                const float alpha = (energy ? .65f : .36f) * tail * tail;
+                const auto [x, y] = positions[i];
+                out[i * 2] = {x, y, ox, oy, r, g, b, alpha, -1.f};
+                out[i * 2 + 1] = {x, y, -ox, -oy, r, g, b, alpha, 1.f};
+            }
+            ribbons[count++] = {{out.data(), 2 * trail.count}, energy};
+        }
+        return {ribbons.data(), count};
+    }
+};
+
+Trails trails;
+
 bool constructing(int category) { return category == 2 || category == 3; }
 bool upgrading(int category) { return category == 7 || category == 13; }
 bool welding(const BUILDING& building) {
@@ -1062,9 +1240,6 @@ std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int w
     }
 
     const auto limit = count + projectile_capacity;
-    const auto name_view = [](const auto& name) {
-        return std::string_view(name, std::find(std::begin(name), std::end(name), '\0') - std::begin(name));
-    };
     for (const auto* projectile = projectile_head_storage; projectile && count < limit; projectile = projectile->next) {
         if (!projectile->type || !projectile->animation.type ||
             !projectile->element || !Sortdisp_CheckOn(projectile->element)) continue;
@@ -1108,28 +1283,28 @@ std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int w
 } // namespace
 
 std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std::string_view anim_name) {
-    const auto starts_with = [](std::string_view name, std::string_view prefix) {
-        return name.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), name.begin(),
-            [](char lower, char c) { return lower == (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
-    };
-    const auto matches = [&](std::string_view name, std::string_view lower) {
-        return name.size() == lower.size() && starts_with(name, lower);
-    };
     // Utility and melee weapons can reuse a luminous animation without firing a glowing projectile.
-    for (const std::string_view weapon : {"claws", "contaminator", "medicheal", "amperamp", "mechanicrepair",
-                                          "chaff", "polyacid", "shredder", "noweapon", "noweapon2", "suicidenuke"})
-        if (matches(weapon_name, weapon)) return std::nullopt;
+    if (excluded_weapon(weapon_name)) return std::nullopt;
 
     const auto has_prefix = [&](std::initializer_list<std::string_view> prefixes) {
-        return std::ranges::any_of(prefixes, [&](auto prefix) { return starts_with(anim_name, prefix); });
+        return std::ranges::any_of(prefixes, [&](auto prefix) { return starts_with_ascii(anim_name, prefix); });
     };
     if (has_prefix({"eomispr", "eofarpr", "eorgnpr", "eochfpr", "eorfgpr"})) return std::nullopt;
-    if (starts_with(anim_name, "eoiarpr")) return ProjectileGlow{44.f, 1.f, .52f, .16f, .34f};
+    if (starts_with_ascii(anim_name, "eoiarpr")) return ProjectileGlow{44.f, 1.f, .52f, .16f, .34f};
     if (has_prefix({"eolaspr", "eoorbpr"})) return ProjectileGlow{30.f, 1.f, .42f, .22f, .24f};
     if (has_prefix({"eoplspr", "eoncnpr", "eoskypr"})) return ProjectileGlow{34.f, 1.f, .68f, .25f, .26f};
-    if (has_prefix({"eotacpr", "eolgtpr", "eothnpr"}) || matches(anim_name, "twint_animation"))
+    constexpr std::string_view fury = "twint_animation";
+    if (has_prefix({"eotacpr", "eolgtpr", "eothnpr"}) ||
+        (anim_name.size() == fury.size() && starts_with_ascii(anim_name, fury)))
         return ProjectileGlow{32.f, .30f, .78f, 1.f, .25f};
     return std::nullopt;
+}
+
+TrailKind projectile_trail(std::string_view weapon_name, std::string_view anim_name) {
+    if (excluded_weapon(weapon_name)) return TrailKind::None;
+    if (starts_with_ascii(anim_name, "eofarpr") || starts_with_ascii(anim_name, "eomispr")) return TrailKind::Smoke;
+    if (starts_with_ascii(anim_name, "eoiarpr")) return TrailKind::FierySmoke;
+    return projectile_glow(weapon_name, anim_name) ? TrailKind::Energy : TrailKind::None;
 }
 
 std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now) {
@@ -1624,6 +1799,7 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
     const double now = visual_seconds();
     overlay.lights = atmosphere::collect_lights(team, world_x, world_y, width, height, now);
     overlay.smoke = atmosphere::collect_smoke(world_x, world_y, width, height, now);
+    overlay.trails = atmosphere::trails.collect(team, world_x, world_y);
 }
 
 template<int Step>
@@ -1817,6 +1993,11 @@ void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
     frame.fog = fog;
     frame.mist_seconds = mist_seconds;
     frame.active = true;
+    if (frame.sky && frame.gameplay_team >= 0 && frame.gameplay_team < 9) {
+        const auto& sky = *frame.sky;
+        atmosphere::trails.capture(frame.gameplay_team, sky.seconds,
+            {sky.origin_x + bounds.x, sky.origin_y + bounds.y, bounds.width, bounds.height});
+    }
 }
 
 bool has_composite_frame() { return ::dk::enhanced_visuals && frame.active; }
@@ -1832,6 +2013,7 @@ void discard_frame() {
 void clear_cache() {
     discard_frame();
     water_texels.clear();
+    atmosphere::trails = {};
 }
 
 video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width, int height, int pitch) {
@@ -1848,6 +2030,7 @@ video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width
     video_gl::EnhancedOverlay overlay{};
     overlay.clip = {clip.x, clip.y, clip.width, clip.height};
     overlay.mask = ui_mask.data();
+    overlay.gameplay = frame.gameplay_team >= 0 && frame.gameplay_team < 9;
     overlay.fog_width = overlay.fog_height = 1;
     static constexpr std::uint8_t clear_fog[]{0, 0};
     overlay.fog = clear_fog;
@@ -1858,7 +2041,7 @@ video_gl::EnhancedOverlay prepare_overlay(const std::uint8_t* indexed, int width
         overlay.map_size = {sky.map_width, sky.map_height};
         overlay.sky_clip = {cloud_clip.x - clip.x, cloud_clip.y - clip.y, cloud_clip.width, cloud_clip.height};
         overlay.cloud_seconds = sky.seconds;
-        if (has_gameplay_frame() && frame.gameplay_team < 9)
+        if (overlay.gameplay)
             collect_water_and_lights(overlay);
     }
     if (frame.fog) {

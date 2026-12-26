@@ -1081,6 +1081,89 @@ void check_projectile_glows() {
     }
 }
 
+void check_projectile_trails() {
+    using atmosphere::projectile_trail;
+    using atmosphere::TrailKind;
+    CHECK(projectile_trail("ArtilleryShell", "eofarpr0_animation") == TrailKind::Smoke);
+    CHECK(projectile_trail("OutriderMissile", "EOMISPR1_animation") == TrailKind::Smoke);
+    CHECK(projectile_trail("IMPArtilleryShell", "eoiarpr0_animation") == TrailKind::FierySmoke);
+    CHECK(projectile_trail("LaserRifle", "eolaspr2_animation") == TrailKind::Energy);
+    CHECK(projectile_trail("TachyonCannon", "eotacpr0_animation") == TrailKind::Energy);
+    CHECK(projectile_trail("RailGun", "eorgnpr5_animation") == TrailKind::None);
+    CHECK(projectile_trail("SniperRifle", "eorgnpr1_animation") == TrailKind::None);
+    CHECK(projectile_trail("Claws", "eothnpr0_animation") == TrailKind::None);
+    CHECK(projectile_trail("Chaff", "eomispr0_animation") == TrailKind::None);
+
+    constexpr int tiles = 8, side = tiles * 24;
+    constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
+    std::array<std::uint8_t, side * side> pixels{};
+    TILE_BITMAP bitmap{pixels.data(), 0, side, side};
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    map_width() = map_height() = tiles;
+    Fog_Init(0, "", 1, 1);
+    for (int y = 0; y < tiles; ++y) std::fill_n(low_fog_grids[0][y], tiles, std::uint16_t{0x8001U});
+    SetEnhancedVisuals(true);
+    WEAPON_TYPE missile{};
+    std::snprintf(missile.name, sizeof(missile.name), "OutriderMissile");
+    ANIM animation{};
+    std::snprintf(animation.name, sizeof(animation.name), "eomispr1_animation");
+    DISPLAY_ELEMENT element{};
+    element.y = 60;
+    Sortdisp_TurnOn(&element);
+    PROJECTILE projectile{};
+    projectile.element = &element;
+    projectile.type = &missile;
+    projectile.animation.type = &animation;
+    projectile_head_storage = &projectile;
+
+    const auto frame = [&](double now, int x) {
+        element.x = x;
+        visuals::record_sky(clip, 0, 0, side, side, now);
+        visuals::record_gameplay(0);
+        visuals::capture_world(bitmap, clip);
+        return visuals::prepare_overlay(pixels.data(), side, side, side).trails;
+    };
+    CHECK(frame(10., 55).empty());
+    const auto live = frame(10.1, 72);
+    CHECK(live.size() == 1 && live[0].vertices.size() == 4 && !live[0].additive);
+    const float head_alpha = live[0].vertices.back().alpha;
+    projectile_head_storage = nullptr;
+    const auto detaching = frame(10.3, 100);
+    CHECK(detaching.size() == 1 && std::abs(detaching[0].vertices.back().x - 72.f) <= 1.01f);
+    const float detached_alpha = detaching[0].vertices.back().alpha;
+    CHECK(detached_alpha > 0.f && detached_alpha < head_alpha);
+    const auto fading = frame(10.8, 100);
+    CHECK(fading.size() == 1 && fading[0].vertices.back().alpha < detached_alpha);
+    CHECK(frame(11.25, 100).empty());
+
+    projectile_head_storage = &projectile;
+    low_fog_grids[0][2][2] = 0;
+    CHECK(frame(12., 50).empty() && frame(12.1, 60).empty());
+    CHECK(frame(12.2, 75).empty()); // No ribbon attached to the previously shrouded samples.
+    CHECK(frame(12.3, 81).size() == 1);
+    foliage::clear_cache();
+    CHECK(frame(13., 32).empty());
+    CHECK(frame(13.1, 81).empty()); // Endpoints visible, but segment would cross shroud.
+    CHECK(frame(13.2, 94).size() == 1);
+    SetEnhancedVisuals(false);
+    CHECK(frame(13.3, 100).empty());
+    SetEnhancedVisuals(true);
+    CHECK(frame(13.4, 105).empty()); // No retained trail across a settings change.
+    std::snprintf(missile.name, sizeof(missile.name), "LaserRifle");
+    std::snprintf(animation.name, sizeof(animation.name), "eolaspr2_animation");
+    CHECK(frame(14., 110).empty());
+    const auto energy = frame(14.03, 127);
+    CHECK(energy.size() == 1 && energy[0].additive);
+    CHECK(energy[0].vertices.front().alpha == 0.f && energy[0].vertices.front().offset_y == 0.f);
+    projectile_head_storage = nullptr;
+    CHECK(frame(14.08, 140).size() == 1 && frame(14.18, 140).empty());
+    SetEnhancedVisuals(false);
+    Fog_Done();
+    map_width() = map_height() = 0;
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
+}
+
 void check_stock_water(const std::filesystem::path& assets, const std::filesystem::path& graphics) {
     constexpr int side = 7 * 24;
     constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
@@ -1689,6 +1772,7 @@ int main(int argc, char** argv) {
     check_blasts();
     check_building_assembly();
     check_projectile_glows();
+    check_projectile_trails();
     check_water_smoke_and_ambient(assets / "dark/deftxt/Build.txt");
     check_stock_water(assets, fog_file.parent_path());
     check_weapon_blasts();

@@ -41,6 +41,16 @@ struct SmokeQuad {
     float x{}, y{}, radius{}, opacity{}, phase{}; // Overlay-local pixels; phase in noise UVs.
 };
 
+struct TrailVertex {
+    float x{}, y{}, offset_x{}, offset_y{}; // Clip-local logical pixels, before camera shake.
+    float r{}, g{}, b{}, alpha{}, side{};
+};
+
+struct TrailRibbon {
+    std::span<const TrailVertex> vertices;
+    bool additive{};
+};
+
 struct EnhancedOverlay {
     Viewport clip;
     const std::uint8_t* mask{};
@@ -57,6 +67,7 @@ struct EnhancedOverlay {
     int water_width{}, water_height{};
     Point water_origin; // Top-left of the first tile relative to the clip.
     std::span<const SmokeQuad> smoke;
+    std::span<const TrailRibbon> trails;
     bool gameplay{};
 };
 

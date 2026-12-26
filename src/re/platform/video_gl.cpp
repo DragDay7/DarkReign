@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -736,6 +737,7 @@ struct OverlayApi {
     CORE(glGetError) CORE(glGenTextures) CORE(glDeleteTextures) CORE(glBindTexture)
     CORE(glTexParameteri) CORE(glPixelStorei) CORE(glTexImage2D) CORE(glTexSubImage2D)
     CORE(glEnable) CORE(glDisable) CORE(glScissor) CORE(glBlendFunc) CORE(glDrawArrays)
+    CORE(glGetIntegerv) CORE(glViewport)
 #undef CORE
     bool load(std::string& error) {
 #define LOAD(type, name) \
@@ -750,6 +752,43 @@ struct OverlayApi {
 #else
 using OverlayApi = GlesFunctions;
 #endif
+
+#define BLOOM_FBO_FUNCTIONS(X) \
+    X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer) \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D) \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus) X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers)
+
+struct FramebufferApi {
+#ifdef _WIN32
+#define MEMBER(type, name) type name{};
+#else
+#define MEMBER(type, name) decltype(&::name) name{};
+#endif
+    BLOOM_FBO_FUNCTIONS(MEMBER)
+#undef MEMBER
+
+    bool load() {
+        const auto load_set = [&](bool ext) {
+            bool complete = true;
+#define LOAD(type, name) \
+            name = reinterpret_cast<decltype(name)>(SDL_GL_GetProcAddress(ext ? #name "EXT" : #name)); \
+            complete = complete && name;
+            BLOOM_FBO_FUNCTIONS(LOAD)
+#undef LOAD
+            return complete;
+        };
+#ifdef _WIN32
+        const auto* version = GlString(GL_VERSION);
+        const bool core = (version[0] >= '3' && version[0] <= '9') ||
+                          SDL_GL_ExtensionSupported("GL_ARB_framebuffer_object");
+        return (core && load_set(false)) ||
+               (SDL_GL_ExtensionSupported("GL_EXT_framebuffer_object") && load_set(true));
+#else
+        return load_set(false);
+#endif
+    }
+};
+#undef BLOOM_FBO_FUNCTIONS
 
 constexpr int noise_size = 128, noise_period = 8;
 
@@ -821,18 +860,29 @@ uniform sampler2D u_mask;
 uniform COORD vec2 u_clip_size, u_shake;
 uniform sampler2D u_frame;
 uniform COORD vec2 u_clip_origin, u_frame_size;
+uniform sampler2D u_fog;
+uniform COORD vec2 u_fog_origin, u_fog_size;
 #ifdef OVERLAY_GLES
 uniform sampler2D u_palette;
 uniform int u_indexed;
 #endif
 
-COORD vec2 world_uv() {
-    if (u_shake == vec2(0.0)) return v_uv;
+COORD vec2 world_uv_at(COORD vec2 uv) {
+    if (u_shake == vec2(0.0)) return uv;
     COORD vec2 half_texel = 0.5 / u_clip_size;
-    COORD vec2 shifted = clamp(v_uv - u_shake, half_texel, 1.0 - half_texel);
+    COORD vec2 shifted = clamp(uv - u_shake, half_texel, 1.0 - half_texel);
     // Keep pixels around an in-world UI element stationary when the shifted
     // sample would otherwise pick up the UI itself.
-    return texture2D(u_mask, shifted).r < 0.5 ? v_uv : shifted;
+    return texture2D(u_mask, shifted).r < 0.5 ? uv : shifted;
+}
+
+COORD vec2 world_uv() { return world_uv_at(v_uv); }
+
+vec2 scene_fog(COORD vec2 uv) {
+    COORD vec2 cell = (uv * u_clip_size - u_fog_origin) / 24.0;
+    if (all(greaterThanEqual(cell, vec2(0.0))) && all(lessThan(cell, u_fog_size - 1.0)))
+        return smoothstep(vec2(0.15), vec2(0.70), texture2D(u_fog, (cell + 0.5) / u_fog_size).ra);
+    return vec2(0.0);
 }
 
 vec3 frame_rgb(COORD vec2 uv) {
@@ -847,24 +897,26 @@ vec3 frame_rgb(COORD vec2 uv) {
     return c.rgb;
 #endif
 }
+
+float smoke_transmission(COORD vec2 uv) {
+    float luma = dot(frame_rgb(uv), vec3(0.2126, 0.7152, 0.0722));
+    return 1.0 - smoothstep(0.55, 0.85, luma);
+}
 )GLSL";
 
 constexpr char overlay_fragment[] = R"GLSL(
-uniform sampler2D u_fog, u_noise, u_water;
+uniform sampler2D u_noise, u_water;
 uniform COORD vec2 u_inv_noise_period;
-uniform COORD vec2 u_fog_origin, u_fog_size, u_world, u_map, u_sky_min, u_sky_max;
+uniform COORD vec2 u_world, u_map, u_sky_min, u_sky_max;
 uniform COORD vec2 u_cloud_broad, u_cloud_detail, u_mist_broad, u_mist_detail;
 uniform COORD vec2 u_water_origin, u_water_size, u_wave_a, u_wave_b;
 
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
-    COORD vec2 p = world_uv() * u_clip_size;
+    COORD vec2 uv = world_uv();
+    COORD vec2 p = uv * u_clip_size;
     COORD vec2 noise_p = p * u_inv_noise_period;
-    COORD vec2 fog_pos = (p - u_fog_origin) / 24.0;
-    vec2 fog = vec2(0.0);
-    if (all(greaterThanEqual(fog_pos, vec2(0.0))) && all(lessThan(fog_pos, u_fog_size - 1.0))) {
-        fog = smoothstep(vec2(0.15), vec2(0.70), texture2D(u_fog, (fog_pos + 0.5) / u_fog_size).ra);
-    }
+    vec2 fog = scene_fog(uv);
     float mist = 0.0;
     if (fog.x > 0.0 || fog.y > 0.0) {
         float broad = texture2D(u_noise, noise_p / 132.0 + u_mist_broad).r;
@@ -932,8 +984,8 @@ void main() {
 
 constexpr char light_fragment[] = R"GLSL(
 varying COORD vec2 v_radial;
-uniform sampler2D u_fog, u_noise;
-uniform COORD vec2 u_fog_origin, u_fog_size, u_radial_scale;
+uniform sampler2D u_noise;
+uniform COORD vec2 u_radial_scale;
 uniform vec2 u_rg, u_b_intensity;
 uniform vec2 u_smoke; // Enabled flag, scrolling noise phase.
 void main() {
@@ -942,19 +994,13 @@ void main() {
     if (u_shake != vec2(0.0)) radial += (uv - v_uv) * u_radial_scale;
     float falloff = 1.0 - dot(radial, radial);
     if (falloff <= 0.0 || texture2D(u_mask, v_uv).r < 0.5) discard;
-    COORD vec2 cell = (uv * u_clip_size - u_fog_origin) / 24.0;
-    float shroud = 0.0;
-    if (all(greaterThanEqual(cell, vec2(0.0))) && all(lessThan(cell, u_fog_size - 1.0))) {
-        shroud = smoothstep(0.15, 0.70, texture2D(u_fog, (cell + 0.5) / u_fog_size).a);
-        if (shroud >= 0.95) discard;
-    }
+    float shroud = scene_fog(uv).y;
+    if (shroud >= 0.95) discard;
     float alpha = u_b_intensity.y * falloff * falloff * (1.0 - shroud);
     if (u_smoke.x > 0.5) {
-        float luma = dot(frame_rgb(uv), vec3(0.2126, 0.7152, 0.0722));
-        float terrain = 1.0 - smoothstep(0.55, 0.85, luma);
         float billow = texture2D(u_noise, radial * 0.24 + vec2(u_smoke.y, -u_smoke.y * 0.6)).r;
         float density = mix(0.36, 1.0, smoothstep(0.22, 0.77, billow));
-        alpha *= density * density * terrain;
+        alpha *= density * density * smoke_transmission(uv);
     }
     gl_FragColor = vec4(u_rg, u_b_intensity.x, alpha);
 }
@@ -964,6 +1010,89 @@ constexpr char shake_fragment[] = R"GLSL(
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     gl_FragColor = vec4(frame_rgb(world_uv()), 1.0);
+}
+)GLSL";
+
+constexpr char bloom_extract_fragment[] = R"GLSL(
+uniform COORD vec2 u_step;
+vec3 emissive(COORD vec2 pos) {
+    COORD vec2 half_texel = 0.5 / u_clip_size;
+    COORD vec2 screen = clamp(pos, half_texel, 1.0 - half_texel);
+    if (texture2D(u_mask, screen).r < 0.5) return vec3(0.0);
+    COORD vec2 world = world_uv_at(screen);
+    vec2 fog = scene_fog(world);
+    if (fog.y >= 0.95) return vec3(0.0);
+    vec3 c = frame_rgb(world);
+    float peak = max(c.r, max(c.g, c.b));
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float saturation = (peak - min(c.r, min(c.g, c.b))) / max(peak, 0.001);
+    float threshold = mix(0.94, 0.84, saturation);
+    // Require genuinely bright, colorful emissives so snow, sand, and team armor stay crisp.
+    float weight = smoothstep(threshold, threshold + 0.14, peak) *
+                   smoothstep(0.48, 0.72, luma) *
+                   smoothstep(0.20, 0.45, saturation);
+    return c * (weight * (1.0 - fog.y) * (1.0 - 0.85 * fog.x));
+}
+void main() {
+    vec3 a = emissive(v_uv + vec2(-u_step.x, -u_step.y));
+    vec3 b = emissive(v_uv + vec2( u_step.x, -u_step.y));
+    vec3 c = emissive(v_uv + vec2(-u_step.x,  u_step.y));
+    vec3 d = emissive(v_uv + vec2( u_step.x,  u_step.y));
+    gl_FragColor = vec4(mix((a + b + c + d) * 0.25, max(max(a, b), max(c, d)), 0.15), 1.0);
+}
+)GLSL";
+
+constexpr char bloom_blur_fragment[] = R"GLSL(
+uniform sampler2D u_bloom;
+uniform COORD vec2 u_step;
+void main() {
+    vec3 c = texture2D(u_bloom, v_uv).rgb * 0.375;
+    c += (texture2D(u_bloom, v_uv - u_step).rgb + texture2D(u_bloom, v_uv + u_step).rgb) * 0.25;
+    c += (texture2D(u_bloom, v_uv - 2.0 * u_step).rgb + texture2D(u_bloom, v_uv + 2.0 * u_step).rgb) * 0.0625;
+    gl_FragColor = vec4(c, 1.0);
+}
+)GLSL";
+
+constexpr char bloom_composite_fragment[] = R"GLSL(
+uniform sampler2D u_bloom;
+void main() {
+    if (texture2D(u_mask, v_uv).r < 0.5) discard;
+    vec2 fog = scene_fog(world_uv());
+    if (fog.y >= 0.95) discard;
+    gl_FragColor = vec4(texture2D(u_bloom, v_uv).rgb * (0.18 * (1.0 - fog.y)), 0.0);
+}
+)GLSL";
+
+constexpr char trail_vertex[] = R"GLSL(
+attribute COORD vec4 a_position;
+attribute vec4 a_color;
+attribute float a_side;
+uniform COORD vec2 u_clip_origin, u_clip_size, u_frame_size, u_shake;
+varying COORD vec2 v_uv;
+varying vec4 v_color;
+varying float v_side;
+void main() {
+    COORD vec2 p = a_position.xy + a_position.zw + u_shake * u_clip_size;
+    v_uv = p / u_clip_size;
+    v_color = a_color;
+    v_side = a_side;
+    gl_Position = vec4(((p + u_clip_origin) / u_frame_size) * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
+}
+)GLSL";
+
+constexpr char trail_fragment[] = R"GLSL(
+varying vec4 v_color;
+varying float v_side;
+uniform int u_additive;
+void main() {
+    if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThanEqual(v_uv, vec2(1.0))) ||
+        texture2D(u_mask, v_uv).r < 0.5) discard;
+    COORD vec2 world = world_uv();
+    vec2 fog = scene_fog(world);
+    if (fog.y >= 0.95) discard;
+    float alpha = v_color.a * max(0.0, 1.0 - abs(v_side)) * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
+    if (u_additive == 0) alpha *= smoke_transmission(world);
+    gl_FragColor = vec4(v_color.rgb, alpha);
 }
 )GLSL";
 
@@ -1015,6 +1144,173 @@ GLuint make_overlay_program(const OverlayApi& api, const char* vertex_source, co
     return 0;
 }
 
+struct OverlayPass {
+    GLuint program{};
+    GLint position{}, uv{}, clip_size{}, shake{}, clip_origin{}, frame_size{}, fog_origin{}, fog_size{}, indexed{}, step{};
+
+    bool prepare(const OverlayApi& api, const char* vertex, const char* fragment, std::string& error) {
+        program = make_overlay_program(api, vertex, fragment, error);
+        if (!program) return false;
+        const auto location = [&](const char* name) { return api.glGetUniformLocation(program, name); };
+        position = api.glGetAttribLocation(program, "a_position");
+        uv = api.glGetAttribLocation(program, "a_uv");
+        clip_size = location("u_clip_size");
+        shake = location("u_shake");
+        clip_origin = location("u_clip_origin");
+        frame_size = location("u_frame_size");
+        fog_origin = location("u_fog_origin");
+        fog_size = location("u_fog_size");
+        indexed = location("u_indexed");
+        step = location("u_step");
+        api.glUseProgram(program);
+        api.glUniform1i(location("u_frame"), 0);
+        api.glUniform1i(location("u_mask"), 1);
+        api.glUniform1i(location("u_fog"), 2);
+        api.glUniform1i(location("u_palette"), 4);
+        api.glUniform1i(location("u_bloom"), 6);
+        api.glUseProgram(0);
+        return true;
+    }
+
+    void use(const OverlayApi& api, const EnhancedOverlay& overlay, int width, int height,
+             float shift_x, float shift_y, bool is_indexed) const {
+        api.glUseProgram(program);
+        api.glUniform2f(clip_size, static_cast<float>(overlay.clip.w), static_cast<float>(overlay.clip.h));
+        api.glUniform2f(shake, shift_x, shift_y);
+        api.glUniform2f(clip_origin, static_cast<float>(overlay.clip.x), static_cast<float>(overlay.clip.y));
+        api.glUniform2f(frame_size, static_cast<float>(width), static_cast<float>(height));
+        api.glUniform2f(fog_origin, static_cast<float>(overlay.fog_origin.x), static_cast<float>(overlay.fog_origin.y));
+        api.glUniform2f(fog_size, static_cast<float>(overlay.fog_width), static_cast<float>(overlay.fog_height));
+        api.glUniform1i(indexed, is_indexed);
+    }
+
+    void quad(const OverlayApi& api, const GLfloat* positions, const GLfloat* uv_data) const {
+        api.glEnableVertexAttribArray(position);
+        api.glEnableVertexAttribArray(uv);
+        api.glVertexAttribPointer(position, 2, GL_FLOAT, GL_FALSE, 0, positions);
+        api.glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, 0, uv_data);
+        api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        api.glDisableVertexAttribArray(position);
+        api.glDisableVertexAttribArray(uv);
+    }
+};
+
+struct Bloom {
+    OverlayPass extract, blur, composite;
+    FramebufferApi framebuffer_api;
+    std::array<GLuint, 2> targets{}, textures{};
+    int width{}, height{};
+    bool disabled{};
+
+    void release_targets(const OverlayApi& api) {
+        if (targets[0] || targets[1]) framebuffer_api.glDeleteFramebuffers(2, targets.data());
+        if (textures[0] || textures[1]) api.glDeleteTextures(2, textures.data());
+        targets = {};
+        textures = {};
+        width = height = 0;
+    }
+
+    void prepare(const OverlayApi& api, int clip_width, int clip_height) {
+        if (disabled) return;
+        const auto& fb = framebuffer_api;
+        if (!extract.program && !framebuffer_api.load()) {
+            disabled = true;
+            return;
+        }
+        if (!extract.program) {
+            std::string error;
+            if (!extract.prepare(api, overlay_vertex, bloom_extract_fragment, error) ||
+                !blur.prepare(api, overlay_vertex, bloom_blur_fragment, error) ||
+                !composite.prepare(api, overlay_vertex, bloom_composite_fragment, error)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Enhanced bloom disabled: %s", error.c_str());
+                disabled = true;
+                return;
+            }
+        }
+        const int w = std::max(1, clip_width / 4), h = std::max(1, clip_height / 4);
+        if (width == w && height == h) return;
+        release_targets(api);
+        GLint previous{};
+        api.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+        api.glGenTextures(2, textures.data());
+        fb.glGenFramebuffers(2, targets.data());
+        api.glActiveTexture(GL_TEXTURE6);
+        bool complete = true;
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            if (!targets[i] || !textures[i]) {
+                complete = false;
+                break;
+            }
+            api.glBindTexture(GL_TEXTURE_2D, textures[i]);
+            api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            api.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            api.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            fb.glBindFramebuffer(GL_FRAMEBUFFER, targets[i]);
+            fb.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
+            if (fb.glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                complete = false;
+                break;
+            }
+        }
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
+        api.glBindTexture(GL_TEXTURE_2D, 0);
+        api.glActiveTexture(GL_TEXTURE0);
+        const auto error = api.glGetError();
+        if (!complete || error != GL_NO_ERROR) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Enhanced bloom disabled: quarter-resolution framebuffer unavailable");
+            release_targets(api);
+            disabled = true;
+            return;
+        }
+        width = w;
+        height = h;
+    }
+
+    void draw(const OverlayApi& api, const EnhancedOverlay& overlay, int frame_w, int frame_h,
+              float u_shift, float v_shift, bool indexed, bool shaking,
+              const GLfloat* positions, const GLfloat* uv) const {
+        const auto& fb = framebuffer_api;
+        // Store gameplay row zero in texture row zero, not at the top of the FBO.
+        constexpr GLfloat fbo_quad[]{-1, -1, -1, 1, 1, -1, 1, 1};
+        GLint previous{};
+        GLint viewport[4]{};
+        api.glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+        api.glGetIntegerv(GL_VIEWPORT, viewport);
+        if (shaking) api.glDisable(GL_SCISSOR_TEST);
+        api.glDisable(GL_BLEND);
+        api.glActiveTexture(GL_TEXTURE6);
+        api.glViewport(0, 0, width, height);
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, targets[0]);
+        extract.use(api, overlay, frame_w, frame_h, u_shift, v_shift, indexed);
+        api.glUniform2f(extract.step, .25f / width, .25f / height);
+        extract.quad(api, fbo_quad, uv);
+
+        api.glUseProgram(blur.program);
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, targets[1]);
+        api.glBindTexture(GL_TEXTURE_2D, textures[0]);
+        api.glUniform2f(blur.step, 1.f / width, 0.f);
+        blur.quad(api, fbo_quad, uv);
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, targets[0]);
+        api.glBindTexture(GL_TEXTURE_2D, textures[1]);
+        api.glUniform2f(blur.step, 0.f, 1.f / height);
+        blur.quad(api, fbo_quad, uv);
+
+        fb.glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
+        api.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        if (shaking) api.glEnable(GL_SCISSOR_TEST);
+        api.glEnable(GL_BLEND);
+        api.glBlendFunc(GL_ONE, GL_ONE);
+        api.glBindTexture(GL_TEXTURE_2D, textures[0]);
+        composite.use(api, overlay, frame_w, frame_h, u_shift, v_shift, indexed);
+        composite.quad(api, positions, uv);
+        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        api.glBindTexture(GL_TEXTURE_2D, 0);
+        api.glActiveTexture(GL_TEXTURE3);
+    }
+};
+
 } // namespace
 
 struct OverlayResources {
@@ -1025,6 +1321,9 @@ struct OverlayResources {
     GLuint noise{};
     GLint position{}, uv{}, shake_offset{};
     std::array<GLint, overlay_uniform_names.size()> uniforms{};
+    Bloom bloom;
+    OverlayPass trail;
+    GLint trail_color{}, trail_side{}, trail_additive{};
     struct {
         GLuint program{};
         GLint position{}, uv{}, radial{}, clip_size{}, fog_origin{}, fog_size{}, rg{}, b_intensity{};
@@ -1129,6 +1428,13 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
 #endif
         api.glUseProgram(0);
     }
+    if (!overlay.trails.empty() && !overlay_->trail.program) {
+        auto& trail = overlay_->trail;
+        if (!trail.prepare(api, trail_vertex, trail_fragment, error)) return fail();
+        overlay_->trail_color = api.glGetAttribLocation(trail.program, "a_color");
+        overlay_->trail_side = api.glGetAttribLocation(trail.program, "a_side");
+        overlay_->trail_additive = api.glGetUniformLocation(trail.program, "u_additive");
+    }
     if (!overlay_->noise) {
         const auto texels = make_overlay_noise();
         api.glGenTextures(1, &overlay_->noise);
@@ -1171,6 +1477,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         error = "Could not allocate enhanced overlay textures";
         return fail();
     }
+    if (overlay.gameplay) overlay_->bloom.prepare(api, overlay.clip.w, overlay.clip.h);
     return true;
 }
 
@@ -1226,12 +1533,15 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     }
     const float shake_x = shaking ? shake.x : 0.f, shake_y = shaking ? shake.y : 0.f;
     const float u_shift = shake_x / clip.w, v_shift = shake_y / clip.h;
-    const bool sample_frame = shaking || !overlay.smoke.empty();
-#ifndef _WIN32
+    const bool bloom = overlay.gameplay && overlay_->bloom.width > 0;
+    const bool sample_frame = shaking || bloom || !overlay.smoke.empty() || !overlay.trails.empty();
+#ifdef _WIN32
+    constexpr bool indexed = false;
+#else
     const bool indexed = frame_format_ == FrameFormat::Indexed8;
 #endif
     if (sample_frame) {
-        // Smoke and shake both read the existing, unmodified frame.
+        // All effects sample the existing frame without changing its upload format.
         api.glActiveTexture(GL_TEXTURE0);
         api.glBindTexture(GL_TEXTURE_2D, texture_);
 #ifndef _WIN32
@@ -1299,6 +1609,33 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     api.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     api.glDisableVertexAttribArray(overlay_->position);
     api.glDisableVertexAttribArray(overlay_->uv);
+    const auto draw_trails = [&](bool additive) {
+        if (!std::ranges::any_of(overlay.trails, [&](const TrailRibbon& ribbon) {
+                return ribbon.additive == additive && ribbon.vertices.size() >= 4;
+            })) return;
+        const auto& trail = overlay_->trail;
+        trail.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
+        api.glUniform1i(overlay_->trail_additive, additive);
+        api.glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+        const auto color = overlay_->trail_color, side = overlay_->trail_side;
+        api.glEnableVertexAttribArray(trail.position);
+        api.glEnableVertexAttribArray(color);
+        api.glEnableVertexAttribArray(side);
+        for (const auto& ribbon : overlay.trails) {
+            if (ribbon.additive != additive || ribbon.vertices.size() < 4) continue;
+            const auto& first = ribbon.vertices.front();
+            constexpr auto stride = static_cast<GLsizei>(sizeof(TrailVertex));
+            api.glVertexAttribPointer(trail.position, 4, GL_FLOAT, GL_FALSE, stride, &first.x);
+            api.glVertexAttribPointer(color, 4, GL_FLOAT, GL_FALSE, stride, &first.r);
+            api.glVertexAttribPointer(side, 1, GL_FLOAT, GL_FALSE, stride, &first.side);
+            api.glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(ribbon.vertices.size()));
+        }
+        api.glDisableVertexAttribArray(trail.position);
+        api.glDisableVertexAttribArray(color);
+        api.glDisableVertexAttribArray(side);
+        api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    };
+    draw_trails(false);
     if (!overlay.lights.empty() || !overlay.smoke.empty()) {
         // Smoke and lights share clipped radial geometry and fog/UI masking.
         const auto& lights = overlay_->lights;
@@ -1358,6 +1695,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(lights.radial);
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
+    draw_trails(true);
+    if (bloom) overlay_->bloom.draw(api, overlay, width_, height_, u_shift, v_shift, indexed, shaking, positions, uv);
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);
     api.glUseProgram(0);
@@ -1401,14 +1740,16 @@ void Presenter::ReleaseOverlay(bool context_current) noexcept {
     if (overlay_ && context_current) {
         ReleaseOverlayTextures();
 #ifdef _WIN32
-        if (overlay_->program) overlay_->api.glDeleteProgram(overlay_->program);
-        if (overlay_->lights.program) overlay_->api.glDeleteProgram(overlay_->lights.program);
-        if (overlay_->shake.program) overlay_->api.glDeleteProgram(overlay_->shake.program);
+        const auto& api = overlay_->api;
 #else
-        if (overlay_->program) gles_->glDeleteProgram(overlay_->program);
-        if (overlay_->lights.program) gles_->glDeleteProgram(overlay_->lights.program);
-        if (overlay_->shake.program) gles_->glDeleteProgram(overlay_->shake.program);
+        const auto& api = *gles_;
 #endif
+        auto& bloom = overlay_->bloom;
+        bloom.release_targets(api);
+        for (const auto program : {overlay_->program, overlay_->lights.program, overlay_->shake.program,
+                                   overlay_->trail.program, bloom.extract.program, bloom.blur.program,
+                                   bloom.composite.program})
+            if (program) api.glDeleteProgram(program);
     }
     delete overlay_;
     overlay_ = nullptr;

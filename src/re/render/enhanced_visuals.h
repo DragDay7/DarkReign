@@ -179,6 +179,9 @@ struct ProjectileGlow {
 };
 std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std::string_view anim_name);
 
+enum class TrailKind { None, Smoke, FierySmoke, Energy };
+TrailKind projectile_trail(std::string_view weapon_name, std::string_view anim_name);
+
 struct LightPulse {
     Light light;
     double start{}, duration{};

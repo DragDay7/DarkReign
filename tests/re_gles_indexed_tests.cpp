@@ -14,6 +14,7 @@
 #include <SDL_opengles2.h>
 #undef SDL_USE_BUILTIN_OPENGL_DEFINITIONS
 #include "world_shake_fixture.h"
+#include "bloom_trail_fixture.h"
 #include <dlfcn.h>
 
 #include <algorithm>
@@ -85,6 +86,7 @@ void test_indexed(HWND__* window) {
     std::array<PALETTEENTRY, 256> palette{};
     palette[0] = {35, 57, 91, 0};
     palette[1] = {175, 89, 15, 0};
+    palette[126] = {35, 75, 105, 0};
     palette[127] = {21, 107, 219, 0};
     palette[255] = {81, 163, 63, 0};
     const auto pack = [&](int index, int brightness) {
@@ -141,13 +143,14 @@ void test_indexed(HWND__* window) {
     require(!visuals::has_composite_frame(), "Gameplay capture survived presentation");
 
     // Exercise the real gameplay capture and light program over Indexed8.
+    constexpr std::uint8_t terrain_index = 126;
     map_width() = map_height() = 32;
     const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
     fog_visibility_enabled = fog_shroud_enabled = 0;
     require(Video_LockOffScreen() == 0, "Point light frame lock failed");
     world = Video_OffScreenPtr();
     bitmap.pixels = world;
-    std::fill_n(world, width * height, std::uint8_t{127});
+    std::fill_n(world, width * height, terrain_index);
     const GRAPH_CLIP_RECT light_clip{0, 0, 240, 144};
     visuals::record_sky({}, 0, 0, map_width() * 24, map_height() * 24, 0.);
     visuals::record_gameplay(0);
@@ -159,8 +162,8 @@ void test_indexed(HWND__* window) {
     require(Video_UnlockOffScreen() == 0 && Video_BlitOffScreen() == 0 && Video_FlipPages() == 0,
             "Point light frame flip failed");
     const auto lit = frame.pixels[0];
-    require(((lit >> 16U) & 255U) > ((pack(127, 5) >> 16U) & 255U) + 32, "Point light was not additive");
-    expect(seq, {lit, pack(1, 5), pack(127, 5), pack(127, 5)}, 1, GL_NEAREST);
+    require(((lit >> 16U) & 255U) > ((pack(terrain_index, 5) >> 16U) & 255U) + 32, "Point light was not additive");
+    expect(seq, {lit, pack(1, 5), pack(terrain_index, 5), pack(terrain_index, 5)}, 1, GL_NEAREST);
 
     SetEnhancedVisuals(false);
     SetEnhancedVisuals(true);
@@ -171,7 +174,7 @@ void test_indexed(HWND__* window) {
     const auto effects = [&](double seconds) {
         require(Video_LockOffScreen() == 0, "Water/smoke frame lock failed");
         bitmap.pixels = Video_OffScreenPtr();
-        std::fill_n(bitmap.pixels, width * height, std::uint8_t{127});
+        std::fill_n(bitmap.pixels, width * height, terrain_index);
         visuals::record_sky({}, 0, 0, map_width() * 24, map_height() * 24, seconds);
         visuals::record_gameplay(0);
         visuals::capture_world(bitmap, light_clip);
@@ -179,7 +182,7 @@ void test_indexed(HWND__* window) {
         const auto previous = frame.sequence;
         require(Video_UnlockOffScreen() == 0 && Video_BlitOffScreen() == 0 && Video_FlipPages() == 0,
                 "Water/smoke frame flip failed");
-        expect(previous, {frame.pixels[0], pack(1, 5), pack(127, 5), pack(127, 5)}, 1, GL_NEAREST);
+        expect(previous, {frame.pixels[0], pack(1, 5), pack(terrain_index, 5), pack(terrain_index, 5)}, 1, GL_NEAREST);
         return frame.pixels[0];
     };
     const auto first_wave = effects(0.);
@@ -190,7 +193,7 @@ void test_indexed(HWND__* window) {
         animated |= color != first_wave;
         peak_green = std::max(peak_green, (color >> 8U) & 255U);
     }
-    require(animated && peak_green >= ((pack(127, 5) >> 8U) & 255U) + 2,
+    require(animated && peak_green >= ((pack(terrain_index, 5) >> 8U) & 255U) + 2,
             "Water did not animate with a visible crest over Indexed8");
     Line_Closedown();
     frame.points = {{{2, 100}, {215, 100}, {2, 380}, {215, 380}}};
@@ -305,6 +308,8 @@ void test_shader_filters() {
     for (const auto format : {FrameFormat::Indexed8, FrameFormat::Rgba})
         require(world_shake_fixture::verify(context.presenter, format, h, read, gl_error),
                 "World shake changed the UI or did not move the gameplay layers together");
+    require(bloom_trail_fixture::verify(context.presenter, FrameFormat::Indexed8, h, read, gl_error),
+            "Indexed bloom or projectile trail readback failed");
 
     // Use a low palette index for bright fire and a high index for terrain.
     // Reading the raw index as luminance would give exactly the wrong result.

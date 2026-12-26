@@ -12,6 +12,7 @@
 #pragma warning(pop)
 
 #include "world_shake_fixture.h"
+#include "bloom_trail_fixture.h"
 
 #include <algorithm>
 #include <array>
@@ -334,6 +335,7 @@ bool Readback(bool& core_available) {
     REQUIRE(ShaderReadback(context, h));
     REQUIRE(OverlayReadback(context, h));
     REQUIRE(world_shake_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
+    REQUIRE(bloom_trail_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());
