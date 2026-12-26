@@ -1560,12 +1560,9 @@ struct DetonationLayer {
 
 struct Detonations {
     // Reserve the entire original building budget. A vehicle burst can never overwrite it.
-    static constexpr std::size_t vehicle_capacity = 8, damage_haze_capacity = 8;
+    static constexpr std::size_t vehicle_capacity = 8;
     DetonationLayer<video_gl::blast_capacity - vehicle_capacity, 64> buildings;
     DetonationLayer<vehicle_capacity, 36> vehicles;
-    std::array<video_gl::BlastQuad, damage_haze_capacity> damage_hazes{};
-    std::size_t damage_haze_count{};
-    int damage_haze_viewer = -1;
     std::array<video_gl::BlastQuad, video_gl::blast_capacity> quads{};
     std::array<std::array<video_gl::TrailVertex, 4>, destruction_debris_draw_cap> streaks{};
     std::array<video_gl::TrailRibbon, destruction_debris_draw_cap> ribbons{};
@@ -1591,14 +1588,10 @@ struct Detonations {
                                   age, blast.seed, blast.kind, blast.intensity};
             }
         };
-        collect_layer(buildings, false);
-        collect_layer(vehicles, false);
-        if (damage_haze_viewer == viewer) {
-            for (std::size_t i = 0; i < damage_haze_count && count < quads.size(); ++i)
-                quads[count++] = damage_hazes[i];
+        for (const bool domes : {false, true}) {
+            collect_layer(buildings, domes);
+            collect_layer(vehicles, domes);
         }
-        collect_layer(buildings, true);
-        collect_layer(vehicles, true);
         return {quads.data(), count};
     }
 
@@ -1807,7 +1800,7 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
         vehicles = {};
     }
     ++frame;
-    struct DamageCandidate { EmitterKey key; Point center; float half_w, half_h, hp, distance; bool is_building; };
+    struct DamageCandidate { EmitterKey key; Point center; float hp, distance; };
     struct VehicleCandidate {
         VehicleHistory* history;
         EmitterKey key;
@@ -1825,17 +1818,14 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
     const auto candidate = [&](const SpriteBounds& bounds) {
         return intersects(bounds.center, 0.f, view) && visible(bounds.center.x, bounds.center.y, viewer);
     };
-    const auto damage = [&](EmitterKey key, Point center, float half_w, float half_h,
-                            int hp, int maximum, bool is_building) {
-        shortlist(damage_candidates, damage_count,
-                  {key, center, half_w, half_h, static_cast<float>(hp) / maximum, distance(center), is_building},
+    const auto damage = [&](EmitterKey key, Point center, int hp, int maximum) {
+        shortlist(damage_candidates, damage_count, {key, center, static_cast<float>(hp) / maximum, distance(center)},
                   [](const auto& a, const auto& b) { return a.hp < b.hp || (a.hp == b.hp && a.distance < b.distance); });
     };
     for (const auto* building = building_head(); building; building = building->next) {
         if (!building->type || building->hp <= 0 || building->hp * 2LL >= building->type->max_hp) continue;
         if (const auto bounds = building_sprite_bounds(*building, true); bounds && candidate(*bounds))
-            damage({building, building->id}, bounds->center, bounds->half_w, bounds->half_h,
-                   building->hp, building->type->max_hp, true);
+            damage({building, building->id}, bounds->center, building->hp, building->type->max_hp);
     }
     for (const auto& player : teams()) {
         for (const auto* unit = player.unit_head; unit; unit = unit->next) {
@@ -1850,7 +1840,7 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
             const auto center = bounds->center;
             // Stock infantry mass is 1; vehicle-class mass starts at 10.
             if (unit->type->mass >= 10 && unit->hp * 2LL < unit->type->max_hp)
-                damage({unit, unit->id}, center, bounds->half_w, bounds->half_h, unit->hp, unit->type->max_hp, false);
+                damage({unit, unit->id}, center, unit->hp, unit->type->max_hp);
             if (!moves_on_surface) continue;
             const EmitterKey key{unit, unit->id};
             const auto position = motion::position(element);
@@ -1871,26 +1861,12 @@ void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
     }
     const auto previous = damaged;
     damaged = {};
-    detonations.damage_haze_count = 0;
-    detonations.damage_haze_viewer = viewer;
     for (std::size_t i = 0; i < damage_count; ++i) {
         const auto& target = damage_candidates[i];
         auto& emitter = damaged[i];
         const auto found = std::ranges::find(previous, target.key, &DamageEmitter::key);
         emitter = found == previous.end() ? DamageEmitter{target.key} : *found;
         const float phase = weather_sample(static_cast<std::uint32_t>(target.key.id));
-        if (target.is_building && detonations.damage_haze_count < Detonations::damage_haze_capacity) {
-            const float severity = std::clamp((.5f - target.hp) * 2.f, 0.f, 1.f);
-            const float rx = std::clamp(target.half_w * .85f, 10.f, 34.f);
-            const float ry = rx * 1.25f;
-            const Point origin{target.center.x, target.center.y - std::max(6.f, target.half_h * .55f)};
-            if (intersects(origin, rx, ry, view)) {
-                const float scroll = static_cast<float>(std::fmod(now * .55 + phase, 1.));
-                detonations.damage_hazes[detonations.damage_haze_count++] = {
-                    origin.x - view.x, origin.y - view.y, rx, ry, 0.f, scroll,
-                    video_gl::BlastQuad::HeatHaze, std::lerp(.50f, .95f, severity)};
-            }
-        }
         if (now >= emitter.smoke_at) {
             damage_smoke(target.center, 6.f, .19f, now, viewer);
             emitter.smoke_at = now + .65 + .45 * phase;

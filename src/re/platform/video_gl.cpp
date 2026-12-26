@@ -1129,9 +1129,9 @@ void main() {
         return;
     }
     if (v_blast.z > 0.5) { // Shockwave or VortexShockwave (pure refraction)
-        if (d >= 0.90 || d <= 0.45) discard;
+        if (d >= 1.125 || d <= 0.56) discard;
         float noise = texture2D(u_noise, radial * 0.44 + phase).r;
-        float band = smoothstep(0.45, 0.65, d) * (1.0 - smoothstep(0.75, 0.90, d));
+        float band = smoothstep(0.56, 0.81, d) * (1.0 - smoothstep(0.94, 1.125, d));
         band *= mix(0.85, 1.0, noise);
         COORD vec2 dir = normalize(radial);
         float decay = 1.0 - smoothstep(0.0, 1.0, age);
@@ -1935,7 +1935,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             const bool dome = quad.kind == BlastQuad::Dome;
             if (refraction == dome || quad.radius_x <= 0.f || quad.radius_y <= 0.f ||
                 quad.intensity <= 0.f || quad.age < 0.f || quad.age >= 1.f) continue;
-            const float pad = dome ? 1.16f : 1.f;
+            const float pad = dome ? 1.16f : quad.kind == BlastQuad::HeatHaze ? 1.f : 1.13f;
             const float rx = quad.radius_x * pad, ry = quad.radius_y * pad;
             const float x0 = std::max(0.f, quad.x - rx + std::min(0.f, shake_x));
             const float x1 = std::min(static_cast<float>(clip.w), quad.x + rx + std::max(0.f, shake_x));

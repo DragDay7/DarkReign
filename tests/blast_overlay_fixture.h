@@ -100,26 +100,26 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     dome.age = .20f;
 
     // Place bright markers outside the refraction band so radial refraction pulls them inward.
-    paint_rect(0, 17, 7, 24, marker, 20);
-    paint_rect(41, 17, 48, 24, marker, 20);
-    paint_rect(21, 0, 28, 7, marker, 20);
+    paint_rect(0, 17, 5, 24, marker, 20);
+    paint_rect(43, 17, 48, 24, marker, 20);
+    paint_rect(21, 0, 28, 5, marker, 20);
     overlay.blasts = {&ring, 1};
-    if (!draw(pressure) || !check(at(pressure, 11, 20)[0] > base[0] + 25 &&
-                                  at(pressure, 38, 20)[0] > base[0] + 25 &&
-                                  at(pressure, 24, 11)[0] > base[0] + 15 &&
+    if (!draw(pressure) || !check(at(pressure, 8, 20)[0] > base[0] + 25 &&
+                                  at(pressure, 41, 20)[0] > base[0] + 25 &&
+                                  at(pressure, 24, 9)[0] > base[0] + 15 &&
                                   at(pressure, 24, 20) == base,
                                   "shockwave did not refract as an oval with a hollow center")) return false;
     if (!draw(changed, {view, drawable_height, 3.f, -1.f}) ||
-        !check(std::abs(at(changed, 14, 19)[0] - at(pressure, 11, 20)[0]) <= 3,
+        !check(std::abs(at(changed, 11, 19)[0] - at(pressure, 8, 20)[0]) <= 3,
                "shockwave did not follow world shake")) return false;
 
     terrain[3] = 0; // Hard fog edge at x=24 with no soft shroud.
-    mask[20 * clip.w + 11] = 0;
-    if (!draw(clipped) || !check(at(clipped, 11, 20) == base && at(clipped, 38, 20) == base,
+    mask[20 * clip.w + 8] = 0;
+    if (!draw(clipped) || !check(at(clipped, 8, 20) == base && at(clipped, 41, 20) == base,
                                  "shockwave crossed the UI mask or hard fog")) return false;
-    paint_rect(0, 17, 7, 24, color, 19);
-    paint_rect(41, 17, 48, 24, color, 19);
-    paint_rect(21, 0, 28, 7, color, 19);
+    paint_rect(0, 17, 5, 24, color, 19);
+    paint_rect(43, 17, 48, 24, color, 19);
+    paint_rect(21, 0, 28, 5, color, 19);
     overlay.blasts = {&dome, 1};
     mask[20 * clip.w + 22] = 0;
     if (!draw(clipped) || !check(at(clipped, 22, 20) == base && at(clipped, 25, 20) == base &&
