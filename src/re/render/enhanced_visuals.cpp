@@ -834,9 +834,7 @@ namespace atmosphere {
 namespace {
 
 constexpr std::size_t light_capacity = 24, projectile_capacity = 12;
-constexpr std::size_t ambient_capacity = 8;
-constexpr int water_resource = 0, power_resource = 2;
-constexpr float spring_radius = 56.f, power_plant_radius = 66.f;
+constexpr std::size_t completion_capacity = 8;
 constexpr double shake_duration = .28;
 std::array<LightPulse, light_capacity> pulses{};
 std::array<ShakeImpulse, 8> shakes{};
@@ -1122,7 +1120,7 @@ struct BuildingVisualState {
 struct Assembly {
     std::unordered_map<const BUILDING*, BuildingVisualState> tracked;
     std::array<WeldingSpark, welding_spark_capacity> sparks{};
-    std::array<LightPulse, ambient_capacity> flashes{};
+    std::array<LightPulse, completion_capacity> flashes{};
     std::size_t spark_count{}, next_flash{};
     std::uint64_t frame{};
     std::uint32_t rng = 0x79B9D2A5U;
@@ -1206,22 +1204,6 @@ bool spring_overlay(const OVERLAY& overlay) {
     return name == "water1" || name == "water2" || name == "water3";
 }
 
-bool generates_power(const BUILDING& building) {
-    // Completion enrolls resources (bit 0); power-down sets bit 1. Decoys
-    // copy the visuals but have no generation or resource supply of their own.
-    if (!building.type || building.category != 0 || building.hp <= 0 ||
-        (building.operational_flags & 3U) != 1U || (building.disable_flags & 0xFFU)) return false;
-    if (building.type->resources[power_resource].generation > 0) return true;
-    // Stock fgpp/imppp supply power from stored Taelon (SupplyResource(1 0 2 100)).
-    // The target slot has no direct generation in either definition.
-    for (std::size_t i = 0; i < std::size(building.resources); ++i) {
-        const auto& resource = building.type->resources[i];
-        if (resource.supplied == power_resource && resource.supply_scale > 0 && building.resources[i].stored > 0)
-            return true;
-    }
-    return false;
-}
-
 std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int world_y, int width, int height,
                                                    double now) {
     std::size_t count = 0;
@@ -1254,28 +1236,14 @@ std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int w
         }
     }
 
-    // Ambient glows only use leftover slots, even on a busy battlefield.
-    const auto ambient_limit = std::min(light_capacity, count + ambient_capacity);
+    // Completion flashes only use slots left over after combat lights.
     if (assembly.team == team) {
-        for (std::size_t i = 0; i < assembly.flashes.size() && count < ambient_limit; ++i) {
+        for (std::size_t i = 0; i < assembly.flashes.size() && count < light_capacity; ++i) {
             const auto& flash = assembly.flashes[(assembly.next_flash + assembly.flashes.size() - 1 - i) %
                                                  assembly.flashes.size()];
             const float intensity = flash.intensity_at(assembly.now);
             if (intensity > 0.f) emit(flash.light, intensity);
         }
-    }
-    const auto breathe = [&](const Light& light, double rate) {
-        const auto phase = rate * now + light.origin.x * .017 + light.origin.y * .013;
-        emit(light, .26f + .03f * static_cast<float>(std::sin(phase)));
-    };
-    for (const auto* building = building_head(); building && count < ambient_limit; building = building->next) {
-        if (!building->type || building->hp <= 0) continue;
-        // Water extractors are neutral. emit() tests visibility for the viewer,
-        // not ownership. Use buildings for glows so overlays can't double-light them.
-        if (building->type->resources[water_resource].generation > 0)
-            breathe({building_bounds(*building).center, spring_radius, .18f, .72f, .95f}, 1.25);
-        else if (generates_power(*building))
-            breathe({building_bounds(*building).center, power_plant_radius, 1.f, .72f, .28f}, 1.8);
     }
     return {light_quads.data(), count};
 }

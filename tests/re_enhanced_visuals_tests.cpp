@@ -1240,7 +1240,7 @@ std::array<BUILDING_TYPE, 3> stock_producer_resources(const std::filesystem::pat
     return types;
 }
 
-void check_water_smoke_and_ambient(const std::filesystem::path& build_file) {
+void check_water_smoke_and_building_lights(const std::filesystem::path& build_file) {
     constexpr int tiles = 8, side = tiles * 24;
     constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
     std::array<std::uint8_t, side * side> pixels{};
@@ -1292,18 +1292,9 @@ void check_water_smoke_and_ambient(const std::filesystem::path& build_file) {
     building_head() = &spring_building;
     overlay_head() = nullptr;
     const auto spring_only = capture();
-    CHECK(spring_only.lights.size() == 1 && spring_only.lights[0].x == 75.f && spring_only.lights[0].y == 78.f);
-    CHECK(spring_only.lights[0].radius == 56.f && spring_only.lights[0].b == .95f);
+    CHECK(spring_only.lights.empty());
     CHECK(water_at(spring_only, 3, 3) == 0);
-    spring_building.overlays[0] = nullptr;
-    const auto anchor_only = capture().lights;
-    CHECK(anchor_only.size() == 1 && anchor_only[0].x == 48.f && anchor_only[0].y == 48.f);
-    spring_building.overlays[0] = &spring_sprite.overlay;
     overlay_head() = &spring;
-    CHECK(capture().lights.size() == 1); // A water overlay cannot double the glow.
-    spring_building.hp = 0;
-    CHECK(capture().lights.empty());
-    spring_building.hp = 500;
 
     const auto previous_power = teams()[0].resources[2];
     const auto previous_completed = teams()[0].buildings_completed;
@@ -1321,26 +1312,18 @@ void check_water_smoke_and_ambient(const std::filesystem::path& build_file) {
         plant.overlays[0] = &plant_shadow.overlay;
         plant.overlays[1] = &plant_body.overlay;
         spring_building.next = &plant;
-        CHECK(capture().lights.size() == 1);
+        CHECK(capture().lights.empty());
         Build_CompleteConstruction(&plant);
         CHECK(plant.category == 0 && (plant.operational_flags & 3U) == 1U &&
               plant.resources[1].stored == 500 && teams()[0].resources[2].supply == previous_power.supply + 500);
-        const auto lights = capture().lights;
-        CHECK(lights.size() == 2 && lights[1].radius == 66.f && lights[1].b == .28f);
-        CHECK(lights[1].x == 134.f && lights[1].y == 87.f);
-        CHECK(lights[1].intensity >= .229f && lights[1].intensity <= .291f);
-        plant.resources[1].stored = 0;
-        CHECK(capture().lights.size() == 1);
-        plant.resources[1].stored = 500;
+        CHECK(capture().lights.empty());
         teams()[0].resources[2] = previous_power;
         teams()[0].buildings_completed = previous_completed;
     }
     auto overlay = capture();
     CHECK(water_at(overlay, 0, 0) == 255 && water_at(overlay, 6, 6) == 0);
     CHECK(water_at(overlay, 3, 3) == 255);
-    CHECK(overlay.lights.size() == 2 && overlay.lights[0].b == .95f && overlay.lights[1].b == .28f);
-    CHECK(overlay.lights[0].radius == 56.f && overlay.lights[0].intensity >= .229f &&
-          overlay.lights[0].intensity <= .291f);
+    CHECK(overlay.lights.empty());
     for (auto fog : {std::uint16_t{0}, std::uint16_t{0x8000}}) {
         low_fog_grids[0][3][3] = low_fog_grids[0][3][5] = fog;
         overlay = capture();
@@ -1349,11 +1332,6 @@ void check_water_smoke_and_ambient(const std::filesystem::path& build_file) {
         CHECK(capture().smoke.empty());
     }
     low_fog_grids[0][3][3] = low_fog_grids[0][3][5] = 0x8001;
-    plant.operational_flags = 0; // Unfinished.
-    CHECK(capture().lights.size() == 1);
-    plant.operational_flags = 3; // Powered down.
-    CHECK(capture().lights.size() == 1);
-    plant.operational_flags = 1;
 
     WEAPON_TYPE plasma{};
     std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaCannon");
@@ -1773,7 +1751,7 @@ int main(int argc, char** argv) {
     check_building_assembly();
     check_projectile_glows();
     check_projectile_trails();
-    check_water_smoke_and_ambient(assets / "dark/deftxt/Build.txt");
+    check_water_smoke_and_building_lights(assets / "dark/deftxt/Build.txt");
     check_stock_water(assets, fog_file.parent_path());
     check_weapon_blasts();
     check_blast_origins();
