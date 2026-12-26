@@ -354,24 +354,31 @@ struct Pose {
     struct Span {
         int first, last;
         std::size_t offset;
+#ifndef DARKREIGN_PORTMASTER
         bool opaque;
+#endif
     };
     struct Row {
         int y;
         std::size_t first, last;
     };
+    std::vector<Row> rows;
+    std::vector<Span> spans;
+    std::vector<std::uint8_t> indices;
+#ifndef DARKREIGN_PORTMASTER
     struct Fringe {
         LinearRgbSum foreground;
         float alpha;
     };
-    std::vector<Row> rows;
-    std::vector<Span> spans;
-    std::vector<std::uint8_t> indices;
     std::vector<Fringe> fringe;
+#endif
 
     std::size_t bytes() const {
-        return rows.capacity() * sizeof(Row) + spans.capacity() * sizeof(Span) +
-               indices.capacity() + fringe.capacity() * sizeof(Fringe);
+        auto bytes = rows.capacity() * sizeof(Row) + spans.capacity() * sizeof(Span) + indices.capacity();
+#ifndef DARKREIGN_PORTMASTER
+        bytes += fringe.capacity() * sizeof(Fringe);
+#endif
+        return bytes;
     }
 };
 
@@ -530,39 +537,66 @@ Pose bake_pose(const Cache& state, const PoseKey& key, const std::uint8_t* color
               -pad, -pad, width + pad, height + pad,
               [&](int px, int py, auto s0, auto s1, auto s2, auto s3, float u, float v) {
         const bool uniform = s0 == s1 && s0 == s2 && s0 == s3;
-        Pose::Fringe fringe{};
+#ifndef DARKREIGN_PORTMASTER
         bool opaque = uniform;
+#endif
+        float alpha = 0.f;
+        LinearRgbSum foreground{};
         std::uint8_t index{};
         if (uniform) {
             if (effect != 2) index = remap_color(s0, colors, effect);
         } else {
             const auto taps = footprint(s0, s1, s2, s3, u, v);
+#ifndef DARKREIGN_PORTMASTER
             opaque = true;
+#endif
             for (std::size_t i = 0; i < taps.samples.size(); ++i) {
                 const float weight = taps.weights[i];
                 if (weight == 0.f) continue;
                 const auto sample = taps.samples[i];
                 const bool covered = effect == 2 ? sample != 0 : static_cast<std::uint8_t>(sample) != 0;
                 if (!covered) {
+#ifndef DARKREIGN_PORTMASTER
                     opaque = false;
+#endif
                     continue;
                 }
-                fringe.alpha += weight;
-                if (effect != 2) fringe.foreground.add(remap_color(sample, colors, effect), weight);
+                alpha += weight;
+                if (effect != 2) foreground.add(remap_color(sample, colors, effect), weight);
             }
-            if (fringe.alpha == 0.f) return;
-            if (opaque && effect != 2) index = fringe.foreground.quantize();
+#ifdef DARKREIGN_PORTMASTER
+            // Bake binary coverage so cached draws never blend against terrain.
+            if (alpha < .5f) return;
+            if (effect != 2) {
+                // Preserve foreground brightness when treating partial coverage as solid.
+                const float inverse = 1.f / alpha;
+                index = LinearRgbSum{foreground.r * inverse, foreground.g * inverse,
+                                     foreground.b * inverse}.quantize();
+            }
+#else
+            if (alpha == 0.f) return;
+            if (opaque && effect != 2) index = foreground.quantize();
+#endif
         }
         if (pose.rows.empty() || pose.rows.back().y != py)
             pose.rows.push_back({py, pose.spans.size(), pose.spans.size()});
         auto& row = pose.rows.back();
+#ifdef DARKREIGN_PORTMASTER
+        if (row.first == row.last || pose.spans.back().last != px) {
+            pose.spans.push_back({px, px, pose.indices.size()});
+            ++row.last;
+        }
+        ++pose.spans.back().last;
+        pose.indices.push_back(index);
+#else
         if (row.first == row.last || pose.spans.back().last != px || pose.spans.back().opaque != opaque) {
             pose.spans.push_back({px, px, opaque ? pose.indices.size() : pose.fringe.size(), opaque});
             ++row.last;
         }
         ++pose.spans.back().last;
         if (opaque) pose.indices.push_back(index);
-        else pose.fringe.push_back(fringe);
+        else pose.fringe.push_back({foreground, alpha});
+#endif
     });
     return pose;
 }
@@ -580,13 +614,8 @@ void blit_pose(const Pose& pose, TILE_BITMAP* dest, const std::uint8_t* colors, 
             if (start >= end) continue;
             auto* out = output_row + start;
             const auto offset = span.offset + (start - x - span.first);
-            if (span.opaque) {
-                if (effect == 2) {
-                    for (int px = start; px < end; ++px, ++out) *out = colors[*out];
-                } else {
-                    std::memcpy(out, pose.indices.data() + offset, end - start);
-                }
-            } else {
+#ifndef DARKREIGN_PORTMASTER
+            if (!span.opaque) {
                 const auto* fringe = pose.fringe.data() + offset;
                 for (int px = start; px < end; ++px, ++out, ++fringe) {
                     auto rgb = fringe->foreground;
@@ -594,6 +623,13 @@ void blit_pose(const Pose& pose, TILE_BITMAP* dest, const std::uint8_t* colors, 
                     rgb.add(*out, std::max(0.f, 1.f - fringe->alpha));
                     *out = rgb.quantize();
                 }
+                continue;
+            }
+#endif
+            if (effect == 2) {
+                for (int px = start; px < end; ++px, ++out) *out = colors[*out];
+            } else {
+                std::memcpy(out, pose.indices.data() + offset, end - start);
             }
         }
     }

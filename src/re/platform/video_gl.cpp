@@ -636,7 +636,7 @@ void Presenter::ReleaseFrame() {
 }
 
 bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_height, std::string* error,
-                     const FrameEffects& effects) {
+                     [[maybe_unused]] const FrameEffects& effects) {
     if (!gles_ || !texture_ || !argb || frame_format_ != FrameFormat::Rgba || viewport.w <= 0 || viewport.h <= 0 ||
         SDL_GL_GetCurrentContext() != context_) {
         if (error) *error = "GLES frame or current context is unavailable";
@@ -647,12 +647,15 @@ bool Presenter::Draw(const std::uint32_t* argb, Viewport viewport, int drawable_
     api.glBindTexture(GL_TEXTURE_2D, texture_);
     api.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, argb);
+#ifndef DARKREIGN_PORTMASTER
     RenderBloom(effects, nullptr);
+#endif
     return DrawGlesFrame(viewport, drawable_height, FrameFormat::Rgba, error);
 }
 
 bool Presenter::DrawIndexed(const std::uint8_t* indices, const std::uint32_t* palette_argb, bool palette_dirty,
-                            Viewport viewport, int drawable_height, std::string* error, const FrameEffects& effects) {
+                            Viewport viewport, int drawable_height, std::string* error,
+                            [[maybe_unused]] const FrameEffects& effects) {
     if (!gles_ || !texture_ || !palette_texture_ || !indexed_program_ || !indices || !palette_argb ||
         frame_format_ != FrameFormat::Indexed8 || viewport.w <= 0 || viewport.h <= 0 ||
         SDL_GL_GetCurrentContext() != context_) {
@@ -671,7 +674,9 @@ bool Presenter::DrawIndexed(const std::uint8_t* indices, const std::uint32_t* pa
     api.glBindTexture(GL_TEXTURE_2D, texture_);
     api.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     api.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_LUMINANCE, GL_UNSIGNED_BYTE, indices);
+#ifndef DARKREIGN_PORTMASTER
     RenderBloom(effects, palette_argb);
+#endif
     const bool drawn = DrawGlesFrame(viewport, drawable_height, FrameFormat::Indexed8, error);
     if (upload_palette) palette_uploaded_ = drawn;
     return drawn;
@@ -760,6 +765,7 @@ struct OverlayApi {
 using OverlayApi = GlesFunctions;
 #endif
 
+#ifndef DARKREIGN_PORTMASTER
 #define BLOOM_FBO_FUNCTIONS(X) \
     X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer) \
     X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D) \
@@ -796,6 +802,7 @@ struct FramebufferApi {
     }
 };
 #undef BLOOM_FBO_FUNCTIONS
+#endif
 
 constexpr int noise_size = 128, noise_period = 8;
 
@@ -917,8 +924,14 @@ float smoke_transmission(COORD vec2 uv) {
 
 constexpr char overlay_fragment[] = R"GLSL(
 uniform sampler2D u_noise, u_water;
+)GLSL"
+#ifndef DARKREIGN_PORTMASTER
+R"GLSL(
 uniform sampler2D u_bloom;
 uniform int u_bloom_active;
+)GLSL"
+#endif
+R"GLSL(
 uniform COORD vec2 u_inv_noise_period;
 uniform COORD vec2 u_world, u_map, u_sky_min, u_sky_max;
 uniform COORD vec2 u_cloud_broad, u_cloud_detail, u_mist_broad, u_mist_detail;
@@ -961,22 +974,33 @@ void main() {
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
         float water = texture2D(u_water, (p - u_water_origin) / (24.0 * u_water_size)).r;
         if (water > 0.05) {
-            float a = texture2D(u_noise, noise_p / vec2(67.0, 28.0) + u_wave_a).r;
+            float a = texture2D(u_noise, noise_p / vec2(58.0, 38.0) + u_wave_a).r;
             float b = texture2D(u_noise, noise_p / vec2(39.0, 53.0) + u_wave_b).a;
             float wave = 0.6 * a + 0.4 * b;
             float sun = (1.0 - cloud) * (1.0 - fog.x) * (1.0 - fog.y);
             float ripple = smoothstep(0.45, 0.66, wave);
-            float glint = smoothstep(0.58, 0.75, wave);
-            float shimmer = smoothstep(0.05, 0.95, water) * sun * (0.045 * ripple + 0.14 * glint);
+            float glint = smoothstep(0.70, 0.86, wave);
+            float shimmer = smoothstep(0.05, 0.95, water) * sun * (0.045 * ripple + 0.065 * glint);
             rgb = mix(rgb, mix(vec3(0.34, 0.62, 0.76), vec3(0.78, 0.91, 0.99), glint), shimmer);
             alpha += (1.0 - alpha) * shimmer;
         }
     }
+)GLSL"
+#ifdef DARKREIGN_PORTMASTER
+R"GLSL(
+    if (alpha <= 0.0) discard;
+    gl_FragColor = vec4(rgb, alpha);
+)GLSL"
+#else
+R"GLSL(
     vec3 bloom = vec3(0.0);
     if (u_bloom_active != 0 && fog.y < 0.95)
         bloom = texture2D(u_bloom, v_uv).rgb * (0.26 * (1.0 - fog.y));
     if (alpha <= 0.0 && all(equal(bloom, vec3(0.0)))) discard;
     gl_FragColor = vec4(rgb + bloom, alpha);
+)GLSL"
+#endif
+R"GLSL(
 }
 )GLSL";
 
@@ -1029,6 +1053,7 @@ void main() {
 }
 )GLSL";
 
+#ifndef DARKREIGN_PORTMASTER
 constexpr char bloom_extract_fragment[] = R"GLSL(
 uniform COORD vec2 u_grid;
 #ifdef OVERLAY_GLES
@@ -1101,6 +1126,8 @@ void main() {
     gl_FragColor = vec4(c, 1.0);
 }
 )GLSL";
+
+#endif
 
 constexpr char trail_vertex[] = R"GLSL(
 attribute COORD vec4 a_position;
@@ -1200,14 +1227,18 @@ struct OverlayPass {
         fog_origin = location("u_fog_origin");
         fog_size = location("u_fog_size");
         indexed = location("u_indexed");
+#ifndef DARKREIGN_PORTMASTER
         step = location("u_step");
+#endif
         api.glUseProgram(program);
         api.glUniform1i(location("u_frame"), 0);
         api.glUniform1i(location("u_mask"), 1);
         api.glUniform1i(location("u_fog"), 2);
         api.glUniform1i(location("u_palette"), 4);
+#ifndef DARKREIGN_PORTMASTER
         api.glUniform1i(location("u_bloom"), 6);
         api.glUniform1i(location("u_emissive"), 7);
+#endif
         api.glUseProgram(0);
         return true;
     }
@@ -1235,6 +1266,7 @@ struct OverlayPass {
     }
 };
 
+#ifndef DARKREIGN_PORTMASTER
 struct Bloom {
     OverlayPass extract, blur;
     FramebufferApi framebuffer_api;
@@ -1421,6 +1453,7 @@ struct Bloom {
     }
 };
 
+#endif
 } // namespace
 
 struct OverlayResources {
@@ -1431,9 +1464,11 @@ struct OverlayResources {
     GLuint noise{};
     GLint position{}, uv{}, shake_offset{};
     std::array<GLint, overlay_uniform_names.size()> uniforms{};
+#ifndef DARKREIGN_PORTMASTER
     Bloom bloom;
     bool bloom_ready{};
     GLint bloom_active{};
+#endif
     OverlayPass trail;
     GLint trail_color{}, trail_side{}, trail_additive{};
     struct {
@@ -1463,6 +1498,7 @@ struct OverlayResources {
     }
 };
 
+#ifndef DARKREIGN_PORTMASTER
 void Presenter::RenderBloom(const FrameEffects& effects, const std::uint32_t* palette) {
     if (!overlay_) return;
     overlay_->bloom_ready = false;
@@ -1501,6 +1537,7 @@ void Presenter::RenderBloom(const FrameEffects& effects, const std::uint32_t* pa
     api.glActiveTexture(GL_TEXTURE0);
     api.glPixelStorei(GL_UNPACK_ALIGNMENT, indexed ? 1 : 4);
 }
+#endif
 
 bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& error, bool shaking) {
     if (overlay_failed_) return false;
@@ -1527,7 +1564,9 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         overlay_->position = api.glGetAttribLocation(program, "a_position");
         overlay_->uv = api.glGetAttribLocation(program, "a_uv");
         overlay_->shake_offset = api.glGetUniformLocation(program, "u_shake");
+#ifndef DARKREIGN_PORTMASTER
         overlay_->bloom_active = api.glGetUniformLocation(program, "u_bloom_active");
+#endif
         for (std::size_t i = 0; i < overlay_uniform_names.size(); ++i)
             overlay_->uniforms[i] = api.glGetUniformLocation(program, overlay_uniform_names[i]);
         api.glUseProgram(program);
@@ -1535,7 +1574,9 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         api.glUniform1i(api.glGetUniformLocation(program, "u_fog"), 2);
         api.glUniform1i(api.glGetUniformLocation(program, "u_noise"), 3);
         api.glUniform1i(api.glGetUniformLocation(program, "u_water"), 5);
+#ifndef DARKREIGN_PORTMASTER
         api.glUniform1i(api.glGetUniformLocation(program, "u_bloom"), 6);
+#endif
         api.glUniform2f(api.glGetUniformLocation(program, "u_inv_noise_period"),
                         1.f / noise_period, 1.f / noise_period);
         api.glUseProgram(0);
@@ -1660,6 +1701,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     const float l = screen_x(static_cast<float>(clip.x)), r = screen_x(static_cast<float>(clip.x + clip.w));
     const float t = screen_y(static_cast<float>(clip.y)), b = screen_y(static_cast<float>(clip.y + clip.h));
     const GLfloat positions[]{l, t, l, b, r, t, r, b};
+#ifdef DARKREIGN_PORTMASTER
+    overlay_->upload_mask_and_fog(api, overlay);
+#else
     const bool bloom = overlay.gameplay && overlay_->bloom_ready;
     overlay_->bloom_ready = false;
     if (bloom) {
@@ -1673,6 +1717,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     } else {
         overlay_->upload_mask_and_fog(api, overlay);
     }
+#endif
     if (overlay.water) {
         api.glActiveTexture(GL_TEXTURE5);
         api.glBindTexture(GL_TEXTURE_2D, overlay_->water.id);
@@ -1739,7 +1784,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glDisableVertexAttribArray(program.uv);
     }
     api.glUseProgram(overlay_->program);
+#ifndef DARKREIGN_PORTMASTER
     api.glUniform1i(overlay_->bloom_active, bloom);
+#endif
     api.glUniform2f(overlay_->shake_offset, u_shift, v_shift);
     const auto& u = overlay_->uniforms;
     const auto vec = [&](std::size_t i, int x, int y) { set_vec2(u[i], x, y); };
@@ -1766,8 +1813,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     if (overlay.water) {
         vec(11, overlay.water_origin.x, overlay.water_origin.y);
         const double seconds = overlay.cloud_seconds, wx = overlay.world_origin.x, wy = overlay.world_origin.y;
-        phase(13, (wx + 14. * seconds) / 67., (wy - 6. * seconds) / 28.);
-        phase(14, (wx - 9. * seconds) / 39. + 21., (wy + 13. * seconds) / 53. - 34.);
+        phase(13, (wx + 5.5 * seconds) / 58., (wy - 2.5 * seconds) / 38.);
+        phase(14, (wx - 3.5 * seconds) / 39. + 21., (wy + 5.0 * seconds) / 53. - 34.);
     }
     api.glEnable(GL_BLEND);
     api.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1880,10 +1927,12 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glActiveTexture(GL_TEXTURE5);
         api.glBindTexture(GL_TEXTURE_2D, 0);
     }
+#ifndef DARKREIGN_PORTMASTER
     if (bloom) {
         api.glActiveTexture(GL_TEXTURE6);
         api.glBindTexture(GL_TEXTURE_2D, 0);
     }
+#endif
     api.glActiveTexture(GL_TEXTURE2);
     api.glBindTexture(GL_TEXTURE_2D, 0);
     api.glActiveTexture(GL_TEXTURE1);
@@ -1917,13 +1966,19 @@ void Presenter::ReleaseOverlay(bool context_current) noexcept {
 #else
         const auto& api = *gles_;
 #endif
-    auto& bloom = overlay_->bloom;
+#ifndef DARKREIGN_PORTMASTER
+        auto& bloom = overlay_->bloom;
         bloom.release_targets(api);
 #ifndef _WIN32
         if (bloom.emissive_texture) api.glDeleteTextures(1, &bloom.emissive_texture);
 #endif
+#endif
         for (const auto program : {overlay_->program, overlay_->lights.program, overlay_->shake.program,
-                                   overlay_->trail.program, bloom.extract.program, bloom.blur.program})
+                                   overlay_->trail.program,
+#ifndef DARKREIGN_PORTMASTER
+                                   bloom.extract.program, bloom.blur.program,
+#endif
+                                   })
             if (program) api.glDeleteProgram(program);
     }
     delete overlay_;
