@@ -11,7 +11,10 @@
 #include "render/graph.h"
 #include "render/sprite.h"
 
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <string_view>
 
 namespace dk {
 namespace {
@@ -180,6 +183,14 @@ void turn_off(DISPLAY_ELEMENT* element) {
     for (; element; element = element->connected_next) element->flags &= ~visible_flag;
 }
 
+struct TallFoliageCache {
+    std::array<const SPRITE*, 8> sprites{};
+    std::size_t count{};
+    int overlay_types_seen = -1;
+};
+
+TallFoliageCache tall_foliage_cache{};
+
 } // namespace
 
 DISPLAY_ELEMENT* Sortdisp_AllocDisplayElement() {
@@ -198,6 +209,7 @@ void Sortdisp_FreeList(DISPLAY_ELEMENT* head) {
 }
 
 void Sortdisp_FreeLists() {
+    tall_foliage_cache = {};
     for (auto& buckets : display_layers()) {
         for (unsigned i = 0; i < bucket_count; ++i) {
             free_list(buckets[i]);
@@ -362,7 +374,94 @@ void Sortdisp_UpdateLayer(DISPLAY_ELEMENT* element, unsigned target_layer) {
 
 namespace {
 
-void display_list(DISPLAY_ELEMENT** const* layer) {
+enum class LayerPass { All, WithoutTall, MergeTall };
+
+int sort_bottom(const DISPLAY_ELEMENT* element) {
+    int hotspot_x{}, hotspot_y{};
+    get_hotspot(element, hotspot_x, hotspot_y);
+    return add(element->y, hotspot_y);
+}
+
+bool is_tall_foliage_name(std::string_view name) {
+    if (name.size() != 5) return false;
+    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return lower(name[0]) == 't' && lower(name[1]) == 'r' && lower(name[2]) == 'e' &&
+           lower(name[3]) == 'e' && name[4] >= '1' && name[4] <= '6' && name[4] != '5';
+}
+
+void refresh_tall_foliage_cache() {
+    const int count = overlay_type_count();
+    if (tall_foliage_cache.overlay_types_seen == count) return;
+    tall_foliage_cache.count = 0;
+    for (int i = 0; i < count; ++i) {
+        const auto& type = overlay_types()[i];
+        if (!type.sprite || !is_tall_foliage_name(type.lookup_name)) continue;
+        if (tall_foliage_cache.count < tall_foliage_cache.sprites.size())
+            tall_foliage_cache.sprites[tall_foliage_cache.count++] = type.sprite;
+    }
+    tall_foliage_cache.overlay_types_seen = count;
+}
+
+bool is_tall_foliage_sprite(const SPRITE* sprite) {
+    for (std::size_t i = 0; i < tall_foliage_cache.count; ++i)
+        if (tall_foliage_cache.sprites[i] == sprite) return true;
+    return false;
+}
+
+bool tall_series(const DISPLAY_ELEMENT* head) {
+    const auto effect = render_type(head);
+    return head->sprite && !head->connected_previous && effect != 2 && effect != 7 &&
+        is_tall_foliage_sprite(head->sprite);
+}
+
+template<class Draw>
+bool draw_merged(DISPLAY_ELEMENT* const* layer3, DISPLAY_ELEMENT* const* layer2,
+                 unsigned first_bucket, unsigned last_bucket, const Draw& draw) {
+    struct Cursor {
+        DISPLAY_ELEMENT* head;
+        int bottom;
+        unsigned order;
+    };
+    // Each bucket is sorted internally, but its index uses raw Y, not the
+    // hotspot-adjusted bottom. Merge every visible stream across bucket edges.
+    std::array<Cursor, 2 * bucket_count> pending;
+    auto end = pending.begin();
+    const auto advance = [](Cursor& cursor, DISPLAY_ELEMENT* next) {
+        for (; next; next = next->next) {
+            if (!next->sprite || next->connected_previous) continue;
+            if (cursor.order < bucket_count && !tall_series(next)) continue;
+            cursor.head = next;
+            cursor.bottom = sort_bottom(next);
+            return true;
+        }
+        return false;
+    };
+    for (unsigned i = first_bucket; i <= last_bucket; ++i) {
+        end->order = i;
+        if (advance(*end, layer2[i])) ++end;
+    }
+    if (end == pending.begin()) return false;
+    for (unsigned i = first_bucket; i <= last_bucket; ++i) {
+        end->order = i + bucket_count;
+        if (advance(*end, layer3[i])) ++end;
+    }
+    const auto later = [](const Cursor& a, const Cursor& b) {
+        // Keep tall foliage behind Layer 3 on exact ties.
+        return a.bottom != b.bottom ? a.bottom > b.bottom : a.order > b.order;
+    };
+    std::make_heap(pending.begin(), end, later);
+    while (end != pending.begin()) {
+        std::pop_heap(pending.begin(), end, later);
+        auto& current = *--end;
+        auto* next = current.head->next;
+        draw(current.head);
+        if (advance(current, next)) std::push_heap(pending.begin(), ++end, later);
+    }
+    return true;
+}
+
+template<LayerPass Pass = LayerPass::All>
+void display_list(DISPLAY_ELEMENT** const* layer, DISPLAY_ELEMENT* const* trees = nullptr) {
     auto* backbuffer = Backbuf_GetBackbuffer();
     const auto* clip = clip_rect();
     const int left = clip->x;
@@ -384,35 +483,48 @@ void display_list(DISPLAY_ELEMENT** const* layer) {
     }
     if (static_cast<unsigned>(last_bucket) < static_cast<unsigned>(first_bucket)) return;
 
+    const auto draw_series = [&](DISPLAY_ELEMENT* head) {
+        for (auto* element = head; element; element = element->connected_next) {
+            if (!(element->flags & visible_flag)) continue;
+            auto* sprite = element->sprite;
+            const int world_x = element->x;
+            const int world_y = element->y;
+            const int frame_id = frame(element);
+            const int rotation = orientation(element);
+            int hotspot_x{}, hotspot_y{};
+            Sprite_Hotspot(sprite, 0, frame_id, rotation, &hotspot_x, &hotspot_y);
+            const int x = subtract(subtract(subtract(world_x, tile_origin(view_tile_x())),
+                hotspot_x), view_offset_x());
+            const int y = add(subtract(subtract(subtract(world_y, tile_origin(view_tile_y())),
+                hotspot_y), view_offset_y()), 32);
+            if (right <= x || bottom <= y) continue;
+            const int width = sprite->width;
+            const int height = sprite->height;
+            if (add(x, width) < left || add(y, height) < top) continue;
+            const int type = render_type(element);
+            const int caps = Sprite_Caps(sprite);
+            const auto* colors = Sortdisp_GetPalette(element);
+            const auto* pixels = Sprite_Pixmap(sprite, frame_id, rotation);
+            Graph_BmpRleSpriteRender(backbuffer, clip_rect(), dirty_grid(), x, y, pixels,
+                width, height, colors, caps, type);
+        }
+    };
+
+    if constexpr (Pass == LayerPass::MergeTall) {
+        if (draw_merged(*layer, trees, static_cast<unsigned>(first_bucket),
+                        static_cast<unsigned>(last_bucket), draw_series)) return;
+    }
+
     auto index = static_cast<unsigned>(first_bucket);
     auto remaining = static_cast<unsigned>(last_bucket) - index + 1U;
     do {
         for (auto* head = (*layer)[index]; head;) {
             auto* next = head->next;
             if (head->sprite && !head->connected_previous) {
-                for (auto* element = head; element; element = element->connected_next) {
-                    if (!(element->flags & visible_flag)) continue;
-                    auto* sprite = element->sprite;
-                    const int world_x = element->x;
-                    const int world_y = element->y;
-                    const int frame_id = frame(element);
-                    const int rotation = orientation(element);
-                    int hotspot_x{}, hotspot_y{};
-                    Sprite_Hotspot(sprite, 0, frame_id, rotation, &hotspot_x, &hotspot_y);
-                    const int x = subtract(subtract(subtract(world_x, tile_origin(view_tile_x())),
-                        hotspot_x), view_offset_x());
-                    const int y = add(subtract(subtract(subtract(world_y, tile_origin(view_tile_y())),
-                        hotspot_y), view_offset_y()), 32);
-                    if (right <= x || bottom <= y) continue;
-                    const int width = sprite->width;
-                    const int height = sprite->height;
-                    if (add(x, width) < left || add(y, height) < top) continue;
-                    const int type = render_type(element);
-                    const int caps = Sprite_Caps(sprite);
-                    const auto* colors = Sortdisp_GetPalette(element);
-                    const auto* pixels = Sprite_Pixmap(sprite, frame_id, rotation);
-                    Graph_BmpRleSpriteRender(backbuffer, clip_rect(), dirty_grid(), x, y, pixels,
-                        width, height, colors, caps, type);
+                if constexpr (Pass == LayerPass::WithoutTall) {
+                    if (!tall_series(head)) draw_series(head);
+                } else {
+                    draw_series(head);
                 }
             }
             head = next;
@@ -438,10 +550,14 @@ void Sortdisp_DisplayList(DISPLAY_ELEMENT** const* layer) {
 
 void Sortdisp_DisplayLists() {
     ::dk::PhaseEff_Draw();
+    refresh_tall_foliage_cache();
     auto& layers = display_layers();
     display_list(&layers[0]);
     ::dk::Swaves_Draw();
-    for (unsigned i = 1; i < sizeof(layers) / sizeof(layers[0]); ++i) {
+    display_list(&layers[1]);
+    display_list<LayerPass::WithoutTall>(&layers[2]);
+    display_list<LayerPass::MergeTall>(&layers[3], layers[2]);
+    for (unsigned i = 4; i < sizeof(layers) / sizeof(layers[0]); ++i) {
         display_list(&layers[i]);
     }
 }
