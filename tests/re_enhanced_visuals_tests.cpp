@@ -1,5 +1,6 @@
 #include "re_test_original_data.h"
 
+#include "audio/sound.h"
 #include "core/dk_globals.h"
 #include "core/line.h"
 #include "io/tfbuild.h"
@@ -9,16 +10,20 @@
 #endif
 #include "platform/video_gl.h"
 #include "render/display.h"
+#include "render/effects.h"
 #include "render/enhanced_visuals.h"
 #include "render/expl.h"
 #include "render/graph.h"
 #include "render/ovl.h"
+#include "render/phaseeff.h"
 #include "render/sortdisp.h"
+#include "render/vortex.h"
 #include "sim/build.h"
 #include "world/fog.h"
 #include "world/map.h"
 #include "world/mapgrid.h"
 #include "world/pathsrch.h"
+#include "world/seemap.h"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +33,7 @@
 #include <filesystem>
 #include <memory>
 #include <numbers>
+#include <thread>
 #include <utility>
 
 namespace dk {
@@ -753,15 +759,21 @@ void check_fog_display(const char* descriptor) {
     hidden_projectile.y = 12;
     Sortdisp_TurnOn(&visible_projectile);
     Sortdisp_TurnOn(&hidden_projectile);
-    WEAPON_TYPE laser{}, missile{};
-    std::snprintf(laser.name, sizeof(laser.name), "LaserRifle");
+    WEAPON_TYPE plasma{}, missile{};
+    plasma.field_64 = 20.f;
+    plasma.travel_limit = 132.f;
+    missile.kind = 1;
+    missile.field_64 = 5.f;
+    missile.travel_limit = 132.f;
+    std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaCannon");
     std::snprintf(missile.name, sizeof(missile.name), "OutriderMissile");
-    ANIM laser_anim{}, missile_anim{};
-    std::snprintf(laser_anim.name, sizeof(laser_anim.name), "eolaspr2_animation");
+    ANIM plasma_anim{}, missile_anim{};
+    std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr1_animation");
     std::snprintf(missile_anim.name, sizeof(missile_anim.name), "eomispr1_animation");
     PROJECTILE projectile{}, hidden_light{}, physical{}, no_animation{}, no_type{};
-    projectile.type = hidden_light.type = &laser;
-    projectile.animation.type = hidden_light.animation.type = &laser_anim;
+    projectile.type = hidden_light.type = &plasma;
+    projectile.distance = hidden_light.distance = physical.distance = 100.f;
+    projectile.animation.type = hidden_light.animation.type = &plasma_anim;
     projectile.element = &visible_projectile;
     projectile.next = &hidden_light;
     hidden_light.element = &hidden_projectile;
@@ -770,9 +782,9 @@ void check_fog_display(const char* descriptor) {
     physical.animation.type = &missile_anim;
     physical.element = no_animation.element = no_type.element = &visible_projectile;
     physical.next = &no_animation;
-    no_animation.type = &laser;
+    no_animation.type = &plasma;
     no_animation.next = &no_type;
-    no_type.animation.type = &laser_anim;
+    no_type.animation.type = &plasma_anim;
     projectile_head_storage = &projectile;
     low_fog_grids[0][0][0] = 0x8001U;
     visuals::record_sky(clip, 0, -32, map_pixels, map_pixels, 0.);
@@ -780,7 +792,7 @@ void check_fog_display(const char* descriptor) {
     Fog_DisplayToBitmap(0, &bitmap);
     const auto lit = visuals::prepare_overlay(pixels.data(), side, side, side);
     CHECK(lit.lights.size() == 1 && lit.lights.front().x == 9.f && lit.lights.front().y == 11.f);
-    CHECK(lit.lights.front().r == 1.f && lit.lights.front().g == .42f && lit.lights.front().b == .22f);
+    CHECK(lit.lights.front().r == 1.f && lit.lights.front().g == .68f && lit.lights.front().b == .25f);
     visuals::discard_frame();
     projectile_head_storage = nullptr;
 
@@ -944,6 +956,304 @@ struct BuildingSprite {
     }
 };
 
+void check_battlefield_effects() {
+    using namespace atmosphere;
+    constexpr int tiles = 8, side = tiles * 24;
+    constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
+    std::array<std::uint8_t, side * side> pixels{};
+    TILE_BITMAP bitmap{pixels.data(), 0, side, side};
+    const auto previous_team = g_viewing_team;
+    const auto previous_fog = fog_visibility_enabled, previous_shroud = fog_shroud_enabled;
+    const auto previous_sound_radius = tactics_settings.sound_effect_radius;
+    const auto sync_seed = random_sync_seed(), client_seed = random_non_sync_seed();
+    g_viewing_team = 0;
+    tactics_settings.sound_effect_radius = 10;
+    map_width() = map_height() = tiles;
+    Line_Init();
+    Mapgrid_Init();
+    Fog_Init(0, "", 1, 1);
+    for (int y = 0; y < tiles; ++y) {
+        std::fill_n(low_fog_grids[0][y], tiles, std::uint16_t{0x8001});
+        for (int x = 0; x < tiles; ++x) map_rows()[y][x].tile_variants = x >= 5 ? 0 : 1;
+    }
+
+    const auto capture = [&] {
+        visuals::record_sky(clip, 0, 0, side, side, 0.);
+        visuals::record_gameplay(0);
+        visuals::capture_world(bitmap, clip);
+        return visuals::prepare_overlay(pixels.data(), side, side, side);
+    };
+    const auto rings = [](const video_gl::EnhancedOverlay& overlay) {
+        return std::ranges::count_if(overlay.battlefield, [](const auto& quad) { return quad.ring_width > 0.f; });
+    };
+    const auto reset = [] {
+        atmosphere::reset();
+        wildlife::reset();
+    };
+
+    BUILDING_TYPE type{};
+    type.max_hp = 100;
+    std::ranges::fill(type.action_frames, -1);
+    std::snprintf(type.base_sprite_name, sizeof(type.base_sprite_name), "test_battle");
+    type.footprint = Effects_AddOvlEffect(type.base_sprite_name, 0, 0, nullptr);
+    Sound_ClearEffect(&type.destruction_sound);
+    BuildingSprite body{62, 54, 60, 44, 13, 9};
+    DISPLAY_ELEMENT base_element{};
+    OVERLAY base{};
+    base.element = &base_element;
+    MINI_BUILDING mini{};
+    mini.fogged = 1;
+    base.hidden = body.overlay.hidden = 1; // The fixture owns the overlay storage.
+    Sortdisp_TurnOn(&body.element);
+    const auto make_building = [&] {
+        auto* building = Build_Alloc();
+        building->type = &type;
+        building->hp = 100;
+        building->team = 8;
+        building->id = 194;
+        building->tile_x = building->tile_y = 2;
+        building->minimap = &mini;
+        building->overlays[0] = &base;
+        building->overlays[1] = &body.overlay;
+        building->scan_words[1] = 1; // Leave the fixture fog grid unchanged.
+        Seemap_Get(&building->sight_map);
+        building_head() = teams()[8].building_head = building;
+        ++native_building_count();
+        Mapgrid_PutBuilding(building, 2, 2);
+        return building;
+    };
+
+    SetEnhancedVisuals(false);
+    Build_DoDamaged(make_building(), 0);
+    CHECK(!building_head() && capture().blasts.empty() && wildlife::active_waves().empty());
+    SetEnhancedVisuals(true);
+    Build_Delete(make_building());
+    CHECK(!building_head() && capture().blasts.empty() && wildlife::active_waves().empty());
+    Build_SellBuilding(make_building());
+    for (int i = 0; i < 20 && building_head(); ++i) Build_Business();
+    CHECK(!building_head() && capture().blasts.empty() && wildlife::active_waves().empty());
+    auto* target = make_building();
+    Build_DoDamaged(target, 80);
+    CHECK(building_head() == target && capture().lights.empty() && wildlife::active_waves().empty());
+    Build_DoDamaged(target, 0);
+    auto overlay = capture();
+    CHECK(!building_head() && overlay.lights.size() == 2 && overlay.blasts.size() == 2);
+    CHECK(overlay.lights[0].x == 79.f && overlay.lights[0].y == 67.f && overlay.lights[0].strict_fog);
+    CHECK(overlay.lights[0].intensity <= .55f + .001f);
+    CHECK(overlay.smoke.empty() && overlay.battlefield.empty());
+    const auto& ring = overlay.blasts[0];
+    const auto& dome = overlay.blasts[1];
+    CHECK(ring.kind == 1 && ring.x == 79.f && ring.y == 67.f);
+    CHECK(std::abs(ring.radius_y / ring.radius_x - .65f) < .001f);
+    CHECK(dome.kind == 0 && dome.x == 79.f && dome.y <= 67.f);
+    CHECK(std::abs(dome.radius_y / dome.radius_x - .78f) < .001f);
+    CHECK(overlay.trails.size() == 13);
+    for (const auto& ribbon : overlay.trails) {
+        CHECK(ribbon.additive && ribbon.strict_fog && ribbon.vertices.size() == 4);
+        const auto& tail = ribbon.vertices[0];
+        const auto& head = ribbon.vertices[2];
+        CHECK(std::hypot(head.x - tail.x, head.y - tail.y) >= 3.99f && head.alpha > tail.alpha);
+        CHECK(std::abs((head.x - tail.x) * head.offset_x + (head.y - tail.y) * head.offset_y) < .001f);
+    }
+    CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].origin.x == 79.f);
+    CHECK(std::abs(wildlife::active_waves()[0].radius - std::lerp(300.f, 560.f, 1.f / 3.f)) < .01f);
+    CHECK(std::abs(wildlife::active_waves()[0].strength - 3.4f * std::lerp(.72f, 1.f, 1.f / 3.f)) < .01f);
+    low_fog_grids[0][2][3] = 0x8000;
+    overlay = capture();
+    CHECK(overlay.lights.empty() && overlay.smoke.empty() && overlay.blasts.empty() && overlay.trails.empty());
+    reset();
+    Build_DoDamaged(make_building(), 0);
+    CHECK(wildlife::active_waves().empty() && capture().blasts.empty());
+    low_fog_grids[0][2][3] = 0x8001;
+
+    body.sprite.width = 120;
+    Build_DoDamaged(make_building(), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(205));
+    overlay = capture();
+    CHECK(overlay.blasts.size() == 4);
+    const auto& pressure = overlay.blasts[0];
+    const auto& main = overlay.blasts[1];
+    const auto& first = overlay.blasts[2];
+    const auto& second = overlay.blasts[3];
+    CHECK(pressure.kind == 1 && main.kind == 0 && first.kind == 0 && second.kind == 0);
+    CHECK(main.x == 109.f && first.x < main.x && second.x > main.x);
+    CHECK(main.age > first.age && first.age > second.age);
+    CHECK(main.seed != first.seed && first.seed != second.seed && main.seed != second.seed);
+    CHECK(main.radius_x > first.radius_x && first.radius_x > second.radius_x);
+    std::this_thread::sleep_for(std::chrono::milliseconds(110));
+    CHECK(capture().smoke.size() == 1 && capture().smoke.front().strict_fog);
+    reset();
+    body.sprite.width = 60;
+
+    UNIT_TYPE heavy{};
+    heavy.max_hp = 100;
+    heavy.mass = 10;
+    PART part{};
+    part.element = &body.element;
+    UNIT unit{};
+    unit.type = &heavy;
+    unit.primary_part = &part;
+    unit.category = 3;
+    unit.tile_x = unit.tile_y = 2;
+    auto* damaged_building = make_building();
+    teams()[0].unit_head = &unit;
+    unit.hp = damaged_building->hp = 51;
+    CHECK(capture().smoke.empty());
+    unit.hp = damaged_building->hp = 50;
+    CHECK(capture().smoke.empty());
+    unit.hp = damaged_building->hp = 30;
+    overlay = capture();
+    CHECK(overlay.smoke.size() == 2 && overlay.battlefield.empty());
+    unit.hp = damaged_building->hp = 25;
+    CHECK(capture().battlefield.empty());
+    unit.hp = damaged_building->hp = 24;
+    overlay = capture();
+    CHECK(overlay.battlefield.size() == 4 && overlay.lights.size() == 2);
+    low_fog_grids[0][2][3] = 0;
+    overlay = capture();
+    CHECK(overlay.smoke.empty() && overlay.battlefield.empty() && overlay.lights.empty());
+    low_fog_grids[0][2][3] = 0x8001;
+    unit.hp = damaged_building->hp = 100;
+    reset();
+    CHECK(capture().smoke.empty() && capture().battlefield.empty());
+    Build_Delete(damaged_building);
+
+    std::array<BUILDING, 17> damaged{};
+    for (std::size_t i = 0; i < damaged.size(); ++i) {
+        damaged[i].type = &type;
+        damaged[i].overlays[1] = &body.overlay;
+        damaged[i].id = static_cast<int>(i);
+        damaged[i].hp = i == damaged.size() - 1 ? 15 : 45;
+        damaged[i].next = i + 1 < damaged.size() ? &damaged[i + 1] : nullptr;
+    }
+    building_head() = damaged.data();
+    overlay = capture();
+    CHECK(overlay.smoke.size() == 14 && overlay.battlefield.size() == 2);
+    building_head() = nullptr;
+
+    reset();
+    WEAPON_TYPE gun{};
+    gun.offense.base = 20;
+    PROJECTILE projectile{};
+    projectile.type = &gun;
+    projectile.impact_x = 92.f;
+    projectile.impact_y = 55.f;
+    projectile.id = 3;
+    notify_muzzle(87.f, 65.f, gun);
+    notify_impact(projectile, true);
+    overlay = capture();
+    CHECK(overlay.lights.size() == 1 && overlay.lights[0].strict_fog);
+    CHECK(overlay.lights[0].x == 87.f && overlay.lights[0].y == 65.f && overlay.lights[0].radius == 10.f);
+    CHECK(overlay.lights[0].intensity <= .36f);
+    CHECK(overlay.battlefield.size() == 6 && rings(overlay) == 0);
+    for (const auto& spark : overlay.battlefield) {
+        CHECK(spark.additive && std::abs(spark.x - 92.f) < 1.f && std::abs(spark.y - 55.f) < 1.f);
+    }
+    for (int i = 0; i < 64; ++i) {
+        notify_muzzle(87.f, 65.f, gun);
+        notify_impact(projectile);
+    }
+    overlay = capture();
+    CHECK(overlay.lights.size() == 4 && overlay.battlefield.size() == 64);
+    CHECK(overlay.battlefield.front().r < .9f); // Ground impact dust, not a bright spark.
+    CHECK(std::ranges::none_of(overlay.battlefield, &video_gl::LightQuad::additive));
+    reset();
+    low_fog_grids[0][2][3] = 0x8000;
+    notify_muzzle(87.f, 65.f, gun);
+    notify_impact(projectile);
+    low_fog_grids[0][2][3] = 0x8001;
+    CHECK(capture().lights.empty() && capture().battlefield.empty());
+    std::snprintf(gun.name, sizeof(gun.name), "MechanicRepair");
+    notify_muzzle(87.f, 65.f, gun);
+    notify_impact(projectile);
+    CHECK(capture().lights.empty() && capture().battlefield.empty());
+    std::snprintf(gun.name, sizeof(gun.name), "NeutronAss");
+    ANIM neutron{};
+    std::snprintf(neutron.name, sizeof(neutron.name), "eoncnpr0_animation");
+    gun.animation = &neutron;
+    notify_muzzle(87.f, 65.f, gun);
+    notify_impact(projectile, true);
+    overlay = capture();
+    CHECK(overlay.lights.size() == 1 && overlay.lights[0].g == .68f && overlay.lights[0].b == .25f);
+    CHECK(overlay.battlefield.size() == 6);
+
+    reset();
+    CHECK(capture().battlefield.empty());
+    body.element.x += 3;
+    overlay = capture();
+    CHECK(overlay.battlefield.size() == 1 && rings(overlay) == 0);
+    CHECK(overlay.battlefield.front().x < 82.f);
+    CHECK(!overlay.battlefield.front().additive && overlay.battlefield.front().radius >= 2.5f &&
+          overlay.battlefield.front().radius <= 4.5f && overlay.battlefield.front().intensity <= .14f);
+    reset();
+    unit.category = 1;
+    unit.tile_x = 6;
+    body.element.x = 143;
+    CHECK(capture().battlefield.empty());
+    body.element.x += 3;
+    overlay = capture();
+    CHECK(overlay.battlefield.size() == 1 && rings(overlay) == 1);
+    CHECK(!overlay.battlefield.front().additive);
+    CHECK(overlay.battlefield.front().b > overlay.battlefield.front().r);
+
+    reset();
+    std::array<DISPLAY_ELEMENT, 18> vehicle_sprites{};
+    std::array<PART, 18> vehicle_parts{};
+    std::array<UNIT, 18> vehicles{};
+    for (std::size_t i = 0; i < vehicles.size(); ++i) {
+        vehicle_sprites[i] = body.element;
+        vehicle_parts[i].element = &vehicle_sprites[i];
+        vehicles[i] = unit;
+        vehicles[i].id = static_cast<int>(i + 1);
+        vehicles[i].primary_part = &vehicle_parts[i];
+        vehicles[i].next = i + 1 < vehicles.size() ? &vehicles[i + 1] : nullptr;
+    }
+    teams()[0].unit_head = vehicles.data();
+    CHECK(capture().battlefield.empty());
+    for (auto& element : vehicle_sprites) element.x += 3;
+    CHECK(rings(capture()) == 16);
+    low_fog_grids[0][2][6] = 0x8000;
+    CHECK(capture().battlefield.empty());
+    low_fog_grids[0][2][6] = 0x8001;
+    teams()[0].unit_head = &unit;
+
+    reset();
+    PhaseEff_Add(&unit);
+    overlay = capture();
+    CHECK(overlay.lights.size() == 1 && overlay.battlefield.size() >= 4 && overlay.battlefield.size() <= 6);
+    PhaseEff_Delete(unit.id);
+    notify_emp(unit);
+    CHECK(rings(capture()) == 1);
+    BUILDING power_plant{};
+    power_plant.overlays[1] = &body.overlay;
+    notify_power_spike(power_plant);
+    CHECK(rings(capture()) == 2);
+    CHECK(VORTEX_ApplyArchive({}));
+    projectile.x = projectile.y = 96.f;
+    VORTEX_Create(&projectile);
+    overlay = capture();
+    CHECK(overlay.lights.size() == 4 && rings(overlay) == 3 && overlay.battlefield.size() >= 19);
+    CHECK(std::ranges::all_of(overlay.battlefield, &video_gl::LightQuad::additive));
+    CHECK(!wildlife::active_waves().empty() && wildlife::active_waves()[0].origin.x == 96.f);
+    for (int i = 0; i < 12; ++i) notify_vortex(96.f, 96.f);
+    CHECK(rings(capture()) == 8);
+    VORTEX_Done();
+
+    teams()[0].unit_head = nullptr;
+    SetEnhancedVisuals(false);
+    Build_DeAllocUnused();
+    Effects_FreeOvlEffects();
+    Fog_Done();
+    Mapgrid_Done();
+    Line_Closedown();
+    map_width() = map_height() = 0;
+    g_viewing_team = previous_team;
+    fog_visibility_enabled = previous_fog;
+    fog_shroud_enabled = previous_shroud;
+    tactics_settings.sound_effect_radius = previous_sound_radius;
+    CHECK(random_sync_seed() == sync_seed && random_non_sync_seed() == client_seed);
+}
+
 void check_building_assembly() {
     constexpr int tiles = 8, side = tiles * 24;
     constexpr GRAPH_CLIP_RECT clip{0, 0, side, side};
@@ -1085,15 +1395,35 @@ void check_building_assembly() {
 
 void check_projectile_glows() {
     using atmosphere::projectile_glow;
+    using atmosphere::projectile_trail;
+    using atmosphere::TrailKind;
     constexpr std::pair<std::string_view, std::string_view> physical[]{
         {"ArtilleryShell", "eofarpr0_animation"}, {"OutriderMissile", "eomispr1_animation"},
-        {"SkirmishGun1", "eomispr4_animation"}, {"RailGun", "eorgnpr5_animation"},
-        {"SniperRifle", "eorgnpr1_animation"},
-        {"Unknown", "eochfpr0_animation"}, {"Unknown", "eorfgpr0_animation"},
-        {"ModRifle", "some_slug_animation"}, {"LaserRifle", "twint_animation_extra"},
-        {"LaserRifle", ""}
+        {"SkirmishGun1", "eomispr4_animation"}, {"ModCannon", "generic_shell"}
     };
     for (const auto& [weapon, animation] : physical) CHECK(!projectile_glow(weapon, animation));
+    constexpr std::pair<std::string_view, std::string_view> no_projectile_fx[]{
+        {"NeutronAss", "EONCNPR0_animation"}, {"Unknown", "eoncnpr0_animation"},
+        {"CycloneCannon", "eoncnpr0_animation"}, {"HunterGun", "eoncnpr0_animation"},
+        {"RailGun", "eorgnpr5_animation"}, {"DoubleRailGun", "eorgnpr3_animation"},
+        {"TripleRailGun", "eorgnpr2_animation"}, {"SniperRifle", "eorgnpr1_animation"},
+        {"Radec", "eorgnpr1_animation"}, {"FixedLaserPlat", "eorgnpr3_animation"},
+        {"LaserRifle", "eolaspr2_animation"}, {"LaserPistol", "eolaspr0_animation"},
+        {"CivilianPistol", "eolaspr0_animation"}, {"PhaseTankCannon", "eolaspr4_animation"},
+        {"LaserCannon", "eolaspr3_animation"}, {"GatLaser", "eolaspr3_animation"},
+        {"FixedGroundToAirLaser", "eolaspr1_animation"}, {"GroundToAirLaser", "eoorbpr0_animation"},
+        {"IMPFixedGroundToAirLaser", "eoorbpr0_animation"}, {"GatPlasma", "eoplspr1_animation"},
+        {"ElectroBlast", "eothnpr0_animation"}, {"GeminiFull", "eolgtpr2_animation"},
+        {"GeminiHalf", "eolgtpr1_animation"}, {"FuryGun2", "eolaspr2_animation"},
+        {"Unknown", "eochfpr0_animation"}, {"Unknown", "eorfgpr0_animation"},
+        {"TemporalRift", ""}, {"SeismicWave", ""}, {"SelfDestruct1", ""},
+        {"neutronass", "custom_animation"}, {"Unknown", "eorgnpr1_animation"},
+        {"Unknown", "eolaspr1_animation"}, {"Unknown", "eoorbpr0_animation"}, {"Unknown", "eolgtpr1_animation"}
+    };
+    for (const auto& [weapon, animation] : no_projectile_fx) {
+        CHECK(!projectile_glow(weapon, animation));
+        CHECK(projectile_trail(weapon, animation) == TrailKind::None);
+    }
     for (const auto weapon : {"Claws", "Contaminator", "mEdIcHeAl", "AmperAmp", "MechanicRepair",
                               "Chaff", "PolyAcid", "Shredder", "NoWeapon", "NoWeapon2", "SuicideNuke"})
         CHECK(!projectile_glow(weapon, "eothnpr0_animation"));
@@ -1104,15 +1434,12 @@ void check_projectile_glows() {
         CHECK(glow->radius >= 28.f && glow->radius <= 36.f);
         CHECK(glow->intensity >= .22f && glow->intensity <= .28f);
     };
-    check("LaserRifle", "eolaspr2_animation", 1.f, .42f, .22f);
-    check("PhaseTank", "EOORBPR0_animation", 1.f, .42f, .22f);
     check("PlasmaCannon", "eoplspr1_animation", 1.f, .68f, .25f);
-    check("NeutronCannon", "eoncnpr0_animation", 1.f, .68f, .25f);
-    check("Cyclone", "eoskypr0_animation", 1.f, .68f, .25f);
+    check("PlasmaRifle", "eoplspr0_animation", 1.f, .68f, .25f);
+    check("FortressCannon", "eoskypr0_animation", 1.f, .68f, .25f);
     check("TachyonCannon", "eotacpr0_animation", .30f, .78f, 1.f);
-    check("GeminiFull", "eolgtpr2_animation", .30f, .78f, 1.f);
-    check("Fury", "TWINT_ANIMATION", .30f, .78f, 1.f);
-    check("ElectroBlast", "eothnpr0_animation", .30f, .78f, 1.f);
+    check("FuryGun1", "TWINT_ANIMATION", .30f, .78f, 1.f);
+    check("TankHunterGun", "eothnpr0_animation", .30f, .78f, 1.f);
     for (const auto& [weapon, animation] : {std::pair{"IMPArtilleryShell", "eoiarpr0_animation"},
                                             std::pair{"HadesBomb", "eoiarpr1_animation"}}) {
         const auto fireball = projectile_glow(weapon, animation);
@@ -1127,12 +1454,8 @@ void check_projectile_trails() {
     CHECK(projectile_trail("ArtilleryShell", "eofarpr0_animation") == TrailKind::Smoke);
     CHECK(projectile_trail("OutriderMissile", "EOMISPR1_animation") == TrailKind::Smoke);
     CHECK(projectile_trail("IMPArtilleryShell", "eoiarpr0_animation") == TrailKind::FierySmoke);
-    CHECK(projectile_trail("LaserRifle", "eolaspr2_animation") == TrailKind::Energy);
+    CHECK(projectile_trail("PlasmaCannon", "eoplspr1_animation") == TrailKind::Energy);
     CHECK(projectile_trail("TachyonCannon", "eotacpr0_animation") == TrailKind::Energy);
-    CHECK(projectile_trail("RailGun", "eorgnpr5_animation") == TrailKind::Tracer);
-    CHECK(projectile_trail("SniperRifle", "eorgnpr1_animation") == TrailKind::Tracer);
-    CHECK(projectile_trail("FlakGun", "eochfpr0_animation") == TrailKind::Tracer);
-    CHECK(projectile_trail("RapidFireGun", "eorfgpr0_animation") == TrailKind::Tracer);
     CHECK(projectile_trail("ModCannon", "generic_shell") == TrailKind::Tracer);
     for (const auto weapon : {"Claws", "mEdIcHeAl", "MechanicRepair", "Chaff", "NoWeapon"})
         for (const auto anim : {"eothnpr0_animation", "eomispr0_animation", "generic_shell"})
@@ -1148,6 +1471,9 @@ void check_projectile_trails() {
     for (int y = 0; y < tiles; ++y) std::fill_n(low_fog_grids[0][y], tiles, std::uint16_t{0x8001U});
     SetEnhancedVisuals(true);
     WEAPON_TYPE missile{};
+    missile.kind = 1;
+    missile.field_64 = 5.f;
+    missile.travel_limit = 132.f;
     std::snprintf(missile.name, sizeof(missile.name), "OutriderMissile");
     ANIM animation{};
     std::snprintf(animation.name, sizeof(animation.name), "eomispr1_animation");
@@ -1155,18 +1481,21 @@ void check_projectile_trails() {
     element.y = 60;
     Sortdisp_TurnOn(&element);
     PROJECTILE projectile{};
+    projectile.distance = 100.f;
+    projectile.speed = 5.f;
     projectile.element = &element;
     projectile.type = &missile;
     projectile.animation.type = &animation;
     projectile_head_storage = &projectile;
 
-    const auto frame = [&](double now, int x) {
+    const auto capture = [&](double now, int x) {
         element.x = x;
         visuals::record_sky(clip, 0, 0, side, side, now);
         visuals::record_gameplay(0);
         visuals::capture_world(bitmap, clip);
-        return visuals::prepare_overlay(pixels.data(), side, side, side).trails;
+        return visuals::prepare_overlay(pixels.data(), side, side, side);
     };
+    const auto frame = [&](double now, int x) { return capture(now, x).trails; };
     CHECK(frame(10., 55).empty());
     const auto live = frame(10.1, 72);
     CHECK(live.size() == 1 && live[0].vertices.size() == 4 && !live[0].additive);
@@ -1193,8 +1522,9 @@ void check_projectile_trails() {
     CHECK(frame(13.3, 100).empty());
     SetEnhancedVisuals(true);
     CHECK(frame(13.4, 105).empty()); // No retained trail across a settings change.
-    std::snprintf(missile.name, sizeof(missile.name), "LaserRifle");
-    std::snprintf(animation.name, sizeof(animation.name), "eolaspr2_animation");
+    missile.kind = 0;
+    std::snprintf(missile.name, sizeof(missile.name), "PlasmaCannon");
+    std::snprintf(animation.name, sizeof(animation.name), "eoplspr1_animation");
     CHECK(frame(14., 110).empty());
     const auto energy = frame(14.03, 127);
     CHECK(energy.size() == 1 && energy[0].additive);
@@ -1203,8 +1533,8 @@ void check_projectile_trails() {
     CHECK(frame(14.08, 140).size() == 1 && frame(14.18, 140).empty());
 
     projectile_head_storage = &projectile;
-    std::snprintf(missile.name, sizeof(missile.name), "RailGun");
-    std::snprintf(animation.name, sizeof(animation.name), "eorgnpr5_animation");
+    std::snprintf(missile.name, sizeof(missile.name), "ModCannon");
+    std::snprintf(animation.name, sizeof(animation.name), "generic_shell");
     CHECK(frame(15., 110).empty());
     CHECK(frame(15.02, 120).size() == 1);
     const auto tracer = frame(15.04, 130);
@@ -1236,7 +1566,7 @@ void check_projectile_trails() {
     // trails, and special trails still get slots when the pool starts full.
     constexpr std::size_t capacity = 64, special_count = 3, total = capacity + special_count;
     ANIM trail_anims[4]{};
-    constexpr const char* names[]{"eomispr1_animation", "eoiarpr0_animation", "eolaspr2_animation", "shell"};
+    constexpr const char* names[]{"eomispr1_animation", "eoiarpr0_animation", "eoplspr1_animation", "shell"};
     for (int i = 0; i < 4; ++i) std::snprintf(trail_anims[i].name, sizeof(trail_anims[i].name), "%s", names[i]);
     std::array<DISPLAY_ELEMENT, total> elements{};
     std::array<PROJECTILE, total> projectiles{};
@@ -1244,6 +1574,7 @@ void check_projectile_trails() {
         elements[i].y = 80 + static_cast<int>(i);
         Sortdisp_TurnOn(&elements[i]);
         projectiles[i].type = &missile;
+        projectiles[i].distance = 100.f;
         projectiles[i].animation.type = &trail_anims[std::min(i, special_count)];
         projectiles[i].element = &elements[i];
     }
@@ -1277,6 +1608,41 @@ void check_projectile_trails() {
         }
         CHECK(std::ranges::all_of(found, [](bool present) { return present; }));
     }
+    // Both collectors use the structural filter even when the art is normally eligible.
+    foliage::clear_cache();
+    projectile_head_storage = &projectile;
+    std::snprintf(missile.name, sizeof(missile.name), "PlasmaCannon");
+    std::snprintf(animation.name, sizeof(animation.name), "eoplspr1_animation");
+    const auto no_fx = [&](double now) {
+        for (int x : {90, 100}) {
+            const auto overlay = capture(now, x);
+            CHECK(overlay.trails.empty() && overlay.lights.empty());
+            now += .02;
+        }
+    };
+    missile.kind = 2;
+    no_fx(30.);
+    missile.kind = 0;
+    missile.field_64 = 132.f;
+    no_fx(31.); // One-tick weapon.
+    missile.field_64 = 60.f;
+    missile.field_68 = 12.f;
+    missile.field_6C = 72.f;
+    no_fx(32.); // Accelerates enough to reach maximum range in two ticks.
+
+    missile.field_64 = projectile.speed = 20.f;
+    missile.field_68 = 0.f;
+    projectile.distance = 20.f;
+    motion::begin_sim_tick(25);
+    motion::record_spawn(&element);
+    motion::end_sim_tick();
+    no_fx(33.); // Close shot with one tick remaining on its launch tick.
+    motion::erase(&element);
+    projectile.distance = 70.f;
+    CHECK(capture(34., 90).lights.size() == 1);
+    projectile.distance = 10.f;
+    const auto travelling = capture(34.02, 100);
+    CHECK(travelling.lights.size() == 1 && travelling.trails.size() == 1);
     projectile_head_storage = nullptr;
     SetEnhancedVisuals(false);
     Fog_Done();
@@ -1310,15 +1676,16 @@ void check_stock_water(const std::filesystem::path& assets, const std::filesyste
         visuals::record_gameplay(0);
         visuals::capture_world(bitmap, clip);
         const auto overlay = visuals::prepare_overlay(pixels.data(), side, side, side);
-        CHECK(overlay.water && overlay.water_width == 9 && overlay.water_height == 9);
+        CHECK(overlay.water_shimmer && overlay.terrain && overlay.water_width == 9 && overlay.water_height == 9);
         const auto water_at = [&](int x, int y) {
             const int col = x - left - overlay.water_origin.x / 24;
             const int row = y - top - overlay.water_origin.y / 24;
-            return overlay.water[row * overlay.water_width + col];
+            return overlay.terrain[2 * (row * overlay.water_width + col)];
         };
         CHECK(water_at(fixture.water_x, fixture.water_y) == 255);
         CHECK(water_at(fixture.land_x, fixture.land_y) == 0);
-        const auto marked = std::count(overlay.water, overlay.water + 81, std::uint8_t{255});
+        std::ptrdiff_t marked = 0;
+        for (int i = 0; i < 81; ++i) marked += overlay.terrain[2 * i] == 255;
         std::printf("%s: %td water texels in a 9x9 mask\n", fixture.map, marked);
         Fog_Done();
         Mapgrid_Done();
@@ -1393,7 +1760,7 @@ void check_water_smoke_and_building_lights(const std::filesystem::path& build_fi
     };
     const auto water_at = [](const video_gl::EnhancedOverlay& overlay, int x, int y) {
         const int col = x - overlay.water_origin.x / 24, row = y - overlay.water_origin.y / 24;
-        return overlay.water[row * overlay.water_width + col];
+        return overlay.terrain[2 * (row * overlay.water_width + col)];
     };
     auto [freedom_plant, imperium_plant, spring_building_type] = stock_producer_resources(build_file);
     CHECK(spring_building_type.resources[0].generation == 20);
@@ -1455,6 +1822,8 @@ void check_water_smoke_and_building_lights(const std::filesystem::path& build_fi
     low_fog_grids[0][3][3] = low_fog_grids[0][3][5] = 0x8001;
 
     WEAPON_TYPE plasma{};
+    plasma.field_64 = 20.f;
+    plasma.travel_limit = 132.f;
     std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaCannon");
     ANIM plasma_anim{};
     std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr1_animation");
@@ -1465,6 +1834,7 @@ void check_water_smoke_and_building_lights(const std::filesystem::path& build_fi
         Sortdisp_TurnOn(&bolts[i]);
         projectiles[i].element = &bolts[i];
         projectiles[i].type = &plasma;
+        projectiles[i].distance = 100.f;
         projectiles[i].animation.type = &plasma_anim;
         if (i + 1 < projectiles.size()) projectiles[i].next = &projectiles[i + 1];
         atmosphere::notify_explosion_light(24, 60, 60);
@@ -1505,7 +1875,7 @@ void check_water_smoke_and_building_lights(const std::filesystem::path& build_fi
     CHECK(!visuals::has_composite_frame() && capture().smoke.empty());
     wildlife::notify_heavy_blast(60, 60, 120, 100);
     SetEnhancedVisuals(false);
-    CHECK(!capture().water && capture().smoke.empty());
+    CHECK(!capture().terrain && capture().smoke.empty());
     SetEnhancedVisuals(true);
     CHECK(capture().smoke.empty());
 
@@ -1967,4 +2337,5 @@ int main(int argc, char** argv) {
     check_weather_clip_and_fog();
     check_motion();
     check_motion_draw();
+    check_battlefield_effects();
 }

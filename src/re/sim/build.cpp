@@ -1646,7 +1646,8 @@ BUILDING* Build_FindNearestOneOfType(const BUILDING_TYPE* type, int team, int x,
 
 void Build_DoDamaged(BUILDING* building, int hp) {
     const int max_hp = building->type->max_hp;
-    const bool collapsed = ::dk::enhanced_visuals && building->hp > 0 && hp <= 0;
+    if (::dk::enhanced_visuals && building->hp > 0 && hp <= 0)
+        atmosphere::notify_building_destroyed(*building);
     const int previous = max_hp ? multiply(building->hp, 100) / max_hp : 0;
     require(building != nullptr, 0x47A, original_data::str_005FADE8, original_data::str_005FADE4);
     building->hp = (std::max)(0, (std::min)(hp, max_hp));
@@ -1672,13 +1673,6 @@ void Build_DoDamaged(BUILDING* building, int hp) {
     Build_SetFrame(building);
     if (Ovl_GetFrame(building->overlays[0]) == 2) play_animation(building, 2, 1);
     if (building->hp > 0) return;
-    if (collapsed) {
-        const int w = width(building->type), h = height(building->type);
-        const float footprint = (std::clamp)(w * h / 16.f, 0.f, 1.f);
-        const float durability = (std::clamp)(max_hp / 1500.f, 0.f, 1.f);
-        const float power = .7f + .1f * (footprint + durability);
-        wildlife::notify_heavy_blast(building->tile_x * 24 + w * 12, building->tile_y * 24 + h * 12, power);
-    }
     const int crater = (building->type->flags & 0x7F8000U) >> 15;
     if (crater) {
         int x{}, y{};

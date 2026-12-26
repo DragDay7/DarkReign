@@ -2,6 +2,7 @@
 
 #include "render/video_display.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -35,10 +36,22 @@ struct WorldShake {
 struct LightQuad {
     float x{}, y{}, radius{}; // Logical pixels relative to the overlay clip.
     float r{}, g{}, b{}, intensity{};
+    bool strict_fog{};
+    float ring_width{}; // Fraction of radius. Zero uses the ordinary radial falloff.
+    bool additive{}; // Used for battlefield quads; point lights are always additive.
 };
 
 struct SmokeQuad {
     float x{}, y{}, radius{}, opacity{}, phase{}; // Overlay-local pixels; phase in noise UVs.
+    bool strict_fog{};
+};
+
+inline constexpr std::size_t blast_capacity = 24;
+struct BlastQuad {
+    float x{}, y{}, radius_x{}, radius_y{}; // Clip-local logical pixels.
+    float age{}, seed{}; // Normalized age and tileable noise phase.
+    int kind{}; // 0: fireball dome; 1: ground shockwave.
+    float intensity{};
 };
 
 struct TrailVertex {
@@ -49,6 +62,7 @@ struct TrailVertex {
 struct TrailRibbon {
     std::span<const TrailVertex> vertices;
     bool additive{};
+    bool strict_fog{};
 };
 
 struct EnhancedOverlay {
@@ -63,10 +77,13 @@ struct EnhancedOverlay {
     Point mist_origin;
     double cloud_seconds{}, mist_seconds{};
     std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.
-    const std::uint8_t* water{};
+    const std::uint8_t* terrain{}; // Luminance: water coverage. Alpha: current tile visibility.
     int water_width{}, water_height{};
     Point water_origin; // Top-left of the first tile relative to the clip.
+    bool water_shimmer{};
     std::span<const SmokeQuad> smoke;
+    std::span<const LightQuad> battlefield; // Additive shockwaves/sparks and alpha-blended wakes/dust.
+    std::span<const BlastQuad> blasts;
     std::span<const TrailRibbon> trails;
     bool gameplay{};
 };

@@ -6,6 +6,7 @@
 #include "sim/damage.h"
 #include "core/debug.h"
 #include "core/error.h"
+#include "render/enhanced_visuals.h"
 #include "world/fog.h"
 #include "core/geom.h"
 #include "sim/iterate.h"
@@ -1909,6 +1910,7 @@ void Units_ProcessSOPowerSpike(UNIT* unit) {
     Units_SOrderNone(unit);
     state.spike_cooldown = effects(unit).spike_cooldown;
     if (teams()[building->team].power_spike) return;
+    if (::dk::enhanced_visuals) atmosphere::notify_power_spike(*building);
     const int target_team = building->team;
     const int unit_team = unit->team;
     ITERATOR iter{};
@@ -1948,6 +1950,7 @@ void Units_ProcessSOEmpPulse(UNIT* unit) {
     const int target_team = std::bit_cast<int>(emp.arguments[1]);
     if (target_team != -1) {
         if (!::dk::Units_AnimationDone(unit)) return;
+        if (::dk::enhanced_visuals) atmosphere::notify_emp(*unit);
         EXPLOSION_REF explosion{};
         Expl_MakeExplosion(&explosion, effects(unit).emp_explosion, nullptr, unit->team, 0, 0,
                            unit->pixel_x, unit->pixel_y, nullptr);

@@ -5,6 +5,7 @@
 
 #include "render/backbuf.h"
 #include "core/dk_numeric.h"
+#include "render/enhanced_visuals.h"
 #include "render/graph.h"
 #include "render/graph_blit.h"
 #include "world/map.h"
@@ -159,6 +160,7 @@ void PhaseEff_Draw() {
 }
 
 void PhaseEff_Add(const UNIT* unit) {
+    if (::dk::enhanced_visuals) atmosphere::notify_phase(*unit);
     auto* effect = static_cast<PHASE_EFFECT*>(dk_malloc(sizeof(PHASE_EFFECT)));
     if (!effect) {
         error(3, 0xCA, original_data::str_005EFD2C, original_data::str_005EFD54);

@@ -13,6 +13,7 @@
 
 #include "world_shake_fixture.h"
 #include "bloom_trail_fixture.h"
+#include "blast_overlay_fixture.h"
 
 #include <algorithm>
 #include <array>
@@ -217,8 +218,9 @@ bool OverlayReadback(Context& context, int drawable_height) {
     overlay.fog = clear_fog;
     overlay.fog_width = overlay.fog_height = 1;
     overlay.world_origin = {};
-    constexpr std::uint8_t coast[]{255, 0};
-    overlay.water = coast;
+    constexpr std::uint8_t coast[]{255, 255, 0, 0};
+    overlay.terrain = coast;
+    overlay.water_shimmer = true;
     overlay.water_width = 2;
     overlay.water_height = 1;
     overlay.water_origin = {-12, 0};
@@ -248,12 +250,29 @@ bool OverlayReadback(Context& context, int drawable_height) {
     overlay.fog_width = overlay.fog_height = 2;
     REQUIRE(context.PrepareOverlay(overlay, error));
     const auto dim_water = water_strip(5.);
-    overlay.water = nullptr;
+    overlay.water_shimmer = false;
     REQUIRE(water_strip(5.) == dim_water && glGetError() == GL_NO_ERROR);
 
     // Smoke darkens terrain but doesn't dim bright fire, UI or shroud.
     overlay.fog = clear_fog;
     overlay.fog_width = overlay.fog_height = 1;
+    overlay.water_origin = {-8, 0}; // Visibility changes at local x = 16.
+    constexpr LightQuad ring{10.5f, 7.5f, 10.f, 1.f, .75f, .4f, .8f, true, .4f, true};
+    overlay.battlefield = {&ring, 1};
+    REQUIRE(context.PrepareOverlay(overlay, error));
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(pixel(5, 9, 0xECD9B5, 2)); // Additive crest.
+    REQUIRE(pixel(6, 9, 0x868D8C, 2)); // Smooth band, not squared falloff.
+    REQUIRE(pixel(13, 9, water_base) && pixel(21, 9, water_base)); // Hollow center and hidden crest.
+    mask[7 * 24 + 2] = 0;
+    REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
+    context.DrawOverlay(overlay);
+    REQUIRE(pixel(5, 9, water_base)); // The crest cannot cover UI.
+    mask[7 * 24 + 2] = 255;
+    overlay.battlefield = {};
+    overlay.terrain = nullptr;
+
     constexpr unsigned smoke_terrain = 0xFFA48055, fire = 0xFFFFEC90;
     pixels.fill(smoke_terrain);
     pixels[4 * width + 6] = fire;
@@ -336,6 +355,7 @@ bool Readback(bool& core_available) {
     REQUIRE(OverlayReadback(context, h));
     REQUIRE(world_shake_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
     REQUIRE(bloom_trail_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
+    REQUIRE(blast_overlay_fixture::verify(context, dk::video_gl::FrameFormat::Rgba, h, glReadPixels, glGetError));
     context.Close();
     context.Close();
     REQUIRE(!SDL_GL_GetCurrentContext());

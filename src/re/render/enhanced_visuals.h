@@ -13,6 +13,10 @@ namespace dk {
 struct SPRITE;
 struct DISPLAY_ELEMENT;
 struct EXPLOSION_TYPE;
+struct BUILDING;
+struct UNIT;
+struct WEAPON_TYPE;
+struct PROJECTILE;
 struct TILE_BITMAP;
 struct GRAPH_CLIP_RECT;
 struct GRAPH_DIRTY_GRID;
@@ -110,7 +114,7 @@ std::optional<Pose> bird_pose(const Bird& bird, double now);
 class Scene {
 public:
     explicit Scene(std::uint32_t seed = 1) : rng_(seed ? seed : 1) {}
-    void blast(Point origin, float power, double now);
+    void blast(Point origin, float power, double now, float radius = 0.f);
     void advance(double now);
     void visit_trees(std::span<const Tree> trees, double now);
     Point impulse(Point point, double now) const;
@@ -133,6 +137,8 @@ private:
 };
 
 void reset();
+std::span<const Wave> active_waves();
+void notify_heavy_blast(int x, int y, float power, float radius);
 float weapon_blast_power(int damage, int blast_radius_px);
 void notify_heavy_blast(int world_x, int world_y, int damage, int blast_radius_px);
 void notify_heavy_blast(int world_x, int world_y, float power);
@@ -152,6 +158,9 @@ struct SmokePuff {
     Point origin, velocity;
     double start{}, duration{};
     float peak{}, phase{};
+    float initial_radius = 14.f, final_radius = 34.f;
+    Point emitter{};
+    int viewer = -1;
 };
 struct SmokePose { Point center; float radius{}, opacity{}; };
 std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now);
@@ -186,6 +195,7 @@ TrailKind projectile_trail(std::string_view weapon_name, std::string_view anim_n
 struct LightPulse {
     Light light;
     double start{}, duration{};
+    int viewer = -1; // Battlefield effects use hard visibility as well as soft shroud.
     float intensity_at(double now) const;
 };
 std::optional<LightPulse> explosion_light(int size, Point origin, double now);
@@ -222,6 +232,14 @@ private:
 };
 
 void notify_explosion_light(int size, int x, int y);
+// Capture the sprite footprint before its display elements are removed.
+void notify_building_destroyed(const BUILDING& building);
+void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon);
+void notify_impact(const PROJECTILE& projectile, bool actor_hit = false);
+void notify_vortex(float x, float y);
+void notify_phase(const UNIT& unit);
+void notify_emp(const UNIT& unit);
+void notify_power_spike(const BUILDING& building);
 void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
                   int world_origin_x, int world_origin_y, int team, double now);
 void reset();

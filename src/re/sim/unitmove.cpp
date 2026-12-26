@@ -7,6 +7,7 @@
 #include "core/line.h"
 #include "world/map.h"
 #include "render/phaseeff.h"
+#include "render/enhanced_visuals.h"
 #include "sim/prereq.h"
 #include "save/save.h"
 #include "sim/target.h"
@@ -1107,6 +1108,7 @@ int Units_DoUnPhase(UNIT* unit) {
     update_render(unit);
     ::dk::Units_UpdateDisplayLayer(unit);
     ::dk::Units_PlayAnimation(unit, move_type(unit->type).phase_animation, 3);
+    if (::dk::enhanced_visuals) atmosphere::notify_phase(*unit);
     const int order = unit->current_order.kind;
     if (order != 2 && order != 1) Units_SOrderNone(unit);
     announce_phase(unit);

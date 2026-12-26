@@ -178,6 +178,11 @@ void record_spawn(const DISPLAY_ELEMENT* element) {
     history.try_emplace(element, History{raw, raw, {}, tick, true});
 }
 
+static bool spawned_this_tick(const DISPLAY_ELEMENT* element) {
+    const auto it = history.find(element);
+    return it != history.end() && it->second.tick == tick && it->second.spawned;
+}
+
 void record_update(const DISPLAY_ELEMENT* element, int x, int y) {
     if (!capturing) {
         // A position set by an editor or between gameplay ticks should snap.
@@ -892,11 +897,12 @@ float Scene::random() {
     return (rng_ >> 8U) * (1.f / 16777216.f);
 }
 
-void Scene::blast(Point origin, float power, double now) {
+void Scene::blast(Point origin, float power, double now, float radius) {
     if (power < .08f) return;
     const float scale = std::min(power, 1.f);
     waves_[next_wave_] = {origin, now, 3.4f * scale,
-                           std::lerp(145.f, 185.f, scale), std::lerp(180.f, 520.f, scale)};
+                           std::lerp(145.f, 185.f, scale),
+                           radius > 0.f ? radius : std::lerp(180.f, 520.f, scale)};
     next_wave_ = (next_wave_ + 1) % waves_.size();
 }
 
@@ -1015,6 +1021,10 @@ void reset() {
     nearby_count = 0;
 }
 
+std::span<const Wave> active_waves() {
+    return live_scene ? live_scene->waves() : std::span<const Wave>{};
+}
+
 float weapon_blast_power(int damage, int blast_radius_px) {
     if (damage < 18 || blast_radius_px < 20) return 0.f;
     // Ease in the radius so a narrow, very high-damage blast (Fortress)
@@ -1036,6 +1046,13 @@ void notify_heavy_blast(int x, int y, float power) {
         atmosphere::spawn_smoke(x, y, power, now);
         if (power >= .35f) atmosphere::queue_blast_shake(power, x, y, now);
     }
+}
+
+void notify_heavy_blast(int x, int y, float power, float radius) {
+    if (!::dk::enhanced_visuals || !visible(x, y)) return;
+    const double now = visual_seconds();
+    scene().blast({static_cast<float>(x), static_cast<float>(y)}, power, now, radius);
+    atmosphere::queue_blast_shake(power, x, y, now);
 }
 
 void observe_tree(int x, int y, float canopy) {
@@ -1092,6 +1109,7 @@ namespace atmosphere {
 namespace {
 
 constexpr std::size_t light_capacity = 24, projectile_capacity = 12;
+constexpr std::size_t blast_pulse_capacity = 16, cooling_pulse_capacity = 4;
 constexpr std::size_t completion_capacity = 8;
 constexpr double shake_duration = .28;
 std::array<LightPulse, light_capacity> pulses{};
@@ -1101,6 +1119,13 @@ std::array<SmokePuff, smoke_capacity> smoke_puffs{};
 std::array<video_gl::SmokeQuad, smoke_capacity> smoke_quads{};
 std::size_t next_smoke{};
 
+bool visible(float x, float y, int team);
+
+void add_smoke(const SmokePuff& puff) {
+    smoke_puffs[next_smoke] = puff;
+    next_smoke = (next_smoke + 1) % smoke_capacity;
+}
+
 void spawn_smoke(int x, int y, float power, double now) {
     const int count = 3 + static_cast<int>(std::clamp(power, 0.f, 1.f) * 3.f);
     const float wind = foliage::wind_at(x, y, now);
@@ -1108,28 +1133,32 @@ void spawn_smoke(int x, int y, float power, double now) {
         // A fixed spread and different drift speeds avoid involving either game RNG.
         const float spread = 2.f * i / (count - 1) - 1.f;
         const float variation = ((next_smoke * 17) % smoke_capacity) / static_cast<float>(smoke_capacity - 1);
-        smoke_puffs[next_smoke] = {{x + spread * 11.f, y - variation * 9.f},
-                                  {wind * 12.f + spread * 4.f, -9.f - variation * 5.f},
-                                  now, std::lerp(2.2, 3.5, static_cast<double>(variation)),
-                                  std::lerp(.32f, .42f, variation), variation};
-        next_smoke = (next_smoke + 1) % smoke_capacity;
+        add_smoke({{x + spread * 11.f, y - variation * 9.f},
+                   {wind * 12.f + spread * 4.f, -9.f - variation * 5.f},
+                   now, std::lerp(2.2, 3.5, static_cast<double>(variation)),
+                   std::lerp(.32f, .42f, variation), variation});
     }
 }
 
-std::span<const video_gl::SmokeQuad> collect_smoke(int world_x, int world_y, int width, int height, double now) {
+std::span<const video_gl::SmokeQuad> collect_smoke(int team, int world_x, int world_y, int width, int height,
+                                                   double now) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < smoke_capacity; ++i) {
         const auto& puff = smoke_puffs[(next_smoke + i) % smoke_capacity];
         const auto pose = smoke_pose(puff, now);
         if (!pose) continue;
         const auto [center, radius, opacity] = *pose;
+        const bool strict = puff.viewer >= 0;
+        if (strict && (puff.viewer != team || !visible(puff.emitter.x, puff.emitter.y, team) ||
+                       !visible(center.x, center.y, team))) continue;
         const float x = center.x - world_x, y = center.y - world_y;
         if (x + radius <= 0.f || x - radius >= width || y + radius <= 0.f || y - radius >= height) continue;
-        smoke_quads[count++] = {x, y, radius, opacity, puff.phase + static_cast<float>(now - puff.start) * .04f};
+        smoke_quads[count++] = {x, y, radius, opacity, puff.phase + static_cast<float>(now - puff.start) * .04f,
+                                strict};
     }
     return {smoke_quads.data(), count};
 }
-std::size_t next_pulse{}, next_shake{};
+std::size_t next_pulse{}, next_cooling{}, next_local{}, next_shake{};
 Weather weather;
 std::optional<Biome> active_biome;
 
@@ -1163,7 +1192,7 @@ float weather_sample(std::uint32_t seed) {
 }
 
 bool visible(float x, float y, int team) {
-    if (team < 0 || team >= 9 || x < 0.f || y < 0.f || x >= map_width() * 24.f || y >= map_height() * 24.f)
+    if (team < 0 || team >= 9 || !(x >= 0.f && y >= 0.f && x < map_width() * 24.f && y < map_height() * 24.f))
         return false;
     return (!fog_visibility_enabled && !fog_shroud_enabled) ||
         (low_fog_grids[team] && Fog_Visible(static_cast<int>(x) / 24, static_cast<int>(y) / 24, team));
@@ -1174,11 +1203,55 @@ bool starts_with_ascii(std::string_view name, std::string_view prefix) {
         [](char lower, char c) { return lower == (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
 }
 
+bool same_name(std::string_view name, std::string_view expected) {
+    return name.size() == expected.size() && starts_with_ascii(name, expected);
+}
+
 bool excluded_weapon(std::string_view name) {
     for (const std::string_view weapon : {"claws", "contaminator", "medicheal", "amperamp", "mechanicrepair",
                                           "chaff", "polyacid", "shredder", "noweapon", "noweapon2", "suicidenuke"})
-        if (name.size() == weapon.size() && starts_with_ascii(name, weapon)) return true;
+        if (same_name(name, weapon)) return true;
     return false;
+}
+
+bool suppress_in_flight(std::string_view weapon, std::string_view animation) {
+    if (excluded_weapon(weapon)) return true;
+    // Stock beam, rail and rapid-fire art, including the shared Neutron animation.
+    for (const std::string_view prefix : {"eoncnpr", "eorgnpr", "eolaspr", "eoorbpr", "eolgtpr", "eochfpr", "eorfgpr"})
+        if (starts_with_ascii(animation, prefix)) return true;
+    // Match canonical names even if a mission or mod substitutes the animation.
+    // GatPlasma and ElectroBlast share art with travelling PlasmaCannon and TankHunterGun.
+    for (const std::string_view name : {"neutronass", "cyclonecannon", "huntergun", "railgun", "doublerailgun",
+                                       "triplerailgun", "sniperrifle", "radec", "laserrifle", "laserpistol",
+                                       "civilianpistol", "phasetankcannon", "lasercannon", "fixedgroundtoairlaser",
+                                       "impfixedgroundtoairlaser", "fixedlaserplat", "groundtoairlaser",
+                                       "gatlaser", "gatplasma", "furygun2", "geminifull", "geminihalf", "electroblast",
+                                       "temporalrift", "seismicwave", "selfdestruct1"})
+        if (same_name(weapon, name)) return true;
+    return false;
+}
+
+bool has_travel_time(const PROJECTILE& projectile) {
+    const auto* weapon = projectile.type;
+    if (!weapon || (weapon->kind != 0 && weapon->kind != 1) || projectile.persistent_count ||
+        !(projectile.distance > 0.f)) return false;
+
+    // Match the native linear/homing speed update for the first two ticks.
+    const float initial = weapon->field_64;
+    float second = initial;
+    if (weapon->field_6C > initial) {
+        second += weapon->field_68;
+        if (weapon->kind == 1) second = std::min(second, weapon->field_6C);
+    }
+    if (!(weapon->travel_limit > std::max(initial, initial + second))) return false;
+
+    // A close shot may spend only one more tick in flight after its launch tick.
+    // Don't drop the final samples of a shot which has already travelled.
+    if (!motion::spawned_this_tick(projectile.element)) return true;
+    if (projectile.distance <= projectile.speed) return false;
+    if (weapon->kind == 0) return true;
+    const float dx = projectile.x - projectile.impact_x, dy = projectile.y - projectile.impact_y;
+    return dx * dx + dy * dy > projectile.speed * projectile.speed;
 }
 
 template<std::size_t N>
@@ -1186,7 +1259,7 @@ std::string_view name_view(const char (&name)[N]) {
     return {name, static_cast<std::size_t>(std::find(std::begin(name), std::end(name), '\0') - std::begin(name))};
 }
 
-constexpr std::size_t trail_capacity = 64, trail_point_capacity = 14;
+constexpr std::size_t trail_capacity = 64, trail_point_capacity = 14, building_debris_draw_cap = 36;
 constexpr double trail_lifetime(TrailKind kind) {
     if (kind == TrailKind::Tracer) return .085;
     return kind == TrailKind::Energy ? .14 : kind == TrailKind::FierySmoke ? 1.2 : 1.1;
@@ -1232,7 +1305,7 @@ bool visible_segment(Point from, Point to, int team) {
 struct Trails {
     std::array<ProjectileTrail, trail_capacity> pool{};
     std::array<std::array<video_gl::TrailVertex, 2 * trail_point_capacity>, trail_capacity> vertices{};
-    std::array<video_gl::TrailRibbon, trail_capacity> ribbons{};
+    std::array<video_gl::TrailRibbon, trail_capacity + building_debris_draw_cap> ribbons{};
     int team = -1;
     double now{};
 
@@ -1258,7 +1331,7 @@ struct Trails {
         }
         for (auto* projectile = projectile_head_storage; projectile; projectile = projectile->next) {
             const auto* element = projectile->element;
-            if (!projectile->type || !projectile->animation.type || !element || !Sortdisp_CheckOn(element) ||
+            if (!projectile->animation.type || !element || !Sortdisp_CheckOn(element) || !has_travel_time(*projectile) ||
                 !visible(static_cast<float>(element->x), static_cast<float>(element->y), team)) continue;
             const auto [x, y] = motion::position(element);
             constexpr int margin = 96;
@@ -1316,8 +1389,9 @@ struct Trails {
         for (auto& trail : pool) if (!trail.visited) trail.projectile = nullptr;
     }
 
-    std::span<const video_gl::TrailRibbon> collect(int viewer, int world_x, int world_y) {
-        if (team != viewer) return {};
+    std::span<const video_gl::TrailRibbon> collect(int viewer, int world_x, int world_y,
+                                                  std::span<const video_gl::TrailRibbon> debris) {
+        if (team != viewer) return debris;
         std::size_t count = 0;
         for (const auto& trail : pool) {
             if (trail.count < 2) continue;
@@ -1370,6 +1444,8 @@ struct Trails {
             }
             ribbons[count++] = {{out.data(), 2 * trail.count}, additive};
         }
+        std::ranges::copy(debris, ribbons.begin() + count);
+        count += debris.size();
         return {ribbons.data(), count};
     }
 };
@@ -1387,24 +1463,399 @@ struct BuildingBounds {
     float half_width, half_height;
 };
 
-BuildingBounds building_bounds(const BUILDING& building) {
+std::optional<BuildingBounds> sprite_bounds(const DISPLAY_ELEMENT* element, bool interpolated = false) {
+    if (!element || !element->sprite) return std::nullopt;
+    int left{}, top{}, right{}, bottom{};
+    Sortdisp_GetExtent(element, &left, &top, &right, &bottom);
+    if (right <= left || bottom <= top) return std::nullopt;
+    const auto offset = interpolated ? motion::offset(element) : motion::Position{};
+    return BuildingBounds{{left + (right - left) * .5f + offset.x, top + (bottom - top) * .5f + offset.y},
+                          (right - left) * .5f, (bottom - top) * .5f};
+}
+
+std::optional<BuildingBounds> building_sprite_bounds(const BUILDING& building, bool on_screen = false) {
     // The body is on overlay 1. Overlay 0 may be all that's available.
     for (const auto* overlay : {building.overlays[1], building.overlays[0]}) {
         const auto* element = overlay ? overlay->element : nullptr;
-        if (!element || !element->sprite) continue;
-        int left{}, top{}, right{}, bottom{};
-        Sortdisp_GetExtent(element, &left, &top, &right, &bottom);
-        if (right > left && bottom > top) {
-            const float w = (right - left) * .5f, h = (bottom - top) * .5f;
-            return {{(left + right) * .5f, (top + bottom) * .5f}, w, h};
-        }
+        if (on_screen && (!element || !Sortdisp_CheckOn(element))) continue;
+        if (auto bounds = sprite_bounds(element, on_screen)) return bounds;
     }
+    return std::nullopt;
+}
 
+BuildingBounds building_bounds(const BUILDING& building) {
+    if (const auto bounds = building_sprite_bounds(building)) return *bounds;
     // Without a sprite, keep the footprint estimate centered on the hotspot.
     const auto* footprint = building.type->footprint;
     const float w = footprint ? std::max<int>(1, footprint->width) * 12.f : 12.f;
     const float h = footprint ? std::max<int>(1, footprint->height) * 12.f : 12.f;
     return {{building.tile_x * 24.f, building.tile_y * 24.f}, w, h};
+}
+
+const DISPLAY_ELEMENT* unit_element(const UNIT& unit) {
+    return unit.primary_part ? unit.primary_part->element : nullptr;
+}
+
+bool water_tile(int x, int y) {
+    if (!map_rows() || x < 0 || y < 0 || x >= map_width() || y >= map_height()) return false;
+    const auto tile = Map_TileId(x, y);
+    int corners = 0;
+    for (unsigned shift = 0; shift < 16; shift += 4) corners += ((tile >> shift) & 15U) == 0;
+    return corners >= 2;
+}
+
+bool intersects(Point center, float rx, float ry, const GRAPH_CLIP_RECT& view) {
+    return center.x + rx > view.x && center.x - rx < view.x + view.width &&
+           center.y + ry > view.y && center.y - ry < view.y + view.height;
+}
+
+bool intersects(Point center, float radius, const GRAPH_CLIP_RECT& view) {
+    return intersects(center, radius, radius, view);
+}
+
+struct BuildingBlast {
+    enum Kind { Dome, Shockwave };
+    Point emitter, origin;
+    double start{}, duration{};
+    float initial_radius{}, final_radius{}, rise{}, seed{}, intensity{};
+    Kind kind{};
+    int viewer = -1;
+};
+
+struct BuildingDetonations {
+    struct Debris { WeldingSpark arc; int viewer = -1; };
+    std::array<BuildingBlast, video_gl::blast_capacity> pool{};
+    std::array<Debris, 64> debris{};
+    std::array<video_gl::BlastQuad, video_gl::blast_capacity> quads{};
+    std::array<std::array<video_gl::TrailVertex, 4>, building_debris_draw_cap> streaks{};
+    std::array<video_gl::TrailRibbon, building_debris_draw_cap> ribbons{};
+    std::size_t next_blast{}, next_debris{};
+
+    void add(BuildingBlast blast) {
+        blast.seed = weather_sample(static_cast<std::uint32_t>(next_blast) + 311);
+        pool[next_blast] = blast;
+        next_blast = (next_blast + 1) % pool.size();
+    }
+
+    void burst(Point center, float scale, double now, int viewer) {
+        const int count = 10 + static_cast<int>(std::lround(8.f * scale));
+        for (int i = 0; i < count; ++i) {
+            const float phase = weather_sample(static_cast<std::uint32_t>(next_debris) + 143);
+            const float angle = 2.f * std::numbers::pi_v<float> * (i + phase * .6f) / count;
+            const float speed = std::lerp(75.f, 155.f, scale) * std::lerp(.60f, 1.f, phase);
+            const Point velocity{std::cos(angle) * speed, std::sin(angle) * speed * .50f - 43.f};
+            debris[next_debris] = {{center, center, velocity, now, .56 + phase * .30}, viewer};
+            next_debris = (next_debris + 1) % debris.size();
+        }
+    }
+
+    std::span<const video_gl::BlastQuad> collect(const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < pool.size(); ++i) {
+            const auto& blast = pool[(next_blast + i) % pool.size()];
+            const double seconds = now - blast.start;
+            if (blast.viewer != viewer || seconds < 0. || seconds >= blast.duration ||
+                !visible(blast.emitter.x, blast.emitter.y, viewer)) continue;
+            const float age = static_cast<float>(seconds / blast.duration);
+            const float growth = 1.f - (1.f - age) * (1.f - age);
+            const float rx = std::lerp(blast.initial_radius, blast.final_radius, growth);
+            const float ry = rx * (blast.kind == BuildingBlast::Dome ? .78f : .65f);
+            const Point center{blast.origin.x, blast.origin.y - blast.rise * age};
+            if (!intersects(center, 1.16f * rx, 1.16f * ry, view)) continue;
+            quads[count++] = {center.x - view.x, center.y - view.y, rx, ry,
+                              age, blast.seed, blast.kind, blast.intensity};
+        }
+        return {quads.data(), count};
+    }
+
+    std::span<const video_gl::TrailRibbon> collect_debris(const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < debris.size() && count < streaks.size(); ++i) {
+            const auto& spark = debris[(next_debris + debris.size() - 1 - i) % debris.size()];
+            const auto& arc = spark.arc;
+            if (spark.viewer != viewer || !visible(arc.emitter.x, arc.emitter.y, viewer)) continue;
+            const auto pose = welding_spark_pose(arc, now);
+            if (!pose || !visible(pose->center.x, pose->center.y, viewer) ||
+                !intersects(pose->center, 15.f, view)) continue;
+            // Differentiate the welding arc (y = vy*t + 130*t²) to align each streak with its motion.
+            const float vx = arc.velocity.x, vy = arc.velocity.y + 260.f * static_cast<float>(now - arc.start);
+            const float speed = std::hypot(vx, vy);
+            if (speed < 1.f) continue;
+            const float len = std::clamp(speed * .075f, 4.f, 12.f);
+            const float dx = vx / speed, dy = vy / speed;
+            const float width = .65f + .4f * pose->opacity;
+            const float ox = -dy * width, oy = dx * width;
+            const Point head{pose->center.x - view.x, pose->center.y - view.y};
+            const Point tail{head.x - len * dx, head.y - len * dy};
+            auto& out = streaks[count];
+            out = {{
+                {tail.x, tail.y, ox * .5f, oy * .5f, .85f, .19f, .035f, 0.f, -1.f},
+                {tail.x, tail.y, -ox * .5f, -oy * .5f, .85f, .19f, .035f, 0.f, 1.f},
+                {head.x, head.y, ox, oy, pose->r / 255.f, pose->g / 255.f, pose->b / 255.f, pose->opacity, -1.f},
+                {head.x, head.y, -ox, -oy, pose->r / 255.f, pose->g / 255.f, pose->b / 255.f, pose->opacity, 1.f}
+            }};
+            ribbons[count++] = {out, true, true};
+        }
+        return {ribbons.data(), count};
+    }
+};
+
+BuildingDetonations detonations;
+
+constexpr std::size_t ring_capacity = 8, particle_capacity = 112, particle_draw_cap = 64;
+constexpr std::size_t damage_emitter_cap = 14, vehicle_emitter_cap = 16;
+using Tint = std::array<float, 3>;
+constexpr Tint ember_tint{1.f, .56f, .22f}, electric{.48f, .83f, 1.f};
+
+struct TimedQuad {
+    Point origin;
+    Tint color;
+    double start{}, duration{};
+    float initial_radius{}, final_radius{}, opacity{};
+    float ring_width{}; // Logical pixels.
+    int viewer = -1;
+};
+
+struct BattlefieldParticle {
+    WeldingSpark arc;
+    TimedQuad quad;
+    bool spark{};
+    bool charged{};
+};
+
+template<typename T, std::size_t N, typename Less>
+void shortlist(std::array<T, N>& items, std::size_t& count, const T& candidate, Less less) {
+    const auto end = items.begin() + count;
+    const auto at = std::upper_bound(items.begin(), end, candidate, less);
+    if (at == items.end()) return;
+    if (count < N) ++count;
+    std::move_backward(at, items.begin() + count - 1, items.begin() + count);
+    *at = candidate;
+}
+
+struct EmitterKey {
+    const void* actor{};
+    int id{};
+    bool operator==(const EmitterKey&) const = default;
+};
+
+struct Battlefield {
+    struct DamageEmitter {
+        EmitterKey key;
+        double smoke_at{}, spark_at{};
+    };
+    struct VehicleHistory {
+        EmitterKey key;
+        motion::Position position;
+        std::uint64_t frame{};
+        double next_emit{};
+    };
+
+    std::array<TimedQuad, ring_capacity> rings{};
+    std::array<BattlefieldParticle, particle_capacity> particles{};
+    std::array<video_gl::LightQuad, ring_capacity + particle_draw_cap> quads{};
+    std::array<DamageEmitter, damage_emitter_cap> damaged{};
+    std::array<VehicleHistory, 256> vehicles{};
+    std::size_t next_ring{}, next_particle{};
+    std::uint64_t frame{};
+    int team = -1;
+
+    void ring(const TimedQuad& quad) {
+        rings[next_ring] = quad;
+        next_ring = (next_ring + 1) % rings.size();
+    }
+
+    void particle(const BattlefieldParticle& particle) {
+        particles[next_particle] = particle;
+        next_particle = (next_particle + 1) % particles.size();
+    }
+
+    void sparks(Point center, int count, float speed, double duration, double now, int viewer, bool charged = false) {
+        for (int i = 0; i < count; ++i) {
+            // Evenly spaced directions with independent, fixed visual variation.
+            const float variation = weather_sample(static_cast<std::uint32_t>(next_particle) + 71);
+            const float angle = 2.f * std::numbers::pi_v<float> * (i + .4f * variation) / count;
+            const float velocity = speed * std::lerp(.55f, 1.f, variation);
+            const WeldingSpark arc{center, center, {std::cos(angle) * velocity, std::sin(angle) * velocity - speed * .42f},
+                                   now, duration * std::lerp(.55, 1., static_cast<double>(variation))};
+            particle({arc, {center, electric, now, duration, 0.f, 0.f, 1.f, 0.f, viewer}, true, charged});
+        }
+    }
+
+    void dust(Point origin, Point velocity, double now, double duration, float initial_radius, float final_radius,
+              float opacity, int viewer) {
+        const auto color = active_biome == Biome::Snow ? Tint{.86f, .93f, 1.f} :
+                           active_biome == Biome::Barren ? Tint{.76f, .61f, .43f} : Tint{.59f, .53f, .43f};
+        particle({{origin, origin, velocity},
+                  {origin, color, now, duration, initial_radius, final_radius, opacity, 0.f, viewer}});
+    }
+
+    void advance(const GRAPH_CLIP_RECT& view, int viewer, double now);
+
+    std::span<const video_gl::LightQuad> collect(const GRAPH_CLIP_RECT& view, int viewer, double now) {
+        std::size_t count = 0;
+        const auto add = [&](Point center, float radius, Tint color, float alpha, float ring_width, bool additive) {
+            if (alpha > 0.f && visible(center.x, center.y, viewer) && intersects(center, radius, view))
+                quads[count++] = {center.x - view.x, center.y - view.y, radius,
+                                  color[0], color[1], color[2], alpha, true, ring_width / radius, additive};
+        };
+        const auto draw = [&](const TimedQuad& quad, Point center, bool additive) {
+            const double age = now - quad.start;
+            if (age < 0. || age >= quad.duration) return;
+            const float t = static_cast<float>(age / quad.duration);
+            const float growth = quad.ring_width > 0.f ? 1.f - (1.f - t) * (1.f - t) : t;
+            add(center, std::lerp(quad.initial_radius, quad.final_radius, growth), quad.color,
+                quad.opacity * (1.f - t) * (1.f - t), quad.ring_width, additive);
+        };
+        for (const auto& ring : rings)
+            if (ring.viewer == viewer) draw(ring, ring.origin, true);
+        const auto limit = count + particle_draw_cap;
+        for (std::size_t i = 0; i < particles.size() && count < limit; ++i) {
+            const auto& p = particles[(next_particle + particles.size() - 1 - i) % particles.size()];
+            if (p.quad.viewer != viewer || !visible(p.arc.emitter.x, p.arc.emitter.y, viewer)) continue;
+            if (p.spark) {
+                if (const auto pose = welding_spark_pose(p.arc, now)) {
+                    const Tint color = p.charged ? electric : Tint{pose->r / 255.f, pose->g / 255.f, pose->b / 255.f};
+                    add(pose->center, pose->size + .2f, color, pose->opacity * .9f, 0.f, true);
+                }
+            } else {
+                const float age = static_cast<float>(now - p.quad.start);
+                draw(p.quad, {p.quad.origin.x + age * p.arc.velocity.x, p.quad.origin.y + age * p.arc.velocity.y},
+                     false);
+            }
+        }
+        return {quads.data(), count};
+    }
+};
+
+Battlefield battlefield;
+
+enum class PulsePriority { Blast, Cooling, Local };
+
+void add_pulse(LightPulse pulse, PulsePriority priority) {
+    switch (priority) {
+    case PulsePriority::Blast:
+        pulses[next_pulse++ % blast_pulse_capacity] = pulse;
+        break;
+    case PulsePriority::Cooling:
+        pulses[blast_pulse_capacity + next_cooling++ % cooling_pulse_capacity] = pulse;
+        break;
+    case PulsePriority::Local:
+        constexpr auto offset = blast_pulse_capacity + cooling_pulse_capacity;
+        pulses[offset + next_local++ % (light_capacity - offset)] = pulse;
+        break;
+    }
+}
+
+void damage_smoke(Point center, float size, float opacity, double now, int team, int ordinal = 0) {
+    const float phase = weather_sample(static_cast<std::uint32_t>(next_smoke) + 13);
+    const float wind = foliage::wind_at(center.x, center.y, now);
+    const Point origin{center.x + (phase - .5f) * size, center.y - ordinal * size * .5f};
+    add_smoke({origin, {wind * 7.f, -5.f - ordinal * 2.f}, now, ordinal ? 3.2 : 2.4,
+               opacity, phase, size * .55f, size * 1.45f, center, team});
+}
+
+void Battlefield::advance(const GRAPH_CLIP_RECT& view, int viewer, double now) {
+    if (!::dk::enhanced_visuals) return;
+    if (team != viewer) {
+        team = viewer;
+        damaged = {};
+        vehicles = {};
+    }
+    ++frame;
+    struct DamageCandidate { EmitterKey key; Point center; float hp, distance; };
+    struct VehicleCandidate {
+        VehicleHistory* history;
+        EmitterKey key;
+        Point center, delta;
+        float distance;
+        bool water;
+    };
+    std::array<DamageCandidate, damage_emitter_cap> damage_candidates{};
+    std::array<VehicleCandidate, vehicle_emitter_cap> vehicle_candidates{};
+    std::size_t damage_count = 0, vehicle_count = 0;
+    const auto distance = [&](Point p) {
+        const float dx = p.x - (view.x + view.width * .5f), dy = p.y - (view.y + view.height * .5f);
+        return dx * dx + dy * dy;
+    };
+    const auto candidate = [&](const BuildingBounds& bounds) {
+        return intersects(bounds.center, 0.f, view) && visible(bounds.center.x, bounds.center.y, viewer);
+    };
+    const auto damage = [&](EmitterKey key, Point center, int hp, int maximum) {
+        shortlist(damage_candidates, damage_count, {key, center, static_cast<float>(hp) / maximum, distance(center)},
+                  [](const auto& a, const auto& b) { return a.hp < b.hp || (a.hp == b.hp && a.distance < b.distance); });
+    };
+    for (const auto* building = building_head(); building; building = building->next) {
+        if (!building->type || building->hp <= 0 || building->hp * 2LL >= building->type->max_hp) continue;
+        if (const auto bounds = building_sprite_bounds(*building, true); bounds && candidate(*bounds))
+            damage({building, building->id}, bounds->center, building->hp, building->type->max_hp);
+    }
+    for (const auto& player : teams()) {
+        for (const auto* unit = player.unit_head; unit; unit = unit->next) {
+            if (!unit->type || unit->hp <= 0 || (unit->flags & 8U) || (unit->type->flags & 0x400U)) continue;
+            // Native movement modes: hover (1), fixed (2), and ground (3).
+            const bool moves_on_surface = unit->category == 1 || unit->category == 3;
+            if (!moves_on_surface && unit->category != 2) continue;
+            const auto* element = unit_element(*unit);
+            if (!element || !Sortdisp_CheckOn(element)) continue;
+            const auto bounds = sprite_bounds(element, true);
+            if (!bounds || !candidate(*bounds)) continue;
+            const auto center = bounds->center;
+            // Stock infantry mass is 1; vehicle-class mass starts at 10.
+            if (unit->type->mass >= 10 && unit->hp * 2LL < unit->type->max_hp)
+                damage({unit, unit->id}, center, unit->hp, unit->type->max_hp);
+            if (!moves_on_surface) continue;
+            const EmitterKey key{unit, unit->id};
+            const auto position = motion::position(element);
+            auto& history = vehicles[static_cast<unsigned>(unit->id) % vehicles.size()];
+            const bool tracked = history.key == key && history.frame == frame - 1;
+            const Point delta{static_cast<float>(position.x) - history.position.x,
+                              static_cast<float>(position.y) - history.position.y};
+            const double next_emit = tracked ? history.next_emit : now;
+            history = {key, position, frame, next_emit};
+            if (!tracked || now < next_emit || (delta.x == 0.f && delta.y == 0.f)) continue;
+            const float step = std::hypot(delta.x, delta.y);
+            if (step > motion::max_step) continue;
+            shortlist(vehicle_candidates, vehicle_count,
+                      {&history, key, center, {delta.x / step, delta.y / step}, distance(center),
+                       water_tile(unit->tile_x, unit->tile_y)},
+                      [](const auto& a, const auto& b) { return a.distance < b.distance; });
+        }
+    }
+    const auto previous = damaged;
+    damaged = {};
+    for (std::size_t i = 0; i < damage_count; ++i) {
+        const auto& target = damage_candidates[i];
+        auto& emitter = damaged[i];
+        const auto found = std::ranges::find(previous, target.key, &DamageEmitter::key);
+        emitter = found == previous.end() ? DamageEmitter{target.key} : *found;
+        const float phase = weather_sample(static_cast<std::uint32_t>(target.key.id));
+        if (now >= emitter.smoke_at) {
+            damage_smoke(target.center, 6.f, .19f, now, viewer);
+            emitter.smoke_at = now + .65 + .45 * phase;
+        }
+        if (target.hp < .25f && now >= emitter.spark_at) {
+            sparks(target.center, 2, 28.f, .28, now, viewer);
+            add_pulse({{target.center, 13.f, ember_tint[0], ember_tint[1], ember_tint[2], .16f}, now, .11, viewer},
+                      PulsePriority::Local);
+            emitter.spark_at = now + .5 + .55 * phase;
+        }
+    }
+    for (std::size_t i = 0; i < vehicle_count; ++i) {
+        const auto& [history, key, center, delta, score, water] = vehicle_candidates[i];
+        const float jitter = water ? 0.f :
+            3.f * (weather_sample(static_cast<std::uint32_t>(next_particle) + 37) - .5f);
+        const Point origin{center.x - delta.x * 7.f - delta.y * jitter, center.y - delta.y * 7.f + delta.x * jitter};
+        if (!visible(origin.x, origin.y, viewer)) continue;
+        if (history->key == key) history->next_emit = now + (water ? .19 : .13);
+        if (water) {
+            if (water_tile(static_cast<int>(origin.x) / 24, static_cast<int>(origin.y) / 24))
+                particle({{origin, origin, {}}, {origin, {.77f, .9f, .95f}, now, .6, 3.f, 13.f, .20f, 1.3f, viewer}});
+        } else {
+            const float wind = foliage::wind_at(origin.x, origin.y, now);
+            dust(origin, {wind * 6.f - delta.x * 3.f, -2.f - delta.y * 3.f}, now, .5, 2.5f, 4.5f, .14f, viewer);
+        }
+    }
 }
 
 struct BuildingVisualState {
@@ -1503,24 +1954,31 @@ bool spring_overlay(const OVERLAY& overlay) {
 std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int world_y, int width, int height,
                                                    double now) {
     std::size_t count = 0;
-    const auto emit = [&](const Light& light, float intensity) {
+    const auto emit = [&](const Light& light, float intensity, bool strict = false) {
         const float x = light.origin.x - world_x, y = light.origin.y - world_y;
         if (x + light.radius <= 0.f || x - light.radius >= width ||
             y + light.radius <= 0.f || y - light.radius >= height ||
             !visible(light.origin.x, light.origin.y, team)) return;
-        light_quads[count++] = {x, y, light.radius, light.r, light.g, light.b, intensity};
+        light_quads[count++] = {x, y, light.radius, light.r, light.g, light.b, intensity, strict};
+    };
+    const auto draw_pulse = [&](const LightPulse& pulse, bool cooling = false) {
+        if (pulse.viewer >= 0 && pulse.viewer != team) return;
+        const double age = now - pulse.start;
+        const float intensity = cooling && age >= 0. && age < pulse.duration
+            ? pulse.light.intensity * static_cast<float>(1. - age / pulse.duration) : pulse.intensity_at(now);
+        if (intensity > 0.f) emit(pulse.light, intensity, pulse.viewer >= 0);
     };
     // Reserve room for moving glows without allowing them to replace blast pulses.
-    for (std::size_t i = 0; i < pulses.size() && count < light_capacity - projectile_capacity; ++i) {
-        const auto& pulse = pulses[(next_pulse + pulses.size() - 1 - i) % pulses.size()];
-        const float intensity = pulse.intensity_at(now);
-        if (intensity > 0.f) emit(pulse.light, intensity);
-    }
+    constexpr auto blast_limit = light_capacity - projectile_capacity;
+    for (std::size_t i = 0; i < blast_pulse_capacity && count < blast_limit; ++i)
+        draw_pulse(pulses[(next_pulse + blast_pulse_capacity - 1 - i) % blast_pulse_capacity]);
+    for (std::size_t i = 0; i < cooling_pulse_capacity && count < blast_limit; ++i)
+        draw_pulse(pulses[blast_pulse_capacity + i], true);
 
     const auto limit = count + projectile_capacity;
     for (const auto* projectile = projectile_head_storage; projectile && count < limit; projectile = projectile->next) {
-        if (!projectile->type || !projectile->animation.type ||
-            !projectile->element || !Sortdisp_CheckOn(projectile->element)) continue;
+        if (!projectile->animation.type || !projectile->element ||
+            !Sortdisp_CheckOn(projectile->element) || !has_travel_time(*projectile)) continue;
         const auto* element = projectile->element;
         if (!visible(static_cast<float>(element->x), static_cast<float>(element->y), team)) continue;
         const auto [x, y] = motion::position(element);
@@ -1541,15 +1999,14 @@ std::span<const video_gl::LightQuad> collect_lights(int team, int world_x, int w
             if (intensity > 0.f) emit(flash.light, intensity);
         }
     }
+    for (std::size_t i = blast_pulse_capacity + cooling_pulse_capacity;
+         i < pulses.size() && count < light_capacity; ++i)
+        draw_pulse(pulses[i]);
     return {light_quads.data(), count};
 }
 
-} // namespace
-
-std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std::string_view anim_name) {
-    // Utility and melee weapons can reuse a luminous animation without firing a glowing projectile.
-    if (excluded_weapon(weapon_name)) return std::nullopt;
-
+// Shared palette only: muzzle flashes still use the weapon's original tint.
+std::optional<ProjectileGlow> shot_light_style(std::string_view anim_name) {
     const auto has_prefix = [&](std::initializer_list<std::string_view> prefixes) {
         return std::ranges::any_of(prefixes, [&](auto prefix) { return starts_with_ascii(anim_name, prefix); });
     };
@@ -1557,18 +2014,24 @@ std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std:
     if (starts_with_ascii(anim_name, "eoiarpr")) return ProjectileGlow{34.f, 1.f, .52f, .16f, .22f};
     if (has_prefix({"eolaspr", "eoorbpr"})) return ProjectileGlow{30.f, 1.f, .42f, .22f, .24f};
     if (has_prefix({"eoplspr", "eoncnpr", "eoskypr"})) return ProjectileGlow{34.f, 1.f, .68f, .25f, .26f};
-    constexpr std::string_view fury = "twint_animation";
     if (has_prefix({"eotacpr", "eolgtpr", "eothnpr"}) ||
-        (anim_name.size() == fury.size() && starts_with_ascii(anim_name, fury)))
+        same_name(anim_name, "twint_animation"))
         return ProjectileGlow{32.f, .30f, .78f, 1.f, .25f};
     return std::nullopt;
 }
 
+} // namespace
+
+std::optional<ProjectileGlow> projectile_glow(std::string_view weapon_name, std::string_view anim_name) {
+    if (suppress_in_flight(weapon_name, anim_name)) return std::nullopt;
+    return shot_light_style(anim_name);
+}
+
 TrailKind projectile_trail(std::string_view weapon_name, std::string_view anim_name) {
-    if (excluded_weapon(weapon_name)) return TrailKind::None;
+    if (suppress_in_flight(weapon_name, anim_name)) return TrailKind::None;
     if (starts_with_ascii(anim_name, "eofarpr") || starts_with_ascii(anim_name, "eomispr")) return TrailKind::Smoke;
     if (starts_with_ascii(anim_name, "eoiarpr")) return TrailKind::FierySmoke;
-    return projectile_glow(weapon_name, anim_name) ? TrailKind::Energy : TrailKind::Tracer;
+    return shot_light_style(anim_name) ? TrailKind::Energy : TrailKind::Tracer;
 }
 
 std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now) {
@@ -1580,7 +2043,7 @@ std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now) {
     const float ramp = std::clamp((seconds - .15f) / .35f, 0.f, 1.f);
     const float fade_in = ramp * ramp * (3.f - 2.f * ramp);
     return SmokePose{{puff.origin.x + puff.velocity.x * seconds, puff.origin.y + puff.velocity.y * seconds},
-                     std::lerp(14.f, 34.f, t), puff.peak * fade_in * (1.f - t) * (1.f - t)};
+                     std::lerp(puff.initial_radius, puff.final_radius, t), puff.peak * fade_in * (1.f - t) * (1.f - t)};
 }
 
 std::optional<WeldingSparkPose> welding_spark_pose(const WeldingSpark& spark, double now) {
@@ -1776,10 +2239,120 @@ void notify_explosion_light(int size, int x, int y) {
     if (size < 24) return;
     const Point origin{static_cast<float>(x), static_cast<float>(y)};
     const double now = visual_seconds();
-    if (auto pulse = explosion_light(size, origin, now)) {
-        pulses[next_pulse] = *pulse;
-        next_pulse = (next_pulse + 1) % pulses.size();
+    if (auto pulse = explosion_light(size, origin, now)) add_pulse(*pulse, PulsePriority::Blast);
+}
+
+namespace {
+bool accepts_battlefield(Point origin) {
+    return ::dk::enhanced_visuals && visible(origin.x, origin.y, g_viewing_team);
+}
+
+bool combat_projectile(const WEAPON_TYPE& weapon) {
+    return (weapon.kind == 0 || weapon.kind == 1) &&
+           (weapon.offense.base > 0 || weapon.alternate_damage > 0) && !excluded_weapon(name_view(weapon.name));
+}
+
+void ability_pulse(Point center, Tint color, float radius, float intensity, double duration, double now) {
+    add_pulse({{center, radius, color[0], color[1], color[2], intensity}, now, duration, g_viewing_team},
+              PulsePriority::Blast);
+}
+
+void emp_effect(Point center) {
+    if (!accepts_battlefield(center)) return;
+    const double now = visual_seconds();
+    ability_pulse(center, electric, 25.f, .42f, .22, now);
+    battlefield.ring({center, electric, now, .46, 6.f, 53.f, .46f, 2.2f, g_viewing_team});
+}
+} // namespace
+
+void notify_building_destroyed(const BUILDING& building) {
+    if (!::dk::enhanced_visuals) return;
+    const auto bounds = building_sprite_bounds(building);
+    if (!bounds || !accepts_battlefield(bounds->center)) return;
+    const auto [center, w, h] = *bounds;
+    const float footprint = 2.f * std::max(w, h);
+    const float scale = std::clamp((footprint - 24.f) / 108.f, 0.f, 1.f);
+    const double now = visual_seconds();
+    const int viewer = g_viewing_team;
+    const float radius = std::lerp(42.f, 92.f, scale), rise = std::lerp(8.f, 20.f, scale);
+    const double duration = std::lerp(.75, 1.15, static_cast<double>(scale));
+    // The ground pressure front sits behind the staggered fireballs in the draw batch.
+    detonations.add({center, center, now, .50, 10.f, std::lerp(75.f, 185.f, scale), 0.f, 0.f, .92f,
+                     BuildingBlast::Shockwave, viewer});
+    detonations.add({center, center, now, duration, 14.f, radius, rise, 0.f, 1.f, BuildingBlast::Dome, viewer});
+    if (scale >= .25f) {
+        detonations.add({center, {center.x - .42f * w, center.y + .22f * h}, now + .08, duration * .83,
+                         10.f, radius * .67f, rise * .75f, 0.f, .84f, BuildingBlast::Dome, viewer});
+        if (scale >= .55f)
+            detonations.add({center, {center.x + .46f * w, center.y - .30f * h}, now + .17, duration * .75,
+                             9.f, radius * .57f, rise * .65f, 0.f, .78f, BuildingBlast::Dome, viewer});
     }
+    ability_pulse(center, {1.f, .84f, .54f}, std::lerp(45.f, 120.f, scale), std::lerp(.45f, .75f, scale), .55, now);
+    add_pulse({{center, std::lerp(16.f, 47.f, scale), 1.f, .29f, .10f, .19f}, now, 3.5, viewer},
+              PulsePriority::Cooling);
+    const int smoke_count = scale >= .4f ? 2 : 1;
+    for (int i = 0; i < smoke_count; ++i)
+        damage_smoke(center, std::lerp(12.f, 24.f, scale), .42f, now + .28 + i * .23, viewer, i);
+    detonations.burst(center, scale, now, viewer);
+    wildlife::notify_heavy_blast(static_cast<int>(center.x), static_cast<int>(center.y),
+                                 std::lerp(.72f, 1.f, scale), std::lerp(300.f, 560.f, scale));
+}
+
+void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon) {
+    const Point origin{x, y};
+    if (!accepts_battlefield(origin) || !combat_projectile(weapon)) return;
+    const auto anim = weapon.animation ? name_view(weapon.animation->name) : std::string_view{};
+    const auto glow = shot_light_style(anim);
+    const auto color = glow ? Tint{glow->r, glow->g, glow->b} : Tint{1.f, .69f, .35f};
+    add_pulse({{origin, 10.f, color[0], color[1], color[2], .36f}, visual_seconds(), .085, g_viewing_team},
+              PulsePriority::Local);
+}
+
+void notify_impact(const PROJECTILE& projectile, bool actor_hit) {
+    if (!::dk::enhanced_visuals || !projectile.type || !combat_projectile(*projectile.type)) return;
+    const Point impact{projectile.impact_x, projectile.impact_y};
+    if (!accepts_battlefield(impact)) return;
+    const double now = visual_seconds();
+    const int count = 3 + static_cast<unsigned>(projectile.id) % 4;
+    if (actor_hit) {
+        battlefield.sparks(impact, count, 35.f, .26, now, g_viewing_team);
+    } else {
+        const float wind = foliage::wind_at(impact.x, impact.y, now);
+        for (int i = 0; i < count; ++i) {
+            const float dx = i - (count - 1) * .5f;
+            battlefield.dust(impact, {dx * 10.f + wind * 5.f, -4.f - std::abs(dx) * 2.f},
+                             now, .32, 2.2f, 4.f, .19f, g_viewing_team);
+        }
+    }
+}
+
+void notify_vortex(float x, float y) {
+    const Point center{x, y};
+    if (!accepts_battlefield(center)) return;
+    const double now = visual_seconds();
+    ability_pulse(center, {.45f, .71f, 1.f}, 83.f, 1.5f, .36, now);
+    battlefield.ring({center, {.64f, .57f, 1.f}, now, .48, 9.f, 112.f, .73f, 4.f, g_viewing_team});
+    battlefield.sparks(center, 12, 72.f, .48, now, g_viewing_team, true);
+    wildlife::notify_heavy_blast(static_cast<int>(x), static_cast<int>(y), .85f, 300.f);
+}
+
+void notify_phase(const UNIT& unit) {
+    if (!::dk::enhanced_visuals) return;
+    const auto bounds = sprite_bounds(unit_element(unit));
+    if (!bounds || !accepts_battlefield(bounds->center)) return;
+    const double now = visual_seconds();
+    ability_pulse(bounds->center, electric, 22.f, .65f, .22, now);
+    battlefield.sparks(bounds->center, 4 + static_cast<unsigned>(unit.id) % 3, 32.f, .31, now, g_viewing_team, true);
+}
+
+void notify_emp(const UNIT& unit) {
+    if (!::dk::enhanced_visuals) return;
+    if (const auto bounds = sprite_bounds(unit_element(unit))) emp_effect(bounds->center);
+}
+
+void notify_power_spike(const BUILDING& building) {
+    if (!::dk::enhanced_visuals) return;
+    if (const auto bounds = building_sprite_bounds(building)) emp_effect(bounds->center);
 }
 
 namespace {
@@ -1851,10 +2424,12 @@ void reset() {
     light_quads = {};
     smoke_puffs = {};
     smoke_quads = {};
+    battlefield = {};
+    detonations = {};
     assembly = {};
     weather = {};
     active_biome.reset();
-    next_pulse = next_shake = next_smoke = 0;
+    next_pulse = next_cooling = next_local = next_shake = next_smoke = 0;
 }
 
 } // namespace atmosphere
@@ -2035,13 +2610,14 @@ struct EnhancedCompositeFrame {
     double mist_seconds{};
     int gameplay_team = -1;
     bool active{};
+    bool battlefield_sampled{};
 };
 
 // Gameplay capture and frame publication run on the window thread.
 EnhancedCompositeFrame frame;
 std::optional<SkyFrame> next_sky;
 int next_gameplay_team = -1;
-std::vector<std::uint8_t> ui_mask, fog_texels, water_texels;
+std::vector<std::uint8_t> ui_mask, fog_texels, terrain_texels;
 
 GRAPH_CLIP_RECT target_clip(int width, int height, int pitch) {
     if (!has_composite_frame() || width <= 0 || height != frame.height || pitch != frame.pitch) return {};
@@ -2071,29 +2647,25 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
     const int right = (world_x + cell_start(width - 1, world_x, tile_size)) / tile_size + 2;
     const int bottom = (world_y + cell_start(height - 1, world_y, tile_size)) / tile_size + 2;
     const int columns = right - left, rows = bottom - top;
-    water_texels.assign(static_cast<std::size_t>(columns) * rows, 0);
-    const auto texel = [&](int x, int y) -> auto& {
-        return water_texels[static_cast<std::size_t>(y - top) * columns + x - left];
+    terrain_texels.assign(static_cast<std::size_t>(columns) * rows * 2, 0);
+    const auto texel = [&](int x, int y) {
+        return terrain_texels.data() + 2 * (static_cast<std::size_t>(y - top) * columns + x - left);
     };
-    bool has_water = false;
     const auto mark_water = [&](int x, int y) {
-        texel(x, y) = 255;
-        has_water = true;
+        texel(x, y)[0] = 255;
+        overlay.water_shimmer = true;
     };
 
-    if (map_rows()) {
-        for (int y = std::max(0, top); y < std::min(bottom, map_height()); ++y) {
-            for (int x = std::max(0, left); x < std::min(right, map_width()); ++x) {
-                const bool visible = atmosphere::visible(x * 24.f, y * 24.f, team);
-                if (!visible && (!low_fog_grids[team] || !Fog_Seen(x, y, team))) continue;
-                const auto tile = visible ? Map_TileId(x, y) : Map_SeenTileId(x, y);
-                // Texture zero is water. Tile IDs pack four terrain corners
-                // (including shore transitions); nonzero bridge corners count as land.
-                int water_corners = 0;
-                for (unsigned shift = 0; shift < 16; shift += 4)
-                    water_corners += ((tile >> shift) & 15U) == 0;
-                if (water_corners >= 2) mark_water(x, y);
-            }
+    for (int y = std::max(0, top); y < std::min(bottom, map_height()); ++y) {
+        for (int x = std::max(0, left); x < std::min(right, map_width()); ++x) {
+            const bool visible = atmosphere::visible(x * 24.f, y * 24.f, team);
+            texel(x, y)[1] = visible ? 255 : 0;
+            if (!map_rows() || (!visible && (!low_fog_grids[team] || !Fog_Seen(x, y, team)))) continue;
+            const auto tile = visible ? Map_TileId(x, y) : Map_SeenTileId(x, y);
+            // Texture zero is water. Tile IDs pack four terrain corners, including shore transitions.
+            int water_corners = 0;
+            for (unsigned shift = 0; shift < 16; shift += 4) water_corners += ((tile >> shift) & 15U) == 0;
+            if (water_corners >= 2) mark_water(x, y);
         }
     }
 
@@ -2104,16 +2676,22 @@ void collect_water_and_lights(video_gl::EnhancedOverlay& overlay) {
         if (!atmosphere::visible(origin.x, origin.y, team)) continue;
         mark_water(x, y);
     }
-    if (has_water) {
-        overlay.water = water_texels.data();
-        overlay.water_width = columns;
-        overlay.water_height = rows;
-        overlay.water_origin = {left * tile_size - world_x, top * tile_size - world_y};
-    }
+    overlay.terrain = terrain_texels.data();
+    overlay.water_width = columns;
+    overlay.water_height = rows;
+    overlay.water_origin = {left * tile_size - world_x, top * tile_size - world_y};
     const double now = visual_seconds();
+    const GRAPH_CLIP_RECT view{world_x, world_y, width, height};
+    if (!frame.battlefield_sampled) {
+        atmosphere::battlefield.advance(view, team, now);
+        frame.battlefield_sampled = true;
+    }
     overlay.lights = atmosphere::collect_lights(team, world_x, world_y, width, height, now);
-    overlay.smoke = atmosphere::collect_smoke(world_x, world_y, width, height, now);
-    overlay.trails = atmosphere::trails.collect(team, world_x, world_y);
+    overlay.smoke = atmosphere::collect_smoke(team, world_x, world_y, width, height, now);
+    overlay.battlefield = atmosphere::battlefield.collect(view, team, now);
+    overlay.blasts = atmosphere::detonations.collect(view, team, now);
+    overlay.trails = atmosphere::trails.collect(team, world_x, world_y,
+                                               atmosphere::detonations.collect_debris(view, team, now));
 }
 
 template<int Step>
@@ -2290,6 +2868,7 @@ void capture_world(const TILE_BITMAP& world, const GRAPH_CLIP_RECT& clip,
                    mist::View view, const mist::FadeGrid* fog, double mist_seconds) {
     if (!::dk::enhanced_visuals) return;
     frame.active = false;
+    frame.battlefield_sampled = false;
     frame.sky = next_sky;
     next_sky.reset();
     frame.gameplay_team = std::exchange(next_gameplay_team, -1);
@@ -2326,7 +2905,7 @@ void discard_frame() {
 
 void clear_cache() {
     discard_frame();
-    water_texels.clear();
+    terrain_texels.clear();
     atmosphere::trails = {};
 }
 

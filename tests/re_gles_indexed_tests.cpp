@@ -15,6 +15,7 @@
 #undef SDL_USE_BUILTIN_OPENGL_DEFINITIONS
 #include "world_shake_fixture.h"
 #include "bloom_trail_fixture.h"
+#include "blast_overlay_fixture.h"
 #include <dlfcn.h>
 
 #include <algorithm>
@@ -310,6 +311,9 @@ void test_shader_filters() {
                 "World shake changed the UI or did not move the gameplay layers together");
     require(bloom_trail_fixture::verify(context.presenter, FrameFormat::Indexed8, h, read, gl_error),
             "Indexed bloom or projectile trail readback failed");
+    for (const auto format : {FrameFormat::Indexed8, FrameFormat::Rgba})
+        require(blast_overlay_fixture::verify(context.presenter, format, h, read, gl_error),
+                "Building detonation readback failed");
 
     // Use a low palette index for bright fire and a high index for terrain.
     // Reading the raw index as luminance would give exactly the wrong result.
@@ -355,6 +359,37 @@ void test_shader_filters() {
             require(pixel(9)[0] < 0x98 - 5, "Smoke did not darken nearby terrain on GLES");
             require(gl_error() == GL_NO_ERROR, "Smoke readback produced a GLES error");
         }
+        constexpr std::uint8_t visibility[]{0, 255, 0, 0};
+        constexpr LightQuad ring{10.5f, 7.5f, 10.f, .4f, .75f, 1.f, .8f, true, .4f, true};
+        overlay.smoke = {};
+        overlay.battlefield = {&ring, 1};
+        overlay.terrain = visibility;
+        overlay.water_width = 2;
+        overlay.water_height = 1;
+        overlay.water_origin = {-8, 0};
+        require(context.presenter.AllocateFrame(width, height, false, error, FrameFormat::Indexed8), error.c_str());
+        require(context.presenter.PrepareOverlay(overlay, error), error.c_str());
+        const auto ring_blue = [&](int x) {
+            std::array<std::uint8_t, 4> color{};
+            read(smoke_view.x + x, h - 1 - (smoke_view.y + 10), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, color.data());
+            return color[2];
+        };
+        require(context.presenter.DrawIndexed(indices.data(), lut.data(), true, smoke_view, h, &error), error.c_str());
+        context.presenter.DrawOverlay(overlay);
+        require(ring_blue(4) == 255 && std::abs(ring_blue(5) - 202) <= 2 &&
+                    ring_blue(12) == 0x64 && ring_blue(20) == 0x64,
+                "Indexed shockwave lost its ring shape or crossed the hard fog edge");
+        auto wake = ring;
+        wake.additive = false;
+        overlay.battlefield = {&wake, 1};
+        require(context.presenter.DrawIndexed(indices.data(), lut.data(), true, smoke_view, h, &error), error.c_str());
+        context.presenter.DrawOverlay(overlay);
+        require(std::abs(ring_blue(4) - 224) <= 2, "Indexed wake did not use ordinary alpha blending");
+        overlay.battlefield = {&ring, 1};
+        mask[7 * 24 + 2] = 0;
+        require(context.presenter.DrawIndexed(indices.data(), lut.data(), true, smoke_view, h, &error), error.c_str());
+        context.presenter.DrawOverlay(overlay);
+        require(ring_blue(4) == 0x64 && gl_error() == GL_NO_ERROR, "Indexed shockwave covered a masked UI pixel");
     }
 
     // Keep each filter selected through an Indexed8 -> RGBA allocation so the

@@ -7,6 +7,7 @@
 
 #include "render/anim.h"
 #include "render/backbuf.h"
+#include "render/enhanced_visuals.h"
 #include "core/dk_globals.h"
 #include "audio/gamemsg.h"
 #include "core/genllist.h"
@@ -208,6 +209,7 @@ void VORTEX_free(void* allocation) {
 }
 
 int VORTEX_Create(PROJECTILE* projectile) {
+    if (::dk::enhanced_visuals) atmosphere::notify_vortex(projectile->x, projectile->y);
     Anim_SetupAnimIterator(&projectile->animation);
     auto* vortex = static_cast<VORTEX_EFFECT*>(dk_malloc(sizeof(VORTEX_EFFECT)));
     vortex->projectile = projectile;

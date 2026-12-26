@@ -492,6 +492,7 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
         if (auto* building = building_id(target_building_id)) target_team = view(building).team;
     }
     const auto offense = p.offense;
+    bool impact_emitted = false;
     bool airborne = false;
     if (p.target.kind == 2) {
         if (auto* unit = unit_id(target_unit_id)) airborne = flies(unit) != 0;
@@ -517,6 +518,10 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
                 if (occupant) {
                     ::dk::Target_Setup(&p.target, 2, occupant, nullptr, -1, -1);
                 } else {
+                    if (::dk::enhanced_visuals) {
+                        atmosphere::notify_impact(p, true);
+                        impact_emitted = true;
+                    }
                     Weapon_ProcessHitToBuilding(building, projectile, &experience);
                 }
             }
@@ -525,6 +530,10 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
     if (p.target.kind == 2 && valid(&p.target) && can_shoot(p.type, &p.target)) {
         auto* unit = p.target.unit.pointer;
         auto& u = view(unit);
+        if (::dk::enhanced_visuals && !impact_emitted) {
+            atmosphere::notify_impact(p, true);
+            impact_emitted = true;
+        }
         if (auto* building = building_id(&u.service_building)) {
             Weapon_ProcessHitToBuilding(building, projectile, &experience);
         } else {
@@ -579,6 +588,7 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
     if (::dk::UnitId_Valid(&p.owner) && experience) {
         ::dk::Units_AddExperience(p.owner.pointer, experience);
     }
+    if (::dk::enhanced_visuals && !impact_emitted) atmosphere::notify_impact(p);
     const int radius = (std::max)(p.offense.radius, mul(g_retaliation_range, 24));
     const int left = ftol_low_word((double(p.impact_x) - radius) * inverse_tile_size);
     const int top = ftol_low_word((double(p.impact_y) - radius) * inverse_tile_size);
@@ -738,6 +748,8 @@ int Weapon_MakeProjectile(PROJECTILE_ID* id, WEAPON_TYPE* type, const TARGET* ta
     hotspot(source_sprite, 2, source_frame, source_rotation, &muzzle);
     p.impact_x = static_cast<float>(add(origin.x, muzzle.x - center.x));
     p.impact_y = static_cast<float>(add(origin.y, muzzle.y - center.y));
+    if (::dk::enhanced_visuals && source.element && ::dk::Sortdisp_CheckOn(source.element))
+        atmosphere::notify_muzzle(p.impact_x, p.impact_y, t);
     p.target = *target;
     if (::dk::Target_Valid(&p.target)) {
         TARGET_POSITION pos{};
