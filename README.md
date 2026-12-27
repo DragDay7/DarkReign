@@ -6,8 +6,6 @@ A C++ reconstruction of the *Dark Reign: The Future of War* and *Rise of the Sha
 | :---: | :---: | :---: |
 | ![Dark Reign main menu](images/mainmenu.png) | ![Dark Reign gameplay](images/gameplay.png) | ![Dark Reign display settings](images/displaysettings.png) |
 
----
-
 ## Highlights
 
 - **Faithful v1.4 Engine:** Preserves classic gameplay, campaigns, map editor, Smacker cutscenes, and music/SFX playback.
@@ -23,8 +21,6 @@ A C++ reconstruction of the *Dark Reign: The Future of War* and *Rise of the Sha
 | Enhanced Visuals OFF | Enhanced Visuals ON |
 | :---: | :---: |
 | ![First Freedom Guard mission with original lighting](images/freedom-01-night-enhanced-off.png) | ![The same scene at night with a radar searchlight and vehicle headlights](images/freedom-01-night-enhanced-on.png) |
-
----
 
 ## Game Assets & Requirements
 
