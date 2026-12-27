@@ -34,6 +34,10 @@ struct WorldShake {
     bool active() const noexcept { return (x != 0.f || y != 0.f) && viewport.w > 0 && viewport.h > 0; }
 };
 
+// Craters can receive an HQ discharge without lighting the next building
+// or a unit that has already driven over the ruins.
+inline constexpr std::uint8_t ground_depth = 255, crater_depth = 254, foundation_depth = 253;
+
 struct LightQuad {
     float x{}, y{}, radius{}; // Logical pixels relative to the overlay clip.
     float r{}, g{}, b{}, intensity{};
@@ -43,6 +47,7 @@ struct LightQuad {
     float radius_y{}; // Zero uses a circular quad.
     bool water_only{}; // Surface waves stay on visible water.
     float sprite_depth{}; // Minimum visible sprite mask value, in bytes. Zero ignores sprite depth.
+    float billow_phase{-1.f}; // Nonnegative for drifting dust and vapor, in noise UVs.
 };
 
 struct SmokeQuad {
@@ -51,15 +56,45 @@ struct SmokeQuad {
     float sprite_depth{};
 };
 
+struct ScorchQuad {
+    float x{}, y{}, radius{}, opacity{}, heat{}, seed{};
+};
+
+struct AmbientDetail {
+    enum Kind { Drift, Leaf, Ripple } kind;
+    float x{}, y{}, radius_x{}, radius_y{};
+    float r{}, g{}, b{}, opacity{};
+    float phase{}; // Noise offset, leaf angle or fractional ripple width.
+};
+
+struct FractureQuad {
+    static constexpr float radius = 18.f;
+    float x{}, y{}, dx{}, dy{}, age{}, seed{}; // Travel direction, normalized age and fixed texture phase.
+};
+
+struct SeismicFront {
+    float x{}, y{}, dx{}, dy{}; // Midpoint of a continuous run of land, and direction of travel.
+    float half_length{}, offset{}, phase{};
+};
+
+struct EarthParticle {
+    float x{}, y{}, radius{}, opacity{}, angle{}, shade{};
+    bool dust{};
+};
+
 inline constexpr std::size_t blast_capacity = 32;
 struct BlastQuad {
     enum Kind { Dome, Shockwave, HeatHaze, VortexShockwave, VortexLens, ElectricArc,
-                Heal, Repair, Boost, Construction, Upgrade };
+                Heal, Repair, Boost, Construction, Upgrade, Headquarters };
     float x{}, y{}, radius_x{}, radius_y{}; // Clip-local logical pixels.
     float age{}, seed{}; // Normalized age and tileable noise phase.
     Kind kind{};
     float intensity{};
     float sprite_depth{};
+
+    bool refracts() const {
+        return kind == Shockwave || kind == VortexShockwave || kind == HeatHaze || kind == VortexLens;
+    }
 };
 
 inline constexpr std::size_t vortex_lens_capacity = 8, electric_arc_capacity = 16;
@@ -90,7 +125,7 @@ struct TrailRibbon {
 
 struct EnhancedOverlay {
     Viewport clip;
-    const std::uint8_t* mask{}; // 0 = UI, 128..254 = opaque sprites front to back, 255 = clear ground.
+    const std::uint8_t* mask{}; // 0 = UI, 128..252 = sprites front to back, then foundation, crater and terrain.
     const std::uint8_t* fog{};
     int fog_width{}, fog_height{};
     Point fog_origin;       // First fog corner relative to clip
@@ -105,22 +140,35 @@ struct EnhancedOverlay {
     ScreenPulse screen_pulse;
     std::span<const LightQuad> shadows;
     std::span<const TrailRibbon> headlights;
-    std::span<const TrailRibbon> afterburners;
 #endif
     std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.
     const std::uint8_t* terrain{}; // Luminance: water coverage. Alpha: current tile visibility.
     int water_width{}, water_height{};
     Point water_origin; // Top-left of the first tile relative to the clip.
     bool water_shimmer{};
+    std::span<const AmbientDetail> ambient;
+    std::span<const ScorchQuad> scorches;
+    std::span<const FractureQuad> fractures;
+    std::span<const SeismicFront> seismic_fronts;
+    std::span<const EarthParticle> earth_particles, wreckage;
+    float airborne_depth{}; // Raised crests and flying debris pass behind aircraft.
     std::span<const SmokeQuad> smoke;
     std::span<const LightQuad> battlefield; // Additive shockwaves/sparks and alpha-blended wakes/dust.
     std::span<const BlastQuad> blasts;
     std::span<const BlastQuad> abilities;
     std::span<const TrailRibbon> trails;
-    std::span<const TrailRibbon> vortex_lightning; // Shared sky lightning for vortices and shock waves.
+    std::span<const TrailRibbon> vortex_lightning;
     bool gameplay{};
     bool color_grade{};
     atmosphere::Biome biome{};
+
+    bool has_radial_effects() const {
+#ifndef DARKREIGN_PORTMASTER
+        if (!shadows.empty()) return true;
+#endif
+        return !lights.empty() || !smoke.empty() || !battlefield.empty() || !ambient.empty() || !scorches.empty() ||
+               !fractures.empty() || !seismic_fronts.empty() || !earth_particles.empty() || !wreckage.empty();
+    }
 };
 
 struct OverlayResources;

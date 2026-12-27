@@ -351,6 +351,63 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     fill(0, 30, clip.w, 14, 0xFFFFDC86);
     REQUIRE(draw(b));
     REQUIRE(at(b, 47, 63) == at(a, 47, 63) && at(b, 47, 55) == at(a, 47, 55));
+    // Cover half the water with an opaque hull. Neighbouring open water
+    // still animates, but the hull must match a frame with shimmer disabled.
+    for (int y = 48; y < clip.h; ++y) std::fill_n(mask.begin() + y * clip.w, clip.w / 2, 253);
+    REQUIRE(draw(c));
+    overlay.water_shimmer = false;
+    REQUIRE(draw(d));
+    int glints = 0;
+    for (int y = 48; y < clip.h; ++y) {
+        for (int x = 0; x < clip.w; ++x) {
+            if (x < clip.w / 2) REQUIRE(at(c, x, y) == at(d, x, y));
+            else if (at(c, x, y) != at(d, x, y)) ++glints;
+        }
+    }
+    REQUIRE(glints > 0);
+    mask.fill(255);
+    // Impacts leave cooling embers only on exposed, visible ground.
+    pixels.fill(0xFF888888);
+    for (int y = 0; y < clip.h; ++y) std::fill_n(mask.begin() + y * clip.w, 42, 253);
+    REQUIRE(draw(a));
+    ScorchQuad scorch{44.f, 42.f, 25.f, .9f, 1.f, .36f};
+    overlay.scorches = {&scorch, 1};
+    REQUIRE(draw(b));
+    scorch.heat = 0.f;
+    REQUIRE(draw(c));
+    int ash = 0, coals = 0;
+    for (int y = 0; y < clip.h; ++y) {
+        for (int x = 0; x < clip.w; ++x) {
+            if (x < 42 || y >= 48) {
+                REQUIRE(at(b, x, y) == at(a, x, y) && at(c, x, y) == at(a, x, y));
+            } else {
+                ash += at(c, x, y)[0] + 25 < at(a, x, y)[0];
+                coals += at(b, x, y)[0] > at(c, x, y)[0] + 40;
+            }
+        }
+    }
+    REQUIRE(ash > 40 && coals > 2);
+    overlay.scorches = {};
+    FractureQuad fault{44.f, 42.f, 1.f, 0.f, .06f, .32f};
+    overlay.fractures = {&fault, 1};
+    REQUIRE(draw(b));
+    fault.age = .59f;
+    REQUIRE(draw(c));
+    int fissure = 0, ejected = 0;
+    for (int y = 0; y < clip.h; ++y) {
+        for (int x = 0; x < clip.w; ++x) {
+            if (x < 42 || y >= 48) {
+                REQUIRE(at(b, x, y) == at(a, x, y) && at(c, x, y) == at(a, x, y));
+            } else {
+                fissure += at(c, x, y) != at(a, x, y);
+                ejected += at(b, x, y) != at(c, x, y);
+            }
+        }
+    }
+    REQUIRE(fissure > 8 && ejected > 15);
+    overlay.fractures = {};
+    mask.fill(255);
+    overlay.water_shimmer = true;
     // A warm light above the bank casts broken streaks over the water.
     // Compare against the same animated surface with the light switched off.
     pixels.fill(0xFF1F3957);
@@ -401,12 +458,16 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     REQUIRE(at(b, 47, 36) == at(a, 47, 36)); // Dry half of the ellipse.
     REQUIRE(at(b, 47, 60)[2] > at(a, 47, 60)[2] + 60);
     mask[60 * clip.w + 47] = 254;
-    REQUIRE(draw(c) && at(c, 47, 60) == at(a, 47, 60)); // A wake passes under a hull.
+    REQUIRE(draw(c));
+    overlay.battlefield = {};
+    REQUIRE(draw(d) && at(c, 47, 60) == at(d, 47, 60)); // A wake passes under a hull.
+    overlay.battlefield = {&ripple, 1};
     mask[60 * clip.w + 47] = 255;
     terrain[2 * (2 * 5 + 1) + 1] = 0;
     REQUIRE(draw(c) && at(c, 47, 60) == at(a, 47, 60));
     overlay.battlefield = {};
     // Headlights share the world trail shader. Keep the beam off a masked panel and hidden tiles.
+    overlay.water_shimmer = false;
     constexpr TrailVertex cone[]{
         {17.f, 58.f, 0.f,  0.f, 1.f, .85f, .6f, .75f,  0.f, 213.f},
         {17.f, 58.f, 0.f,  2.f, 1.f, .85f, .6f, .75f,  1.f, 213.f},
@@ -444,9 +505,21 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     brake.sprite_depth = 255.f;
     overlay.battlefield = {&brake, 1}; // Tire dust belongs below all three sprites.
     REQUIRE(draw(c) && at(c, 21, 58) == at(a, 21, 58) && at(c, 23, 58) != at(a, 23, 58));
+    // The amber marker and the pressure jet are both on the foundation,
+    // one depth behind the freighter. Exercise both blend modes.
+    mask[58 * clip.w + 21] = foundation_depth - 1;
+    mask[58 * clip.w + 22] = foundation_depth;
+    LightQuad bay{21.5f, 58.5f, 6.f, 1.f, .59f, .19f, .72f, true, 0.f, true};
+    bay.sprite_depth = foundation_depth;
+    overlay.battlefield = {&bay, 1};
+    REQUIRE(draw(c) && at(c, 21, 58) == at(a, 21, 58) && at(c, 22, 58)[0] > at(a, 22, 58)[0] + 60);
+    bay.additive = false;
+    bay.billow_phase = .15f;
+    REQUIRE(draw(d) && at(d, 21, 58) == at(a, 21, 58) && at(d, 22, 58) != at(a, 22, 58));
     overlay.battlefield = {};
     mask.fill(255);
     terrain.fill(255);
+    overlay.water_shimmer = true;
     pixels.fill(0xFF1F3957);
     REQUIRE(draw(a));
     fill(0, 20, clip.w, 10, 0xFFFFF4D6);
@@ -491,6 +564,11 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     REQUIRE(at(b, 57, 35) == at(a, 57, 35));
     REQUIRE(at(b, 60, 44)[0] == at(a, 60, 44)[0] && at(b, 60, 44)[2] < at(a, 60, 44)[2]);
     REQUIRE(at(b, 93, 2) == at(a, 93, 2));
+    // The red and blue samples fall outside this narrow hull. The final
+    // pulse must not mix in terrain, including any effects painted there.
+    mask[52 * clip.w + 59] = 253;
+    REQUIRE(draw(c) && at(c, 59, 52) == at(a, 59, 52));
+    mask[52 * clip.w + 59] = 255;
     overlay.screen_pulse.kind = 1.f;
     REQUIRE(draw(c));
     REQUIRE(at(c, 59, 52) != at(b, 59, 52) && at(c, 57, 35) == at(a, 57, 35));

@@ -19,13 +19,16 @@ struct SHOCK_WAVE_NODE {
 };
 
 struct ShockWaveVisual {
+    static constexpr std::size_t node_capacity = 32;
     struct Node {
         float x, y;
         std::uint8_t index; // Native node slot, stable even when other nodes leave land.
+        std::int16_t lane; // Signed position across the expanding front.
     };
     std::int32_t id{}, remaining{};
     float center_x{}, center_y{};
-    std::array<Node, 16> nodes{};
+    float direction_x{1.f}, direction_y{};
+    std::array<Node, node_capacity> nodes{};
     std::size_t node_count{};
 };
 

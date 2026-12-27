@@ -9,6 +9,7 @@
 #include "core/error.h"
 #include "render/expl.h"
 #include "render/enhanced_visuals.h"
+#include "render/enhanced_hud.h"
 #include "world/fog.h"
 #include "audio/gamemsg.h"
 #include "ui/igievnt.h"
@@ -177,7 +178,12 @@ int trigger_location(std::size_t index, int x, int y) {
     return ::dk::GameMsg_TriggerStdXY(game_message_slots[index], x, y);
 }
 
-void kill_building_if_needed(BUILDING* building, int hp, int team) {
+void record_building_damage(BUILDING* building, int hp, int team) {
+    if (::dk::enhanced_visuals && building->team == weapon_viewing_team() && hp < building->hp && building->hp > 0) {
+        int x{}, y{};
+        Build_GetCentrePosition(building, &x, &y);
+        hud::notify_attack(building->team, team, x * 24, y * 24);
+    }
     if (hp <= 0 && view(building).hp > 0) {
         ::dk::Team_Stats_BuildingKill(team, view(building).team);
         if (building->operational_flags & 8U) {
@@ -185,21 +191,27 @@ void kill_building_if_needed(BUILDING* building, int hp, int team) {
         }
     }
 }
-void kill_unit_if_needed(UNIT* unit, int hp, int team) {
+void record_unit_damage(UNIT* unit, int hp, int team) {
     auto& u = view(unit);
+    if (::dk::enhanced_visuals && hp < u.hp && u.hp > 0 && u.team == weapon_viewing_team())
+        hud::notify_attack(u.team, team, u.pixel_x, u.pixel_y);
     if (hp <= 0 && u.hp > 0) {
         ::dk::Team_Stats_UnitKill(team, u.team, u.tile_x, u.tile_y);
         if (u.flags & 0x200U) ::dk::Endcond_DeadItemAdd(u.id, team);
     }
 }
-void damage_building(BUILDING* building, const WEAPON_TYPE& type, int team, int& immune) {
+void damage_building(BUILDING* building, const WEAPON_TYPE& type, int team, int& immune, const PROJECTILE* vortex) {
     const auto* definition = view(building).type;
     const int damage = ::dk::Damage_ComputeDamage(
         type.offense.category, definition->defense, type.offense.base, definition->strength,
         type.offense.radius, 0, &immune);
-    const int hp = immune ? 0 : sub(view(building).hp, damage);
-    kill_building_if_needed(building, hp, team);
+    const int before = view(building).hp;
+    const int hp = immune ? 0 : sub(before, damage);
+    record_building_damage(building, hp, team);
     ::dk::Build_DoDamaged(building, hp);
+    // A fatal hit can remove the building. Only surviving targets can
+    // anchor a subsequent arc, and only if the hit actually cost HP.
+    if (vortex && hp > 0 && view(building).hp < before) atmosphere::notify_vortex_hit(vortex->id, *building);
 }
 
 void display_visibility(PROJECTILE& p) {
@@ -330,7 +342,7 @@ int Weapon_TargetInRange(UNIT* unit, WEAPON_TYPE* type, TARGET* target, int allo
     return distance > max_squared ? 3 : 0;
 }
 
-void Weapon_DoDamage(int x, int y, WEAPON_TYPE* type, int team) {
+void Weapon_DoDamage(int x, int y, WEAPON_TYPE* type, int team, const PROJECTILE* vortex) {
     auto& t = view(type);
     const bool check_relation = t.kind == 4;
     const auto agreed = &::dk::Team_AgreedRelation;
@@ -347,7 +359,7 @@ void Weapon_DoDamage(int x, int y, WEAPON_TYPE* type, int team) {
                     break;
                 }
             }
-            if (!occupied) damage_building(building, t, team, immune);
+            if (!occupied) damage_building(building, t, team, immune, vortex);
         }
     }
     for (int level = 0; level < 3; ++level) {
@@ -356,14 +368,16 @@ void Weapon_DoDamage(int x, int y, WEAPON_TYPE* type, int team) {
         auto& u = view(unit);
         if (check_relation && agreed(u.team, team, 4)) continue;
         if (auto* building = BuildId_Ptr(&u.service_building)) {
-            damage_building(building, t, team, immune);
+            damage_building(building, t, team, immune, vortex);
             continue;
         }
         const int damage = ::dk::Damage_ComputeDamage(
             t.offense.category, u.type->defense, t.offense.base, u.type->damage_scale, t.offense.radius, 0, &immune);
-        const int hp = immune ? 0 : sub(u.hp, damage);
-        kill_unit_if_needed(unit, hp, team);
+        const int before = u.hp;
+        const int hp = immune ? 0 : sub(before, damage);
+        record_unit_damage(unit, hp, team);
         ::dk::Units_SetHitpoints(unit, hp);
+        if (vortex && u.hp > 0 && u.hp < before) atmosphere::notify_vortex_hit(vortex->id, *unit);
         u.last_hit = timer_cycles();
     }
 }
@@ -396,7 +410,7 @@ void Weapon_ProcessHitToBuilding(BUILDING* building, PROJECTILE* projectile, int
         }
     }
     const int hp = immune ? 0 : sub(b.hp, damage);
-    kill_building_if_needed(building, hp, p.team);
+    record_building_damage(building, hp, p.team);
     ::dk::Build_DoDamaged(building, hp);
     const auto relation = &::dk::Team_GetRelation;
     const auto set_relation = &::dk::Team_SetRelation;
@@ -553,7 +567,7 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
                 shield_cost = absorbed = damage = 0;
             }
             if (immune) damage = u.hp;
-            kill_unit_if_needed(unit, sub(u.hp, damage), p.team);
+            record_unit_damage(unit, sub(u.hp, damage), p.team);
             set_hp(unit, sub(u.hp, damage));
             if (::dk::enhanced_visuals && u.hp > 0) {
                 const bool boosted = !was_boosted && u.action_state[3] != 0;
@@ -630,7 +644,7 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
             Weapon_GetDamage(projectile, u.pixel_x, u.pixel_y, u.type->defense, scale, u.type->damage_inset,
                              0, &damage, &absorbed, &shield_cost, &immune);
             if (immune) damage = u.hp;
-            kill_unit_if_needed(unit, sub(u.hp, damage), p.team);
+            record_unit_damage(unit, sub(u.hp, damage), p.team);
             if (damage) {
                 set_hp(unit, sub(u.hp, damage));
                 u.last_hit = timer_cycles();

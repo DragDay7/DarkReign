@@ -330,7 +330,8 @@ void VORTEX_damage(VORTEX_EFFECT* vortex) {
             if (x < 1 || x >= map_width() || y < 1 || y >= map_height()) continue;
             if (add(multiply(dy, dy), multiply(dx, dx)) > radius_square) continue;
             auto* projectile = vortex->projectile;
-            ::dk::Weapon_DoDamage(x, y, projectile->type, projectile->team);
+            ::dk::Weapon_DoDamage(x, y, projectile->type, projectile->team,
+                                  ::dk::enhanced_visuals ? projectile : nullptr);
         }
     }
 }

@@ -38,7 +38,7 @@ WEAPON_TYPE* Weapon_DefaultType();
 int Weapon_UnitShootable(WEAPON_TYPE* type, UNIT* unit);
 int Weapon_CanShoot(WEAPON_TYPE* type, TARGET* target);
 int Weapon_TargetInRange(UNIT* unit, WEAPON_TYPE* type, TARGET* target, int allowance);
-void Weapon_DoDamage(int x, int y, WEAPON_TYPE* type, int team);
+void Weapon_DoDamage(int x, int y, WEAPON_TYPE* type, int team, const PROJECTILE* vortex = nullptr);
 void Weapon_ProcessHitToBuilding(BUILDING* building, PROJECTILE* projectile, int* experience);
 float Weapon_GetDamage(PROJECTILE* projectile, int x, int y, int defense, int scale, int inset,
                                   int shield, int* damage, int* absorbed, int* shield_cost, int* immune);

@@ -4,6 +4,7 @@
 #include "core/dk_data.h"
 #include "core/dk_globals.h"
 #include "core/line.h"
+#include "core/timer.h"
 #include "io/tfbuild.h"
 #include "io/tfparse.h"
 #ifndef _WIN32
@@ -13,6 +14,7 @@
 #include "render/display.h"
 #include "render/effects.h"
 #include "render/enhanced_visuals.h"
+#include "render/enhanced_hud.h"
 #include "render/expl.h"
 #include "render/graph.h"
 #include "render/ovl.h"
@@ -53,6 +55,9 @@ namespace {
 using namespace dk;
 using namespace dk::foliage;
 
+constexpr auto first_actor_depth = video_gl::foundation_depth - 1;
+constexpr auto second_actor_depth = first_actor_depth - 1;
+
 #define CHECK(expression) do { \
     if (!(expression)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expression); std::abort(); } \
 } while (false)
@@ -73,6 +78,92 @@ std::uint8_t rounded_gray(std::uint8_t index) {
     const auto linear_step = std::lround(srgb * srgb * 1024.);
     const auto five_bits = std::lround(std::sqrt(linear_step / 1024.) * 31.);
     return rgb555_palette_indices[five_bits * 0x421];
+}
+
+void check_enhanced_hud() {
+    use_gray_palette();
+    const int old_viewer = g_viewing_team;
+    const int ab = teams()[0].relations[1], ba = teams()[1].relations[0];
+    g_viewing_team = 0;
+    SetEnhancedVisuals(true);
+    constexpr int width = 383, height = 201, cx = 520, cy = 480;
+    constexpr GRAPH_CLIP_RECT clip{7, 32, 312, 156};
+    std::array<std::uint8_t, width * height> pixels{};
+    TILE_BITMAP target{pixels.data(), 0, width, height};
+    const auto pixel = [&](int x, int y) { return pixels[y * width + x]; };
+    const auto draw = [&](int camera_x, int camera_y, unsigned age = 0) {
+        pixels.fill(0);
+        hud::draw_attack_alerts(target, clip, camera_x, camera_y, Timer_get_ms() + age);
+        return std::ranges::count_if(pixels, [](auto p) { return p != 0; });
+    };
+    constexpr int x0 = cx - clip.width / 2, y0 = cy - clip.height / 2;
+    teams()[0].relations[1] = teams()[1].relations[0] = 4;
+    hud::notify_attack(0, 0, 0, 0);
+    hud::notify_attack(0, 1, 0, 0);
+    hud::notify_attack(1, 0, 0, 0);
+    hud::notify_attack(0, 8, 0, 0);
+    CHECK(draw(x0, y0) == 0);
+    teams()[0].relations[1] = teams()[1].relations[0] = 1;
+    hud::notify_attack(0, 1, cx + 500, cy);
+    hud::notify_attack(0, 1, cx + 505, cy);
+    hud::notify_attack(0, 1, cx + 810, cy);
+    const auto one = draw(x0, y0);
+    CHECK(one > 50 && one < 300);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            if (pixel(x, y)) CHECK(x >= clip.x + clip.width - 24 && x < clip.x + clip.width &&
+                                   std::abs(y - (clip.y + clip.height / 2)) <= 10);
+    // A hit in another direction gets its own bearing. The diagonal must
+    // intersect the top edge of this wide camera, not its right edge.
+    hud::notify_attack(0, 1, cx + 330, cy - 330);
+    CHECK(draw(x0, y0) > one + 50);
+    CHECK(pixel(clip.x + clip.width / 2 + 69, clip.y + 9) != 0);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            if (pixel(x, y)) CHECK(x >= clip.x && x < clip.x + clip.width &&
+                                   y >= clip.y && y < clip.y + clip.height);
+    draw(x0 + 330, y0 - 330);
+    draw(x0 + 505, y0);
+    draw(x0 + 810, y0);
+    CHECK(draw(x0, y0) == 0);
+    hud::notify_attack(0, 1, cx, cy + 400);
+    CHECK(draw(x0, y0, 5000) == 0);
+    hud::notify_attack(0, 1, 0, 0);
+    g_viewing_team = 1;
+    CHECK(draw(x0, y0) == 0);
+    g_viewing_team = 0;
+    hud::notify_attack(0, 1, 0, 0);
+    SetEnhancedVisuals(false);
+    SetEnhancedVisuals(true);
+    CHECK(draw(x0, y0) == 0);
+
+    constexpr int left = width - 44, bottom = height - 7;
+    const hud::Meters meters{50, 80, 100, 5, 65, 100};
+    hud::draw_meters(target, left, bottom, meters, 0);
+    const auto first = pixels;
+    hud::draw_meters(target, left, bottom, meters, 620);
+    int power_changes = 0, water_changes = 0;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const bool power = x >= left && x < left + 17 && y >= bottom - 81 && y < bottom;
+            const bool water = x >= left + 28 && x < left + 39 && y >= bottom - 82 && y <= bottom;
+            if (!power && !water) CHECK(pixel(x, y) == 0);
+            if (first[y * width + x] != pixel(x, y)) {
+                if (power) ++power_changes;
+                if (water) ++water_changes;
+            }
+        }
+    }
+    CHECK(power_changes && water_changes);
+    CHECK(pixel(left + 8, bottom - 40) == 252 && pixel(left + 8, bottom - 39) == 4);
+    CHECK(pixel(left + 32, bottom - 52) > pixel(left + 32, bottom - 53));
+    hud::draw_meters(target, left, bottom, {90, 15, 100, 5, 0, 0}, 620);
+    CHECK(pixel(left + 8, bottom - 72) == 252 && pixel(left + 8, bottom - 12) > pixel(left + 8, bottom - 13));
+    CHECK(pixel(left + 32, bottom - 1) == pixel(left + 32, bottom - 80));
+    teams()[0].relations[1] = ab;
+    teams()[1].relations[0] = ba;
+    g_viewing_team = old_viewer;
+    SetEnhancedVisuals(false);
 }
 
 void check_wind() {
@@ -495,9 +586,9 @@ void check_rendering() {
         visuals::capture_world(target, full, {}, &fog);
         const auto overlay = visuals::prepare_overlay(actual.data(), side, side, side);
         CHECK(overlay.mask);
-        CHECK(overlay.mask[(y + base_row) * side + x + width / 2] == (shadow ? 255 : 254));
+        CHECK(overlay.mask[(y + base_row) * side + x + width / 2] == (shadow ? 255 : first_actor_depth));
         const auto* first = overlay.mask + (y + 3) * side;
-        const auto start = std::find(first, first + side, 254);
+        const auto start = std::find(first, first + side, first_actor_depth);
         return static_cast<int>(start - first);
     };
     const int still = canopy(0.f, {}, false);
@@ -1084,6 +1175,7 @@ void check_battlefield_effects() {
     Build_DoDamaged(target, 0);
     auto overlay = capture();
     CHECK(!building_head() && overlay.lights.size() == 1 && overlay.blasts.size() == 3);
+    CHECK(overlay.scorches.empty()); // Building destruction already has a native crater.
     CHECK(overlay.lights[0].x == 79.f && overlay.lights[0].y == 67.f && overlay.lights[0].strict_fog);
     CHECK(overlay.lights[0].intensity < .40f);
     CHECK(overlay.smoke.empty() && overlay.battlefield.empty());
@@ -1160,6 +1252,7 @@ void check_battlefield_effects() {
     }
 
     std::snprintf(type.name, sizeof(type.name), "HQ");
+    type.spy_effect = 1;
     body.sprite.width = 132;
     footprint.width = footprint.height = 4;
     type.max_hp = 2000;
@@ -1167,7 +1260,7 @@ void check_battlefield_effects() {
     Build_DoDamaged(make_building(), 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(205));
     overlay = capture();
-    CHECK(overlay.blasts.size() == 5);
+    CHECK(overlay.blasts.size() == 6 && overlay.scorches.empty());
 #ifndef DARKREIGN_PORTMASTER
     CHECK(overlay.screen_pulse.kind == 0.f && overlay.screen_pulse.strength == .95f &&
           overlay.screen_pulse.age > 0.f && overlay.screen_pulse.age < 1.f);
@@ -1177,6 +1270,13 @@ void check_battlefield_effects() {
     const auto& main = overlay.blasts[2];
     const auto& first = overlay.blasts[3];
     const auto& second = overlay.blasts[4];
+    const auto& column = overlay.blasts[5];
+    CHECK(column.kind == video_gl::BlastQuad::Headquarters && !column.refracts());
+    CHECK(column.radius_x == column.radius_y);
+    // With no decoded pixels the short fixture uses the lower quarter
+    // of its sprite. The beam and the pressure wave share a ground point.
+    CHECK(column.x == main.x && std::abs(column.y + .70f * column.radius_y - pressure.y) < .001f);
+    CHECK(pressure.y == 78.f);
     CHECK(pressure.kind == video_gl::BlastQuad::Shockwave && hq_haze.kind == video_gl::BlastQuad::HeatHaze &&
           main.kind == video_gl::BlastQuad::Dome && first.kind == video_gl::BlastQuad::Dome &&
           second.kind == video_gl::BlastQuad::Dome);
@@ -1190,8 +1290,8 @@ void check_battlefield_effects() {
     const auto flagship_shake = atmosphere::presentation_shake();
     CHECK(std::hypot(flagship_shake.x, flagship_shake.y) > 0.f);
 
-    // Flood the independent vehicle pools while the HQ still has five active shader quads.
-    const std::array building_seeds{pressure.seed, hq_haze.seed, main.seed, first.seed, second.seed};
+    // Flood the independent vehicle pools while the HQ still has six active shader quads.
+    const std::array building_seeds{pressure.seed, hq_haze.seed, main.seed, first.seed, second.seed, column.seed};
     UNIT_TYPE flood_type{};
     flood_type.mass = 10;
     flood_type.max_hp = 1200;
@@ -1202,13 +1302,50 @@ void check_battlefield_effects() {
     flood_vehicle.pixel_y = 140;
     for (int i = 0; i < 40; ++i) atmosphere::notify_unit_destroyed(flood_vehicle);
     overlay = capture();
-    CHECK(overlay.blasts.size() == 13 && overlay.blasts.size() <= video_gl::blast_capacity);
+    CHECK(overlay.blasts.size() == 14 && overlay.blasts.size() <= video_gl::blast_capacity);
     for (const float seed : building_seeds)
         CHECK(std::ranges::any_of(overlay.blasts, [&](const auto& q) { return q.seed == seed; }));
     CHECK(overlay.lights[0].x == 115.f);
 
+    // The foundation and the body have different hotspots and transparent
+    // margins. An upgraded body can extend past the old foundation.
+    {
+        BuildingSprite foundation{118, 116, 120, 20, 60, 6};
+        BuildingSprite shell{115, 30, 120, 144, 60, 20};
+        const auto hq_frame = [](int height, int row) {
+            std::vector<std::uint8_t> pixels;
+            for (int y = 0; y < height; ++y) {
+                if (y == row) pixels.insert(pixels.end(), {60, 1, 7, 59});
+                else if (y == height - 2) pixels.insert(pixels.end(), {2, 1, 7, 117}); // Off to one side.
+                else pixels.push_back(120);
+            }
+            return pixels;
+        };
+        auto pad = hq_frame(20, 8), original = hq_frame(144, 100), upgraded = hq_frame(144, 120);
+        foundation.sprite.pixels = pad.data();
+        BUILDING hq{};
+        hq.type = &type;
+        hq.overlays[0] = &foundation.overlay;
+        hq.overlays[1] = &shell.overlay;
+        const auto check_front = [&](auto& frame, float edge) {
+            reset();
+            shell.sprite.pixels = frame.data();
+            atmosphere::notify_building_destroyed(hq);
+            const auto view = capture(0., 8);
+            CHECK(!view.blasts.empty());
+            const auto& wave = view.blasts.front();
+            CHECK(wave.kind == video_gl::BlastQuad::Shockwave && wave.x == 107.f);
+            CHECK(std::abs(wave.y + .44f * .305f * 164.f - edge) < .001f);
+        };
+        check_front(original, 119.f);
+        low_fog_grids[0][4][4] = 0; // Front in fog, HQ center still visible.
+        check_front(upgraded, 131.f);
+        low_fog_grids[0][4][4] = 0x8001;
+    }
+
     reset();
     body.sprite.width = 60;
+    type.spy_effect = 0;
     type.max_hp = 100;
     footprint.width = footprint.height = 1;
 
@@ -1309,6 +1446,7 @@ void check_battlefield_effects() {
     heavy.mass = 10;
     PART part{};
     part.element = &body.element;
+    part.type = &hull_type;
     UNIT unit{};
     unit.type = &heavy;
     unit.primary_part = &part;
@@ -1370,11 +1508,11 @@ void check_battlefield_effects() {
     const float cx = (l + r) * .5f, cy = (t + b) * .5f;
     unit.map_level = 1;
     overlay = capture();
-    CHECK(overlay.shadows.empty() && overlay.afterburners.empty() && overlay.headlights.empty());
+    CHECK(overlay.shadows.empty() && overlay.headlights.empty());
     heavy.mass = 10;
     part.angle = 0;
     overlay = capture(130.);
-    CHECK(overlay.shadows.empty() && overlay.headlights.size() == 1 && overlay.afterburners.empty());
+    CHECK(overlay.shadows.empty() && overlay.headlights.size() == 1);
     const auto& lamps = overlay.headlights.front();
     CHECK(lamps.additive && lamps.strict_fog && lamps.vertices.size() == 38);
     const auto idle = lamps.vertices.front();
@@ -1400,9 +1538,10 @@ void check_battlefield_effects() {
     overlay = capture(130.);
     CHECK(overlay.headlights.size() == 1 && overlay.headlights.front().vertices.size() == 18);
     const auto open_lamp = overlay.headlights.front().vertices.front();
-    CHECK(open_lamp.y > cy && open_lamp.sprite_depth == 254.f);
-    CHECK(overlay.mask[lamp_y * side + lamp_x] == 253 && overlay.mask[lamp_y * side + lamp_x - 1] == 255);
-    CHECK(overlay.mask[second_y * side + lamp_x] == 254 && overlay.mask[second_y * side + lamp_x + 1] == 253);
+    CHECK(open_lamp.y > cy && open_lamp.sprite_depth == first_actor_depth);
+    CHECK(overlay.mask[lamp_y * side + lamp_x] == second_actor_depth && overlay.mask[lamp_y * side + lamp_x - 1] == 255);
+    CHECK(overlay.mask[second_y * side + lamp_x] == first_actor_depth &&
+          overlay.mask[second_y * side + lamp_x + 1] == second_actor_depth);
     // The final viewport can be smaller than the display-list clip. Keep
     // the lamp lookup aligned with the cropped depth texture.
     constexpr GRAPH_CLIP_RECT crop{7, 11, side - 7, side - 11};
@@ -1415,7 +1554,7 @@ void check_battlefield_effects() {
     overlay = visuals::prepare_overlay(pixels.data(), side, side, side);
     CHECK(overlay.headlights.size() == 1 && overlay.headlights.front().vertices.size() == 18);
     CHECK(overlay.headlights.front().vertices.front().y == open_lamp.y - crop.y);
-    CHECK(overlay.mask[(lamp_y - crop.y) * crop.width + lamp_x - crop.x] == 253);
+    CHECK(overlay.mask[(lamp_y - crop.y) * crop.width + lamp_x - crop.x] == second_actor_depth);
     // A reallocated viewport can reuse its base pointer and pitch.
     auto shorter = bitmap;
     shorter.height -= 1;
@@ -1428,7 +1567,7 @@ void check_battlefield_effects() {
     paint_roof();
     paint_hull();
     overlay = capture(130.);
-    CHECK(overlay.headlights.front().vertices.size() == 38 && overlay.mask[lamp_y * side + lamp_x] == 254);
+    CHECK(overlay.headlights.front().vertices.size() == 38 && overlay.mask[lamp_y * side + lamp_x] == first_actor_depth);
     visuals::begin_sprites(bitmap, clip, 0);
     paint_hull();
     paint_roof();
@@ -1474,34 +1613,25 @@ void check_battlefield_effects() {
     heavy.mass = 1;
     CHECK(capture(130.).headlights.empty());
     heavy.mass = 15;
-    unit.map_level = 2;
+    unit.category = 4;
+    unit.map_level = Units_GetMapLevel(unit.category);
+    CHECK(capture(130.).battlefield.empty());
+    unit.category = 0;
+    unit.map_level = Units_GetMapLevel(unit.category);
     part.angle = 0;
     overlay = capture();
-    CHECK(overlay.shadows.size() == 1 && overlay.afterburners.size() == 1 && overlay.headlights.empty());
-    CHECK(overlay.shadows.front().x == cx + 14.f && overlay.shadows.front().y == cy + 28.f);
-    CHECK(std::abs(overlay.shadows.front().radius_y - (b - t) * .34f) < .01f);
-    auto plume = overlay.afterburners.front().vertices;
-    const float idle_alpha = plume.front().alpha;
-    CHECK(overlay.afterburners.front().additive && overlay.afterburners.front().strict_fog);
-    CHECK(plume[0].x < cx && plume[4].x < plume[0].x && plume[4].y == cy);
+    CHECK(overlay.shadows.empty() && overlay.trails.empty() && overlay.headlights.empty());
     CHECK(overlay.battlefield.empty());
-    const auto wings = capture(130.).battlefield;
-    CHECK(wings.size() == 2 && wings[0].r > wings[0].g && wings[1].g > wings[1].r);
-    CHECK(wings[0].strict_fog && wings[0].additive && wings[0].y < cy && wings[1].y > cy);
-    part.angle = 0xAB400000U; // The high byte is not part of the quarter turn.
-    const auto turned = capture(130.).battlefield;
-    CHECK(turned.size() == 2 && turned[0].x < cx && turned[1].x > cx);
+    // Moving aircraft keep their native silhouette at night, too.
+    part.angle = 0x400000U;
     motion::begin_sim_tick(15);
     motion::record_update(&body.element, body.element.x, body.element.y + 2);
     motion::end_sim_tick();
-    plume = capture().afterburners.front().vertices;
-    CHECK(std::abs(plume[0].x - cx) < .01f && plume[0].y > cy && plume[4].y > plume[0].y);
-    CHECK(plume[0].alpha > idle_alpha);
-    motion::erase(&body.element);
-    low_fog_grids[0][2][3] = 0x8000;
     overlay = capture(130.);
-    CHECK(overlay.shadows.empty() && overlay.afterburners.empty() && overlay.battlefield.empty());
-    low_fog_grids[0][2][3] = 0x8001;
+    CHECK(overlay.trails.empty() && overlay.battlefield.empty() &&
+          overlay.shadows.empty() && overlay.headlights.empty());
+    motion::erase(&body.element);
+    unit.category = 3;
     unit.map_level = 0;
     heavy.mass = 10;
 
@@ -1520,6 +1650,7 @@ void check_battlefield_effects() {
     CHECK(mast.b > mast.r && mast.y < cy && pool.y > cy && pool.alpha == 0.f);
     CHECK(overlay.battlefield.size() == 4 && overlay.battlefield[1].radius_y < overlay.battlefield[1].radius);
     CHECK(std::abs(overlay.battlefield[1].x - pool.x) < .001f);
+    CHECK(overlay.battlefield[1].sprite_depth == 255.f && overlay.battlefield[2].sprite_depth == 255.f);
     overlay = capture(132.);
     CHECK(overlay.headlights.size() == 1 && overlay.headlights[0].vertices[0].x == mast.x &&
           std::abs(overlay.headlights[0].vertices[6].x - pool.x) > .1f);
@@ -1599,6 +1730,33 @@ void check_battlefield_effects() {
     CHECK(pad.x == 96.f && pad.y == 52.f && pad.radius_y == 9.f && pad.b > pad.r);
     CHECK(guide.x == 86.f && guide.y == 48.f && guide.additive && guide.strict_fog);
     const float outer_intensity = overlay.battlefield[6].intensity;
+    // Both lamps and their pool must sit on the painted apron. The first
+    // object in front can be an unlit unit and have holes in its sprite.
+    DISPLAY_ELEMENT floor{};
+    floor.flags = 1U << 25; // Display layer 1 (Build::make_overlay).
+    OVERLAY_TYPE wreck{};
+    SPRITE crater_sprite{};
+    wreck.sprite = &crater_sprite;
+    DISPLAY_ELEMENT crater{};
+    crater.sprite = &crater_sprite;
+    const auto previous_crater = std::exchange(crater_types[0], &wreck);
+    visuals::begin_sprites(bitmap, clip, 0);
+    visuals::record_sprite(&crater, 85, 48, solid, 1, 1);
+    crater_types[0] = previous_crater;
+    visuals::record_sprite(&floor, 86, 48, solid, 1, 1);
+    visuals::record_sprite(&floor, 87, 48, solid, 1, 1);
+    visuals::record_sprite(&body.element, 86, 48, gap, 3, 1);
+    DISPLAY_ELEMENT aircraft{};
+    aircraft.flags = 5U << 25;
+    visuals::record_sprite(&aircraft, 88, 48, solid, 1, 1);
+    overlay = capture(130.);
+    CHECK(overlay.mask[48 * side + 85] == video_gl::crater_depth &&
+          overlay.mask[48 * side + 86] == video_gl::foundation_depth && overlay.mask[48 * side + 87] == first_actor_depth);
+    CHECK(overlay.mask[48 * side + 87] >= overlay.airborne_depth &&
+          overlay.mask[48 * side + 88] < overlay.airborne_depth);
+    CHECK(std::ranges::all_of(overlay.battlefield.subspan(4), [](const auto& light) {
+        return light.sprite_depth == video_gl::foundation_depth;
+    }));
     overlay = capture(130.6); // Half a cycle later, the outer pair is brighter.
     CHECK(overlay.battlefield[5].intensity < guide.intensity - .05f &&
           overlay.battlefield[6].intensity > outer_intensity + .05f);
@@ -1655,7 +1813,7 @@ void check_battlefield_effects() {
     paint_roof();
     overlay = capture();
     CHECK(overlay.lights.size() == 2 && overlay.battlefield.size() == 2 && overlay.smoke.size() == 1);
-    const auto at_hull = [](const auto& effect) { return effect.sprite_depth == 254.f; };
+    const auto at_hull = [](const auto& effect) { return effect.sprite_depth == first_actor_depth; };
     CHECK(std::ranges::all_of(overlay.lights, at_hull) && std::ranges::all_of(overlay.battlefield, at_hull) &&
           at_hull(overlay.smoke.front()));
     notify_muzzle(87.f, 65.f, gun, &base_element);
@@ -1663,7 +1821,8 @@ void check_battlefield_effects() {
     paint_roof();
     paint_hull();
     overlay = capture();
-    CHECK(overlay.smoke.front().sprite_depth == 253.f && overlay.battlefield.front().sprite_depth == 253.f);
+    CHECK(overlay.smoke.front().sprite_depth == second_actor_depth &&
+          overlay.battlefield.front().sprite_depth == second_actor_depth);
     CHECK(std::ranges::count_if(overlay.lights, at_hull) == 1);
     unit.hp = 100;
     unit.map_level = 0;
@@ -1675,7 +1834,7 @@ void check_battlefield_effects() {
     CHECK(overlay.lights.size() == 1 && overlay.lights[0].strict_fog);
     CHECK(overlay.lights[0].x == 87.f && overlay.lights[0].y == 65.f && overlay.lights[0].radius == 10.f);
     CHECK(overlay.lights[0].intensity <= .36f);
-    CHECK(overlay.battlefield.size() == 6 && rings(overlay) == 0);
+    CHECK(overlay.battlefield.size() == 6 && rings(overlay) == 0 && overlay.scorches.empty());
     for (const auto& spark : overlay.battlefield) {
         CHECK(spark.additive && std::abs(spark.x - 92.f) < 1.f && std::abs(spark.y - 55.f) < 1.f);
     }
@@ -1685,16 +1844,21 @@ void check_battlefield_effects() {
     }
     overlay = capture();
     CHECK(overlay.lights.size() == 4 && overlay.battlefield.size() == 64);
+    CHECK(overlay.scorches.size() == 1 && overlay.scorches[0].x == 92.f && overlay.scorches[0].heat > .9f);
+    CHECK(std::ranges::all_of(overlay.battlefield, [](const auto& dust) { return dust.sprite_depth == 255.f; }));
     CHECK(overlay.battlefield.front().r < .9f); // Ground impact dust, not a bright spark.
     CHECK(std::ranges::none_of(overlay.battlefield, &video_gl::LightQuad::additive));
     CHECK(std::ranges::none_of(overlay.battlefield, &video_gl::LightQuad::water_only));
+    low_fog_grids[0][2][3] = 0x8000;
+    CHECK(capture().scorches.empty());
+    low_fog_grids[0][2][3] = 0x8001;
     reset();
     projectile.impact_x = 152.f;
     notify_impact(projectile);
     overlay = capture(0., 12);
-    CHECK(rings(overlay) == 1 && overlay.battlefield.size() == 7);
+    CHECK(rings(overlay) == 1 && overlay.battlefield.size() == 7 && overlay.scorches.empty());
     for (const auto& drop : overlay.battlefield) {
-        CHECK(drop.strict_fog && !drop.additive && drop.b > drop.r);
+        CHECK(drop.strict_fog && !drop.additive && drop.b > drop.r && drop.sprite_depth == 255.f);
         CHECK(drop.water_only == (drop.ring_width > 0.f));
         if (drop.water_only) CHECK(drop.x == 140.f && drop.y == 55.f);
     }
@@ -1733,10 +1897,13 @@ void check_battlefield_effects() {
     CHECK(capture().battlefield.empty());
     body.element.x += 3;
     overlay = capture();
-    CHECK(overlay.battlefield.size() == 1 && rings(overlay) == 0);
-    CHECK(overlay.battlefield.front().x < 82.f && overlay.battlefield.front().sprite_depth == 255.f);
-    CHECK(!overlay.battlefield.front().additive && overlay.battlefield.front().radius >= 2.5f &&
-          overlay.battlefield.front().radius <= 4.5f && overlay.battlefield.front().intensity <= .14f);
+    CHECK(overlay.battlefield.size() == 2 && rings(overlay) == 0);
+    CHECK(overlay.battlefield[0].y + 5.f < overlay.battlefield[1].y);
+    for (const auto& dust : overlay.battlefield) {
+        CHECK(dust.x < 82.f && dust.sprite_depth == 255.f && dust.billow_phase >= 0.f);
+        CHECK(!dust.additive && !dust.water_only && dust.radius >= 4.f &&
+              dust.radius <= 5.f && dust.intensity <= .58f);
+    }
 
     // Two rows of tread impressions on the terrain, even during the dust cooldown.
     use_gray_palette();
@@ -1784,10 +1951,11 @@ void check_battlefield_effects() {
     CHECK(capture().battlefield.empty());
     body.element.x += 3;
     overlay = capture();
-    CHECK(overlay.battlefield.size() == 1 && rings(overlay) == 1);
-    CHECK(overlay.battlefield.front().water_only);
-    CHECK(!overlay.battlefield.front().additive);
-    CHECK(overlay.battlefield.front().b > overlay.battlefield.front().r);
+    CHECK(overlay.battlefield.size() == 3 && rings(overlay) == 1);
+    CHECK(overlay.battlefield[1].y < overlay.battlefield[0].y && overlay.battlefield[2].y > overlay.battlefield[0].y);
+    for (const auto& crest : overlay.battlefield) {
+        CHECK(crest.water_only && !crest.additive && crest.b > crest.r);
+    }
     CHECK(tracks() == 0);
 
     reset();
@@ -1850,8 +2018,14 @@ void check_battlefield_effects() {
         const int before = collected;
         CHECK(Units_UnitTransportActions(&unit, &depot));
         CHECK(unit.detection_state[resource] == 0 && depot.resources[resource].stored == 10 && collected == before + 10);
+        visuals::begin_sprites(bitmap, clip, 0);
+        constexpr std::uint8_t truck_pixel[]{0, 1, 7};
+        visuals::record_sprite(&body.element, 146, 67, truck_pixel, 1, 1);
         const auto unloading = capture().battlefield;
         CHECK(unloading.size() >= 2 && unloading[0].x > 145.f);
+        CHECK(std::ranges::all_of(unloading, [](const auto& effect) {
+            return effect.sprite_depth == video_gl::foundation_depth && effect.strict_fog;
+        }));
         collected = before;
         reset();
         unit.team = 1;
@@ -2049,6 +2223,83 @@ void check_battlefield_effects() {
     CHECK(!overlay.vortex_lightning.empty() && overlay.lights.size() == 1 && rings(overlay) == 1);
     const auto peak_tip = overlay.vortex_lightning.front().vertices.back();
     CHECK(std::abs(peak_tip.x - eye.x) <= 5.f && std::abs(peak_tip.y - eye.y) <= 5.f);
+    {
+        // Let the actual vortex damage loop hit a unit off center. An
+        // unaffected target in the radius must not attract a strike.
+        const auto classes = damage_classes;
+        const auto old_hp = g_unit_initialization_state;
+        const auto previous_type = heavy;
+        const auto previous_unit = unit;
+        const auto old_gun = gun;
+        Region_Init();
+        Damage_Init();
+        char armor[] = "Hull";
+        gun.offense.category = Damage_AddOffensiveClass(0);
+        heavy.defense = static_cast<std::int8_t>(Damage_AddDefensiveClass(armor, 100, 0, 0));
+        Damage_AddDefenseToOffenseCat(heavy.defense, 0, 100, 0, 0);
+        heavy.damage_scale = 100;
+        unit.map_level = 1;
+        unit.flags = 2U;
+        unit.hp = 100;
+        unit.tile_x = 6;
+        unit.tile_y = 2;
+        gun.ground = 1;
+        gun.offense.base = 0;
+        auto& occupant = map_rows()[2][6].unit_head;
+        CHECK(!occupant);
+        occupant = &unit;
+        reset();
+        VORTEX_UpdateDamage();
+        overlay = capture();
+        CHECK(unit.hp == 100 && !overlay.vortex_lightning.empty());
+        CHECK(std::abs(overlay.vortex_lightning.front().vertices.back().x - eye.x) <= 5.f);
+        reset();
+        gun.offense.base = 4;
+        VORTEX_UpdateDamage();
+        overlay = capture();
+        CHECK(unit.hp == 96 && !overlay.vortex_lightning.empty());
+        const auto bolt = overlay.vortex_lightning.front().vertices;
+        const auto tip = bolt.back(), sky = bolt.front();
+        CHECK(tip.x == heal_x && std::abs(tip.x - eye.x) > 24.f);
+        CHECK(std::ranges::any_of(overlay.battlefield, [&](const auto& flare) {
+            return flare.additive && flare.x == tip.x && flare.y == tip.y;
+        }));
+        body.element.x += 6;
+        overlay = capture();
+        CHECK(!overlay.vortex_lightning.empty());
+        const auto moved = overlay.vortex_lightning.front().vertices;
+        CHECK(moved.front().x == sky.x && moved.front().y == sky.y && moved.back().x == tip.x + 6.f);
+        const auto fork_root = overlay.vortex_lightning[2].vertices.front();
+        CHECK(std::ranges::any_of(moved, [&](const auto& p) { return p.x == fork_root.x && p.y == fork_root.y; }));
+        body.element.x -= 6;
+        low_fog_grids[0][2][6] = 0x8000;
+        CHECK(capture().vortex_lightning.empty());
+        low_fog_grids[0][2][6] = 0x8001;
+        occupant = nullptr;
+        unit = previous_unit;
+        heavy = previous_type;
+        gun = old_gun;
+        Damage_Close();
+        Region_Shutdown();
+        damage_classes = classes;
+        g_unit_initialization_state = old_hp;
+
+        reset();
+        depot.id = 291;
+        building_head() = &depot;
+        notify_vortex_hit(projectile.id + 1, depot);
+        overlay = capture();
+        CHECK(!overlay.vortex_lightning.empty() && std::abs(overlay.vortex_lightning.front().vertices.back().y - eye.y) <= 5.f);
+        reset();
+        notify_vortex_hit(projectile.id, depot);
+        overlay = capture();
+        CHECK(!overlay.vortex_lightning.empty() && overlay.vortex_lightning.front().vertices.back().y == 67.f);
+        ++depot.id;
+        CHECK(capture().vortex_lightning.empty());
+        building_head() = nullptr;
+        reset();
+        CHECK(!capture().vortex_lightning.empty());
+    }
     lightning_state.entries.front().remaining = 28;
     CHECK(VORTEX_ApplyArchive(lightning_state));
     CHECK(!capture().vortex_lightning.empty()); // An active bolt is allowed to decay.
@@ -2076,59 +2327,40 @@ void check_battlefield_effects() {
     auto& right_fog = low_fog_grids[0][3][4];
     left_fog = right_fog = 0x8000;
     overlay = capture();
-    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty() && overlay.seismic_fronts.empty() &&
+          overlay.earth_particles.empty());
     left_fog = right_fog = 0x8001;
 
     overlay = capture();
-    CHECK(overlay.vortex_lightning.size() >= 6 && overlay.vortex_lightning.size() <= 10);
-    CHECK(overlay.lights.size() == 1 && overlay.lights.front().strict_fog);
-    const auto wave_sparks = std::ranges::count_if(overlay.battlefield, &video_gl::LightQuad::additive);
-    CHECK(wave_sparks >= 3 && wave_sparks <= 5);
-    const auto wave_trunk = overlay.vortex_lightning.front().vertices;
-    CHECK(wave_trunk.size() == 34 && wave_trunk.front().y <= -24.f);
-    CHECK(overlay.vortex_lightning[1].vertices.size() == wave_trunk.size());
-    CHECK(std::ranges::all_of(overlay.vortex_lightning, [](const auto& ribbon) {
-        return ribbon.additive && !ribbon.strict_fog;
-    }));
-    const auto start = wave_trunk.front(), mid = wave_trunk[16], tip = wave_trunk.back();
-    const int first_lane = tip.x < 69.f ? 0 : 1;
-    CHECK(std::abs(tip.x - wave.nodes[first_lane].x) <= 10.f &&
-          std::abs(tip.y - wave.nodes[first_lane].y) <= 10.f);
-    CHECK(overlay.lights.front().x == tip.x && overlay.lights.front().y == tip.y &&
-          overlay.lights.front().radius >= 44.f && overlay.lights.front().radius <= 68.f);
-    CHECK(std::abs(std::hypot(tip.offset_x, tip.offset_y) - 5.8f) < .01f);
-
+    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+    CHECK(overlay.fractures.size() == 2);
+    CHECK(overlay.seismic_fronts.size() == 1);
+    CHECK(overlay.earth_particles.size() == 2); // One clod immediately, smaller chips follow.
+    CHECK(overlay.fractures.front().x == 42.f && overlay.fractures.front().y == 74.f);
+    CHECK(overlay.fractures.back().x == 96.f && overlay.fractures.back().y == 92.f);
+    CHECK(overlay.fractures.front().dx == 1.f && overlay.fractures.front().dy == 0.f);
+    const auto first_break = overlay.fractures.front();
     auto& nodes = shock_state.waves.front().nodes;
-    nodes[first_lane].x += fixed(6);
-    nodes[first_lane].y += fixed(8);
-    const auto alternate = nodes[1 - first_lane];
-    nodes[1 - first_lane].x = fixed(130); // Land filtering compacts the snapshot, not the native node IDs.
+    nodes[0].x += fixed(22);
+    const auto alternate = nodes[1];
+    nodes[1].x = fixed(130); // Land filtering compacts the snapshot, not the native node IDs.
     CHECK(Swaves_ApplyArchive(shock_state));
-    CHECK(Swaves_CollectVisuals(&wave, 1) == 1 && wave.node_count == 1 && wave.nodes[0].index == first_lane);
+    CHECK(Swaves_CollectVisuals(&wave, 1) == 1 && wave.node_count == 1 && wave.nodes[0].index == 0);
     overlay = capture();
-    CHECK(!overlay.vortex_lightning.empty());
-    const auto moved = overlay.vortex_lightning.front().vertices;
-    CHECK(moved.front().x == start.x && moved.front().y == start.y);
-    CHECK(std::abs(moved[16].y - mid.y - 4.f) < .001f);
-    CHECK(std::abs(moved.back().x - tip.x - 6.f) < .001f && std::abs(moved.back().y - tip.y - 8.f) < .001f);
-    const auto fork_root = overlay.vortex_lightning[2].vertices.front();
-    CHECK(std::ranges::any_of(moved, [&](const auto& joint) { return joint.x == fork_root.x && joint.y == fork_root.y; }));
-
-    nodes[1 - first_lane] = alternate;
-    CHECK(Swaves_ApplyArchive(shock_state));
-    std::this_thread::sleep_for(std::chrono::milliseconds(275));
-    overlay = capture();
-    CHECK(!overlay.vortex_lightning.empty() && overlay.lights.size() == 1);
-    const auto second_tip = overlay.vortex_lightning.front().vertices.back();
-    CHECK(std::abs(second_tip.x - static_cast<float>(alternate.x >> 8)) <= 10.f &&
-          std::abs(second_tip.y - static_cast<float>(alternate.y >> 8)) <= 10.f);
-    CHECK(overlay.lights.front().x == second_tip.x && overlay.lights.front().y == second_tip.y);
+    CHECK(overlay.vortex_lightning.empty() && overlay.fractures.size() == 3);
+    CHECK(overlay.fractures.front().x == first_break.x && overlay.fractures.front().seed == first_break.seed);
+    CHECK(overlay.fractures.back().x == 64.f && overlay.fractures.back().y == 74.f);
+    CHECK(overlay.seismic_fronts.size() == 1 && overlay.seismic_fronts[0].x == 64.f);
+    CHECK(capture().fractures.size() == 3); // Repainting cannot open another crack.
+    right_fog = 0x8000;
+    CHECK(capture().fractures.size() == 2); // The old scar also respects fog.
+    right_fog = 0x8001;
+    nodes[1] = alternate;
     shock_state.waves.front().remaining = 0;
     CHECK(Swaves_ApplyArchive(shock_state));
-    CHECK(!capture().vortex_lightning.empty());
-    std::this_thread::sleep_for(std::chrono::milliseconds(275));
     overlay = capture();
-    CHECK(overlay.vortex_lightning.empty() && overlay.lights.empty());
+    CHECK(overlay.vortex_lightning.empty() && overlay.fractures.size() == 3);
+    CHECK(overlay.seismic_fronts.empty()); // The crest stops immediately. The scars fade in place.
 
     reset();
     shock_state.waves.front().remaining = 90 << 8;
@@ -2148,16 +2380,24 @@ void check_battlefield_effects() {
     capture();
     std::this_thread::sleep_for(std::chrono::milliseconds(35));
     overlay = capture();
-    CHECK(overlay.blasts.empty() && overlay.battlefield.empty() && shake_length() == 0.f);
+    CHECK(overlay.blasts.empty() && overlay.battlefield.empty() && overlay.fractures.empty() &&
+          overlay.seismic_fronts.empty() && shake_length() == 0.f);
     for (const auto& node : nodes)
         low_fog_grids[0][(node.y >> 8) / 24][(node.x >> 8) / 24] = 0x8001;
 
     reset();
-    capture();
+    low_fog_grids[0][3][3] = 0;
+    CHECK(capture().seismic_fronts.size() == 2); // Hidden middle lane splits the front.
+    low_fog_grids[0][3][3] = 0x8001;
+    reset();
+    overlay = capture();
+    CHECK(overlay.seismic_fronts.size() == 1 && overlay.earth_particles.size() == 5);
+    const auto clod = overlay.earth_particles.front();
     CHECK(shake_length() == 0.f); // The first visible frame starts from rest.
     float quake_peak = 0.f;
     int rumbling_frames = 0;
-    std::size_t max_refractions = 0, max_dust = 0;
+    std::size_t max_refractions = 0, max_dust = 0, max_pieces = 0;
+    bool rose = false, landed = false;
     const auto at_node = [&](float x, float y, float lateral, float rise) {
         return std::ranges::any_of(nodes, [&](const auto& node) {
             const float dx = x - static_cast<float>(node.x >> 8);
@@ -2171,6 +2411,13 @@ void check_battlefield_effects() {
             for (int blast_index = 0; blast_index < 4; ++blast_index)
                 wildlife::notify_heavy_blast(96, 96, .95f, 115.f, true);
         overlay = capture();
+        CHECK(overlay.vortex_lightning.empty() && overlay.fractures.size() == 5);
+        max_pieces = std::max(max_pieces, overlay.earth_particles.size());
+        landed |= std::ranges::any_of(overlay.earth_particles, &video_gl::EarthParticle::dust);
+        if (!overlay.earth_particles.empty()) {
+            const auto& piece = overlay.earth_particles.front();
+            rose |= !piece.dust && piece.y < clod.y - 5.f && piece.angle != clod.angle;
+        }
         const float amplitude = shake_length();
         CHECK(amplitude <= shake_cap + .001f);
         if (i >= 5) rumbling_frames += amplitude > .08f;
@@ -2189,7 +2436,7 @@ void check_battlefield_effects() {
         max_dust = std::max(max_dust, dust);
     }
     CHECK(rumbling_frames >= 10 && quake_peak >= .9f);
-    CHECK(max_refractions >= 2 && max_dust >= 3);
+    CHECK(max_refractions >= 2 && max_dust >= 3 && max_pieces == 15 && rose);
     CHECK(std::ranges::any_of(wildlife::active_waves(), [&](const auto& tremor) {
         return tremor.radius == 135.f && at_node(tremor.origin.x, tremor.origin.y, 0.f, 0.f);
     }));
@@ -2202,12 +2449,13 @@ void check_battlefield_effects() {
     for (int i = 0; i < 23; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         overlay = capture();
+        landed |= std::ranges::any_of(overlay.earth_particles, &video_gl::EarthParticle::dust);
         const float amplitude = shake_length();
         if (i < 4) early_decay = std::max(early_decay, amplitude);
         if (i >= 13) late_decay = std::max(late_decay, amplitude);
     }
     CHECK(early_decay > late_decay + .15f && late_decay < .16f && shake_length() == 0.f);
-    CHECK(overlay.blasts.empty() && overlay.battlefield.empty());
+    CHECK(overlay.blasts.empty() && overlay.battlefield.empty() && landed && overlay.earth_particles.empty());
     Swaves_ClearArchiveState();
     projectile_head_storage = previous_projectiles;
 
@@ -3401,4 +3649,5 @@ int main(int argc, char** argv) {
     check_motion();
     check_motion_draw();
     check_battlefield_effects();
+    check_enhanced_hud();
 }

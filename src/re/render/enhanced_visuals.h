@@ -243,6 +243,8 @@ void notify_impact(const PROJECTILE& projectile, bool actor_hit = false);
 void notify_support(const UNIT& unit, bool boosted);
 void notify_transfer(const UNIT& unit, const BUILDING& building, int resource, bool unloading);
 void notify_vortex(float x, float y, std::optional<int> projectile_id = std::nullopt);
+void notify_vortex_hit(int projectile_id, const UNIT& unit);
+void notify_vortex_hit(int projectile_id, const BUILDING& building);
 void notify_phase(const UNIT& unit);
 void notify_emp(const UNIT& unit);
 void notify_power_spike(const BUILDING& building);

@@ -354,11 +354,17 @@ std::size_t Swaves_CollectVisuals(ShockWaveVisual* output, std::size_t capacity)
         visual.remaining = wave->remaining;
         visual.center_x = static_cast<float>(wave->x >> 8);
         visual.center_y = static_cast<float>(wave->y >> 8);
+        const auto dx = static_cast<float>(std::bit_cast<std::int32_t>(wave->dx));
+        const auto dy = static_cast<float>(std::bit_cast<std::int32_t>(wave->dy));
+        const float length = std::hypot(dx, dy);
+        visual.direction_x = length ? dx / length : 1.f;
+        visual.direction_y = length ? dy / length : 0.f;
         visual.node_count = 0;
         for (std::uint8_t i = 0; i < wave->active_nodes && visual.node_count < visual.nodes.size(); ++i) {
             const auto* node = &wave->nodes[i];
             if (swavenode_isactive(wave, node, 0))
-                visual.nodes[visual.node_count++] = {static_cast<float>(node->x >> 8), static_cast<float>(node->y >> 8), i};
+                visual.nodes[visual.node_count++] = {static_cast<float>(node->x >> 8), static_cast<float>(node->y >> 8),
+                                                    i, node->lane};
         }
     }
     return count;

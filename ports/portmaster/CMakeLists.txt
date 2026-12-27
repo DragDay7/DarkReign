@@ -95,6 +95,7 @@ add_library(darkreign-portmaster-engine STATIC
     "${darkreign_engine_dir}/ui/shell_chunks.cpp"
     "${darkreign_engine_dir}/render/sortdisp.cpp"
     "${darkreign_engine_dir}/render/enhanced_visuals.cpp"
+    "${darkreign_engine_dir}/render/enhanced_hud.cpp"
     "${darkreign_engine_dir}/world/stratmap.cpp"
     "${darkreign_engine_dir}/core/str.cpp"
     "${darkreign_engine_dir}/render/sprite.cpp"

@@ -30,6 +30,7 @@
 #include "core/dk_globals.h"
 #include "sim/endcond.h"
 #include "render/enhanced_visuals.h"
+#include "render/enhanced_hud.h"
 #include "world/fog.h"
 #include "render/font.h"
 #include "audio/gamemsg.h"
@@ -1077,6 +1078,11 @@ void IGI_DisplayResourceBars() {
         ::dk::display_cycle_count % 40 < 10 ? 52 : 0;
     const auto& zone = igi_zones()[39];
     copy(&graphics()[5], zone.left, zone.top, source_x, 0, 52, 104);
+    if (::dk::enhanced_visuals) {
+        hud::draw_meters(*Backbuf_GetBackbuffer(), left, bottom,
+                         {displayed_head, displayed_tail, scale, segments, displayed_resource, capacity}, milliseconds());
+        return;
+    }
     fill(left, bottom - 81, 17, 81, 14);
     fill(left, level, 17, sub(bottom, level), color);
     const int unit = mul(scale / segments, 81);
@@ -2106,6 +2112,8 @@ void IGI_SetShowBuildingExitPoint(bool show) {
 
 void IGI_DisplayMainViewDetail() {
     Fog_Display(local_team());
+    if (::dk::enhanced_visuals && message_clip() && !IGI_IsPopupWindowActive())
+        hud::draw_attack_alerts(*Backbuf_GetBackbuffer(), *message_clip(), view_x(), view_y(), milliseconds());
     if (::dk::igi_shared.current_operation == 1 && ::dk::igi_input.dragging) {
         const int anchor_x = sub(::dk::igi_selection_anchor_x, view_x());
         const int anchor_y = add(sub(::dk::igi_selection_anchor_y, view_y()), 32);

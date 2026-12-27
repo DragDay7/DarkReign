@@ -1042,7 +1042,7 @@ float snowfall(COORD vec2 world, vec2 size, vec2 velocity, float radius) {
 }
 
 // RGB is the veil tint; alpha is coverage, converted to premultiplied color at the blend.
-vec4 weather_veil(COORD vec2 world, float water) {
+vec4 weather_veil(COORD vec2 world, COORD vec2 uv, float water) {
     COORD float time = u_weather_time.x;
     float gust = u_weather_time.y;
     if (u_biome == 3) {
@@ -1050,7 +1050,8 @@ vec4 weather_veil(COORD vec2 world, float water) {
         float middle = 0.20 * rain_streak(world, vec2(21.0, 88.0), 330.0, vec2(9.0, 13.0), 0.42, 2.0, 0.43);
         float near = 0.26 * rain_streak(world, vec2(33.0, 124.0), 440.0, vec2(12.0, 16.0), 0.50, 3.0, 0.55);
         float rain = (1.0 - (1.0 - distant) * (1.0 - middle) * (1.0 - near)) * mix(0.82, 1.08, gust);
-        float splash = rain_splash(world, water);
+        // Falling streaks cross the scene, but the expanding rings sit on the ground.
+        float splash = sprite_in_front(uv, 255.0) ? 0.0 : rain_splash(world, water);
         return vec4(0.76, 0.88, 0.96, 1.0 - (1.0 - rain) * (1.0 - splash));
     }
 
@@ -1124,7 +1125,7 @@ void main() {
     if (u_water_size.x > 0.0 && fog.y < 0.95 &&
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
         water = texture2D(u_water, (p - u_water_origin) / (24.0 * u_water_size)).r;
-        if (water > 0.05) {
+        if (water > 0.05 && !sprite_in_front(uv, 255.0)) {
             float a = texture2D(u_noise, noise_p / vec2(67.0, 28.0) + u_wave_a).r;
             float b = texture2D(u_noise, noise_p / vec2(39.0, 53.0) + u_wave_b).a;
             float wave = 0.6 * a + 0.4 * b;
@@ -1169,7 +1170,7 @@ R"GLSL(
     float weather_alpha = 0.0;
     if (u_biome >= 1 && u_biome <= 4 && fog.y < 0.95 &&
         all(greaterThanEqual(world, vec2(0.0))) && all(lessThan(world, u_map))) {
-        vec4 veil = weather_veil(world, water);
+        vec4 veil = weather_veil(world, uv, water);
         weather_alpha = veil.a * (1.0 - smoothstep(0.65, 0.95, fog.y)) * (1.0 - 0.63 * fog.x);
         rgb = rgb * (1.0 - weather_alpha) + veil.rgb * weather_alpha;
         alpha += (1.0 - alpha) * weather_alpha;
@@ -1220,18 +1221,69 @@ void main() {
 constexpr char light_fragment[] = R"GLSL(
 varying COORD vec4 v_radial; // XY in radii, Z inverse logical radius, W sprite depth.
 varying vec4 v_color;
-varying vec4 v_style; // Visibility mode, ring width, material, phase or inverse Y radius.
+varying vec4 v_style; // Visibility, band width or terrain parameter, material, phase or inverse Y radius.
 uniform sampler2D u_noise;
 #ifndef PORTABLE_OVERLAY
 uniform COORD vec2 u_reflection_phase;
 #endif
+
+// A jagged, advancing lip of sunlit soil, with dust rolling back into the
+// hollow behind it. The noise coordinate is relative to the wave axis, so
+// revealing another lane or scrolling never rephases an existing section.
+vec4 seismic_front(vec2 p, vec2 forward, float offset, float extent, float time, bool object) {
+    float along = dot(p, vec2(-forward.y, forward.x));
+    float across = dot(p, forward);
+    if (abs(along) > extent || abs(across) > 15.0) discard;
+    float s = along + offset;
+    vec2 strata = texture2D(u_noise, vec2(s * 0.009, time * 0.375)).ra;
+    vec2 edge = texture2D(u_noise, vec2(s * 0.035, time * 0.625)).ra;
+    float d = across + (strata.x - 0.5) * 8.5 + (edge.x - 0.5) * 5.3;
+    float height = 3.4 + 6.4 * strata.y + 2.4 * edge.y;
+    float face = smoothstep(-height, -0.5 * height, d) * (1.0 - smoothstep(0.0, 1.6, d));
+    float rim = 1.0 - smoothstep(0.0, 1.3 + 2.8 * edge.y, abs(d - 0.65));
+    float grit = texture2D(u_noise, vec2(s * 0.083, d * 0.075 - time)).a;
+    float dust = (1.0 - smoothstep(0.0, 10.0, abs(d + 3.0))) * (0.26 + 0.54 * grit);
+    float glint = smoothstep(0.40, 0.80, edge.y * 0.75 + grit * 0.5);
+    vec3 earth = mix(vec3(0.093, 0.048, 0.023), vec3(0.58, 0.30, 0.13), grit * grit);
+    vec3 color = mix(vec3(0.73, 0.55, 0.34), earth, face);
+    color += vec3(1.0, 0.41, 0.075) * face * glint * smoothstep(-4.0, 0.0, d);
+    color = mix(color, mix(vec3(0.47, 0.26, 0.12), vec3(1.0, 0.82, 0.46), glint), rim);
+    float end_fade = 1.0 - smoothstep(extent - 5.0, extent, abs(along));
+    float body = max(face, rim);
+    // Keep a bright crest and a translucent wash on the struck sprite.
+    // The deep cut in the ground belongs exclusively to the scar pass.
+    float opacity = object ? max(dust * 0.57, max(0.58 * face, 0.94 * rim)) : max(dust, body);
+    return vec4(color, opacity * end_fade);
+}
+
+// Broken, branching seams left in the earth. These stay fixed as the
+// front advances. Vary their angle and length so they don't form stripes.
+vec4 fracture(vec2 p, vec2 forward, float age, float seed) {
+    vec2 side = vec2(-forward.y, forward.x);
+    float x = dot(p, side), y = dot(p, forward);
+    float along = x + (seed - 0.5) * y;
+    vec2 ridge = texture2D(u_noise, vec2(along * 0.033 + seed, seed * 1.71)).ra;
+    float tear = y - (seed - 0.5) * x * 1.55 + (ridge.x - 0.5) * 5.0 + (ridge.y - 0.5) * 2.1;
+    float ends = 1.0 - smoothstep(2.4, 6.5 + 3.0 * seed, abs(along));
+    float fresh = 1.0 - smoothstep(0.0, 0.28, age);
+    float gap = ends * (0.38 + fresh * (0.55 + 1.3 * ridge.y));
+    float depth = 1.0 - smoothstep(gap - 0.31, gap + 0.60, abs(tear));
+    float lip = 1.0 - smoothstep(0.0, 1.1 + fresh * 1.3, abs(tear - gap));
+    float grit = texture2D(u_noise, p * 0.078 + vec2(seed, -seed)).a;
+    float loose = (1.0 - smoothstep(0.5, 6.5, abs(tear))) * smoothstep(0.44, 0.81, grit);
+    vec3 rock = mix(vec3(0.23, 0.15, 0.095), vec3(0.89, 0.74, 0.49), grit);
+    vec3 color = mix(rock * (0.54 + 0.67 * lip), vec3(0.11, 0.063, 0.039), depth);
+    float opacity = ends * max(depth * (0.66 + 0.34 * fresh), max(lip * 0.46, loose * 0.70));
+    return vec4(color, opacity * (1.0 - smoothstep(0.12, 1.0, age)));
+}
+
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 uv = world_uv();
     if (sprite_in_front(uv, v_radial.w)) discard;
     if (v_style.x > 0.5) {
         vec2 flags = terrain_flags(uv);
-        if (flags.y < 0.5 || (v_style.x > 1.5 && flags.x < 0.5)) discard;
+        if (flags.y < 0.5 || (v_style.x > 1.5 && flags.x < 0.5) || (v_style.z < -1.5 && flags.x > 0.5)) discard;
     }
     COORD vec2 radial = v_radial.xy;
     if (u_shake != vec2(0.0)) {
@@ -1240,7 +1292,72 @@ void main() {
         radial += (uv - v_uv) * u_clip_size * inverse_radii;
     }
     float r2 = dot(radial, radial);
-    if (r2 >= 1.0) discard;
+    if (v_style.z > -3.5 && r2 >= 1.0) discard;
+    float shroud = scene_fog(uv).y;
+    if (shroud >= 0.95) discard;
+    if (v_style.z < -5.5) {
+        if (r2 >= 1.0) discard;
+        float phase = v_style.y;
+        if (v_style.z < -6.5) {
+            vec2 axis = vec2(cos(phase), sin(phase));
+            vec2 leaf = vec2(dot(radial, axis), dot(radial, vec2(-axis.y, axis.x)));
+            float edge = 1.0 - smoothstep(0.52, 1.0, abs(leaf.x) + 1.75 * abs(leaf.y));
+            gl_FragColor = vec4(v_color.rgb * (leaf.y < 0.0 ? 1.0 : 0.55), edge * v_color.a * (1.0 - shroud));
+        } else {
+            // Streaks of powder roll along the ground in a passing gust.
+            vec2 p = vec2(radial.x, radial.y - 0.24 * radial.x);
+            float bend = texture2D(u_noise, vec2(p.x * 0.26 - phase, phase)).r;
+            p.y += (bend - 0.5) * 0.48;
+            vec2 wisps = texture2D(u_noise, p * vec2(0.35, 1.42) - vec2(phase, 0.17 * phase)).ra;
+            float body = 1.0 - smoothstep(0.04, 0.92, r2);
+            float fine = smoothstep(0.45, 0.77, wisps.x * 0.73 + wisps.y * 0.27);
+            gl_FragColor = vec4(v_color.rgb, v_color.a * body * (0.13 + fine) * (1.0 - shroud));
+        }
+        return;
+    }
+    if (v_style.z < -4.5) {
+        vec2 q = vec2(dot(radial, v_color.xy), dot(radial, vec2(-v_color.y, v_color.x)));
+        float rock = max(abs(q.x + 0.28 * q.y), abs(q.y) * 1.25 + abs(q.x) * 0.38);
+        float edge = 1.0 - smoothstep(0.55, 0.89, rock);
+        float sun = 1.0 - smoothstep(-0.24, 0.08, radial.y + radial.x * 0.41 + 0.43 * q.x);
+        vec3 light = mix(vec3(0.71, 0.44, 0.21), vec3(1.0, 0.89, 0.67), v_color.z);
+        vec3 rock_color = mix(vec3(0.17, 0.094, 0.051), light, sun);
+        if (v_style.y > 0.5) {
+            // Hot fragments of the HQ cool as they tumble away from the core.
+            vec3 metal = mix(vec3(0.095, 0.067, 0.052), vec3(0.37, 0.31, 0.28), sun);
+            rock_color = metal + vec3(1.0, 0.36, 0.025) * v_color.z * smoothstep(0.08, 0.57, q.x);
+        }
+        gl_FragColor = vec4(rock_color, edge * v_color.a * (1.0 - shroud));
+        return;
+    }
+    if (v_style.z < -3.5) {
+        vec2 p = radial / vec2(v_radial.z, v_style.w);
+        vec4 crest = seismic_front(p, v_color.xy, v_color.z, v_color.w, v_style.y, sprite_in_front(uv, 255.0));
+        gl_FragColor = vec4(crest.rgb, crest.a * (1.0 - shroud));
+        return;
+    }
+    if (v_style.z < -2.5) {
+        vec4 fault = fracture(radial / v_radial.z, v_color.xy, v_style.y, v_color.z);
+        gl_FragColor = vec4(fault.rgb, fault.a * (1.0 - shroud));
+        return;
+    }
+    if (v_style.z < -1.5) {
+        // Stretch the coarse noise along rays from the impact. A second,
+        // fixed detail field breaks up the soot and picks out cooling coals.
+        float d = sqrt(r2);
+        vec2 phase = vec2(v_style.y, 0.71 * v_style.y);
+        float rays = texture2D(u_noise, radial * (0.76 / (0.22 + d)) + phase).r;
+        vec2 detail = texture2D(u_noise, radial * 1.83 + phase.yx).ra;
+        float edge = d + (0.5 - rays) * 0.58 + (0.5 - detail.x) * 0.31;
+        float ash = (1.0 - smoothstep(0.15, 0.77, edge)) * (0.73 + 0.27 * detail.y);
+        float grit = smoothstep(0.61, 0.88, detail.x) * smoothstep(0.43, 0.77, rays);
+        float cover = max(ash, 0.62 * grit) * (1.0 - smoothstep(0.76, 1.0, d));
+        float coals = smoothstep(0.58, 0.82, detail.y) * (1.0 - smoothstep(0.24, 0.66, edge));
+        vec3 color = vec3(0.055, 0.042, 0.039) + vec3(0.19, 0.13, 0.08) * grit;
+        color += v_color.rgb * (0.09 * ash + 1.13 * coals);
+        gl_FragColor = vec4(color, v_color.a * cover * (1.0 - shroud));
+        return;
+    }
     float falloff = 1.0 - r2;
     falloff *= falloff;
     if (v_style.y > 0.0) {
@@ -1248,8 +1365,6 @@ void main() {
         if (band >= 1.0) discard;
         falloff = smoothstep(0.0, 1.0, 1.0 - abs(2.0 * band - 1.0));
     }
-    float shroud = scene_fog(uv).y;
-    if (shroud >= 0.95) discard;
     float alpha = v_color.a * falloff * (1.0 - shroud);
 #ifndef PORTABLE_OVERLAY
     if (v_style.z < -0.5) {
@@ -1262,7 +1377,9 @@ void main() {
     if (v_style.z > 0.5) {
         float billow = texture2D(u_noise, radial * 0.24 + vec2(v_style.w, -v_style.w * 0.6)).r;
         float density = mix(0.36, 1.0, smoothstep(0.22, 0.77, billow));
-        alpha *= density * density * smoke_transmission(uv);
+        // Smoke thins over bright flames. Dust and vent plumes have their
+        // own tint and don't need to sample the underlying framebuffer.
+        alpha *= v_style.z > 1.5 ? density : density * density * smoke_transmission(uv);
     }
     gl_FragColor = vec4(v_color.rgb, alpha);
 }
@@ -1308,12 +1425,126 @@ varying vec4 v_blast;
 
 COORD vec2 lens_sample(COORD vec2 uv, COORD vec2 offset) {
     COORD vec2 sample_uv = safe_world_sample(uv, offset);
-    return terrain_visible(sample_uv) ? sample_uv : uv;
+    return terrain_visible(sample_uv) && !sprite_in_front(sample_uv, v_depth) ? sample_uv : uv;
 }
 
+// The entire pillar breaks up into one fireball. Expand the sampling
+// coordinates with the flame front, then let the hot pockets roll upward.
+vec4 headquarters_fireball(vec2 p, float t, vec2 phase) {
+    float growth = 1.0 - pow(1.0 - t, 4.0);
+    // Ignite near the deck. The lower half is foreshortened against the
+    // ground while the plume is free to rise as it cools.
+    float dy = p.y - (0.45 - 0.23 * t);
+    float height = dy > 0.0 ? 0.45 + 0.21 * t : 0.87 + 0.07 * growth;
+    vec2 q = vec2(p.x / (0.25 + 0.53 * growth), dy / height);
+    float d = length(q);
+    if (d >= 1.18) return vec4(0.0);
+    vec2 flow = q * (1.0 - 0.32 * t) + vec2(0.0, t * 0.55);
+    vec2 curl = texture2D(u_noise, phase + flow * 0.38).ra - 0.5;
+    vec2 flame = texture2D(u_noise, phase.yx + flow * 0.73 + curl * 0.18).ra;
+    float grit = texture2D(u_noise, flow * 1.95 - phase + 0.12 * flame).r;
+    float billow = curl.x * 0.44 + (flame.x - 0.50) * 0.33 + (grit - 0.50) * 0.16;
+    float edge = d - billow;
+    float body = (1.0 - smoothstep(0.52, 0.90, edge)) * (1.0 - smoothstep(0.92, 1.16, d));
+    float heat = 1.10 - 0.80 * d - 0.99 * t + billow + (flame.y - 0.5) * 0.48;
+    vec3 color = mix(vec3(0.10, 0.075, 0.068), vec3(0.98, 0.15, 0.02), smoothstep(0.06, 0.26, heat));
+    color = mix(color, vec3(1.0, 0.59, 0.08), smoothstep(0.27, 0.48, heat));
+    color = mix(color, vec3(1.0, 0.98, 0.82), smoothstep(0.48, 0.82, heat));
+    float fade = 1.0 - smoothstep(0.46, 1.0, t);
+    float hot = smoothstep(0.13, 0.53, heat);
+    float glow = (1.0 - smoothstep(0.20, 1.16, d)) * (1.0 - smoothstep(0.08, 0.55, t));
+    vec3 light = color * body * (0.82 + 0.34 * hot) + vec3(0.39, 0.16, 0.035) * glow;
+    return vec4(light, body * 0.86) * fade;
+}
+
+vec4 headquarters_burst(vec2 p, float age, vec2 phase, float strength, bool on_sprite) {
+    float x = abs(p.x);
+    float lift = smoothstep(0.0, 0.215, age);
+    float stretch = smoothstep(0.20, 0.29, age);
+    float expand = smoothstep(0.335, 0.515, age);
+    float burst = smoothstep(0.50, 0.595, age);
+    if (x > 0.29 + 0.45 * expand + 0.26 * burst) discard;
+
+    // A round, charged core clears the wreck before it stretches in both
+    // directions. Its bottom stays planted at +.70 as the column widens.
+    vec2 orb = p - vec2(0.0, 0.66 - 0.69 * lift);
+    float radius = 0.048 + 0.036 * lift;
+    float distance_to_orb = length(orb) / radius;
+    float charge = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.19, 0.30, age));
+    float ball = 1.0 - smoothstep(0.61, 0.97, distance_to_orb);
+    float corona = 1.0 - smoothstep(0.55, 2.85, distance_to_orb);
+    vec3 light = charge * (vec3(1.0, 1.0, 0.97) * ball + vec3(0.12, 0.72, 1.0) * corona * corona);
+
+    if (stretch > 0.0 && burst < 1.0) {
+        float top = smoothstep(-0.09, 0.16, orb.y + 0.81 * stretch);
+        float base = -0.03 + 0.73 * stretch;
+        float width = 0.021 + 0.076 * expand;
+        float mantle = 0.066 + 0.212 * expand;
+        // Project both sides of a tapered cylinder onto the tilted ground.
+        // Each ray meets the near wall, the core and the rear wall at
+        // different heights. The visible lip follows the near intersection.
+        float u = p.x / (1.0 + 0.13 * p.y);
+        float wall = sqrt(max(0.0, mantle * mantle - u * u));
+        float depth = 0.48 * wall;
+        float nearY = p.y - depth;
+        float farY = p.y + depth;
+        float front = 1.0 - smoothstep(base - 0.032, base + 0.02, nearY);
+        float back = 1.0 - smoothstep(base - 0.05, base + 0.03, farY);
+        float face = sqrt(max(0.0, width * width - u * u));
+        float cap = 1.0 - smoothstep(base - 0.013, base + 0.019, p.y - 0.48 * face);
+        vec2 flow = vec2(u * 1.55, nearY * 0.31 + age * 1.46);
+        vec2 vapor = texture2D(u_noise, phase + flow).ra;
+        float core = 1.0 - smoothstep(0.62, 1.20, abs(u) / width + (vapor.x - 0.5) * 0.43);
+        float halo = 1.0 - smoothstep(0.0, mantle * 1.60, abs(u));
+        float rim = abs(abs(u) - mantle + (vapor.y - 0.5) * 0.022);
+        float shell = 1.0 - smoothstep(0.0, 0.021, rim);
+        float filaments = smoothstep(0.50, 0.86, vapor.x) * (1.0 - smoothstep(0.54, 1.02, abs(u) / mantle));
+        vec3 tint = mix(vec3(0.19, 0.68, 1.0), vec3(1.0, 0.36, 0.045), smoothstep(0.31, 0.42, age));
+        vec3 beam = vec3(1.0, 0.98, 0.88) * core * cap;
+        beam += tint * (halo * halo * (0.32 * front + 0.68 * back) + filaments * front);
+        beam += expand * front * (tint * (1.0 - smoothstep(0.0, 0.093, rim)) * 0.52 +
+                                  vec3(1.0, 0.65, 0.21) * shell);
+        float clearance = on_sprite ? 1.0 - smoothstep(base - 0.12, base, nearY) : 1.0;
+        light += beam * top * stretch * clearance;
+
+        // A thin, inclined arc travels up around the pressure envelope.
+        vec2 ring = vec2(p.x, (p.y - 0.49 + 0.88 * expand + 0.15 * p.x) * 3.9);
+        float band = abs(length(ring) - (0.16 + 0.48 * expand));
+        float near_side = smoothstep(-0.22, 0.20, ring.y);
+        float streak = 1.0 - smoothstep(0.0, 0.027, band);
+        float sweep = smoothstep(0.33, 0.39, age) * (1.0 - smoothstep(0.46, 0.54, age));
+        light += vec3(0.95, 0.90, 0.72) * streak * sweep * mix(0.24, 0.85, near_side);
+    }
+    vec4 result = vec4(light, min(0.91, max(light.r, light.b) * 0.68));
+    if (age > 0.50)
+        result = mix(result, headquarters_fireball(p, (age - 0.50) * 2.0, phase), burst);
+    // The projected foot stays in the wreck after the upper column
+    // ignites. Keep its light and outward-running pressure rim on terrain.
+    if (!on_sprite && age > 0.265 && age < 0.85 && p.y > 0.36) {
+        float impact = smoothstep(0.485, 0.635, age);
+        float reach = 0.075 + 0.23 * expand + 0.25 * impact;
+        vec2 ground = vec2(p.x, (p.y - 0.70) / 0.44);
+        float d = length(ground);
+        vec2 grit = texture2D(u_noise, phase + ground * 0.83 - vec2(0.0, age * 0.54)).ra;
+        float edge = d - reach + (grit.x - 0.5) * (0.04 + 0.16 * impact);
+        float rim = 1.0 - smoothstep(0.0, 0.014 + 0.066 * impact, abs(edge));
+        float shore = 1.0 - smoothstep(-0.11, 0.115, abs(edge));
+        float flare = 1.0 - smoothstep(0.0, reach + 0.13, d);
+        float facing = smoothstep(-0.06, 0.06, ground.y);
+        float glow = smoothstep(0.265, 0.31, age) * (1.0 - smoothstep(0.51, 0.85, age));
+        vec3 tint = mix(vec3(0.23, 0.69, 1.0), vec3(1.0, 0.32, 0.036), smoothstep(0.31, 0.42, age));
+        vec3 lip = mix(0.30, 1.0, facing) * (vec3(1.0, 0.85, 0.55) * rim + tint * shore);
+        result.rgb += glow * (lip * (0.48 + 0.78 * grit.y) + tint * flare);
+    }
+    return result * strength;
+}
+)GLSL"
+// Keep the individual GLSL literals within MSVC's length limit.
+R"GLSL(
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 uv = world_uv();
+    if (sprite_in_front(uv, v_depth)) discard;
     vec2 terrain = terrain_flags(uv);
     if (terrain.y < 0.5) discard;
     vec2 fog = scene_fog(uv);
@@ -1324,6 +1555,10 @@ void main() {
     float age = v_blast.x, seed = v_blast.y;
     float strength = v_blast.w * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
     vec2 phase = vec2(seed, seed * 0.73);
+    if (v_blast.z > 10.5) {
+        gl_FragColor = headquarters_burst(radial, age, phase, strength, sprite_in_front(uv, 254.0));
+        return;
+    }
     if (v_blast.z > 8.5) { // A commissioning sweep rises from the foundation to the roof.
         float rise = age * (2.0 - age);
         float dy = radial.y - mix(0.76, -0.84, rise);
@@ -1342,7 +1577,6 @@ void main() {
         return;
     }
     if (v_blast.z > 5.5) {
-        if (sprite_in_front(uv, v_depth)) discard;
         float fade = (1.0 - smoothstep(0.52, 1.0, age)) * (1.0 - smoothstep(0.86, 1.0, d));
         float core = 0.0, halo = 0.0;
         vec3 tint;
@@ -1410,15 +1644,29 @@ void main() {
                           frame_rgb(lens_sample(uv, offset * 0.78)).b);
 #endif
         float c = cos(age), s = sin(age);
-        vec2 spin = mat2(c, -s, s, c) * radial;
-        float n1 = texture2D(u_noise, spin * 0.67 + phase).r;
-        float n2 = texture2D(u_noise, spin * 1.41 - phase.yx).a;
+        COORD vec2 spin = mat2(c, -s, s, c) * radial;
+        // All offsets wrap by whole texture periods as the clock cycles.
+        // Keep the eye clear and let the existing plasma rim break up.
+        COORD float clock_phase = seed;
+        float n1 = texture2D(u_noise, spin * 0.67 + vec2(clock_phase, -clock_phase)).r;
+        float n2 = texture2D(u_noise, spin * 1.41 - vec2(clock_phase)).a;
         float tendril = smoothstep(0.36, 0.80, 0.63 * n1 + 0.37 * n2);
         float rim = 1.0 - smoothstep(0.025, 0.22, abs(d - 0.67 + (n1 - 0.5) * 0.14));
         float pulse = 0.80 + 0.20 * sin(seed * 18.84956);
         float alpha = horizon * 0.62 * strength;
         vec3 plasma = mix(vec3(0.45, 0.25, 1.0), vec3(0.35, 0.95, 1.0), n2);
-        gl_FragColor = vec4(color * alpha + plasma * (rim * (0.14 + 0.60 * tendril) * pulse * strength), alpha);
+        vec3 emission = plasma * (rim * (0.14 + 0.60 * tendril) * pulse);
+        // Advect flecks down the spiral. Equal steps of the clock cover
+        // more radial distance as they approach the eye.
+        COORD float turn = atan(spin.y, spin.x + 0.00001) * 0.15915494 - 0.86 * d;
+        COORD float infall = d * (0.20 + 0.80 * d) + clock_phase;
+        float arm = smoothstep(0.10, 0.98, cos(18.84956 * turn + (n1 - 0.5) * 1.6));
+        float spiral = smoothstep(0.12, 0.32, d) * (1.0 - smoothstep(0.60, 0.94, d));
+        vec2 streak = texture2D(u_noise, vec2(turn * 5.0, infall * 8.0)).ra;
+        float sparks = smoothstep(0.72, 0.94, streak.x) * (0.44 + 0.56 * streak.y);
+        emission += (plasma * (0.055 + 0.22 * streak.y) * arm +
+                     vec3(0.68, 0.93, 1.0) * sparks * (0.27 + 0.66 * arm)) * spiral;
+        gl_FragColor = vec4(color * alpha + emission * strength, alpha);
         return;
     }
     if (v_blast.z > 1.5 && v_blast.z < 2.5) { // HeatHaze
@@ -1427,8 +1675,8 @@ void main() {
         float plume = 1.0 - smoothstep(0.25, 1.0, d);
         vec2 noise = texture2D(u_noise, radial * vec2(0.34, 0.42) + phase + vec2(0.0, age * 3.2)).ra;
         COORD vec2 offset = (noise * 2.0 - 1.0) * vec2(4.0, 5.5) * (v_blast.w * fade * plume) / u_clip_size;
-        COORD vec2 sample_uv = safe_world_sample(uv, offset);
-        if (sample_uv == uv || !terrain_visible(sample_uv)) discard;
+        COORD vec2 sample_uv = lens_sample(uv, offset);
+        if (sample_uv == uv) discard;
         float alpha = plume * fade * (1.0 - fog.y);
         gl_FragColor = vec4(frame_rgb(sample_uv) * alpha, alpha);
         return;
@@ -1442,15 +1690,14 @@ void main() {
         float decay = 1.0 - smoothstep(0.0, 1.0, age);
         float strength_px = 14.0 * v_blast.w * decay;
         COORD vec2 offset = dir * (band * strength_px) / u_clip_size;
-        COORD vec2 uv_g = safe_world_sample(uv, offset);
-        if (!terrain_visible(uv_g)) uv_g = uv;
+        COORD vec2 uv_g = lens_sample(uv, offset);
         float end_fade = 1.0 - smoothstep(0.65, 1.0, age);
         float alpha = uv_g == uv ? 0.0 : band * end_fade * (1.0 - fog.y);
         if (alpha <= 0.0) discard;
         COORD vec2 uv_r = safe_world_sample(uv, offset * 1.22);
         COORD vec2 uv_b = safe_world_sample(uv, offset * 0.78);
-        if (!terrain_visible(uv_r)) uv_r = uv_g;
-        if (!terrain_visible(uv_b)) uv_b = uv_g;
+        if (!terrain_visible(uv_r) || sprite_in_front(uv_r, v_depth)) uv_r = uv_g;
+        if (!terrain_visible(uv_b) || sprite_in_front(uv_b, v_depth)) uv_b = uv_g;
         vec3 refracted = vec3(frame_rgb(uv_r).r, frame_rgb(uv_g).g, frame_rgb(uv_b).b) * alpha;
         gl_FragColor = vec4(refracted, alpha);
         return;
@@ -1502,14 +1749,17 @@ uniform int u_biome, u_filmic;
 uniform COORD vec4 u_emp_pulse;
 uniform float u_emp_kind;
 
-vec3 composite_sample(COORD vec2 copy_uv, COORD vec2 offset, vec3 fallback) {
+vec3 composite_sample(COORD vec2 copy_uv, COORD vec2 offset, float layer, vec3 fallback) {
     COORD vec2 scale = u_drawable_game_size / u_copy_size;
     COORD vec2 target = copy_uv + offset * scale * vec2(1.0, -1.0);
     if (any(lessThan(target, vec2(0.0))) || any(greaterThanEqual(target, vec2(1.0)))) return fallback;
     target = (floor(target * u_copy_size) + 0.5) / u_copy_size;
     COORD vec2 screen = v_uv + (target - copy_uv) / scale * vec2(1.0, -1.0);
     COORD vec2 world = world_uv_at(screen);
-    if (texture2D(u_mask, screen).r < 0.5 || !terrain_visible(world) || scene_fog(world).y >= 0.5)
+    // Keep channel separation within the same layer. Otherwise the final
+    // interference pass can pull the already-composited ground over a hull.
+    if (texture2D(u_mask, screen).r < 0.5 || texture2D(u_mask, world).r != layer ||
+        !terrain_visible(world) || scene_fog(world).y >= 0.5)
         return fallback;
     return texture2D(u_composite, target).rgb;
 }
@@ -1532,9 +1782,10 @@ void main() {
             if (u_emp_kind > 0.5)
                 jitter.x = sin(gl_FragCoord.y * 1.35 + age * 48.0) * (4.0 * crest / u_clip_size.x);
             COORD vec2 split = radial / max(radius, 1.0) * (10.0 * crest) / u_clip_size;
-            vec3 separated = vec3(composite_sample(copy_uv, jitter + split, rgb).r,
-                                  composite_sample(copy_uv, jitter, rgb).g,
-                                  composite_sample(copy_uv, jitter - split, rgb).b);
+            float layer = texture2D(u_mask, world).r;
+            vec3 separated = vec3(composite_sample(copy_uv, jitter + split, layer, rgb).r,
+                                  composite_sample(copy_uv, jitter, layer, rgb).g,
+                                  composite_sample(copy_uv, jitter - split, layer, rgb).b);
             rgb = mix(rgb, separated, clamp(2.0 * crest, 0.0, 1.0));
             if (u_emp_kind > 0.5)
                 rgb += vec3(0.32, 0.78, 1.0) * (0.105 * crest);
@@ -2128,13 +2379,11 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
     const auto& api = *gles_;
 #endif
     auto& lights = overlay_->lights;
-    bool has_lights = !overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty();
     bool has_trails = !overlay.trails.empty() || !overlay.vortex_lightning.empty();
 #ifndef DARKREIGN_PORTMASTER
-    has_lights |= !overlay.shadows.empty();
-    has_trails |= !overlay.afterburners.empty() || !overlay.headlights.empty();
+    has_trails |= !overlay.headlights.empty();
 #endif
-    if (has_lights && !lights.program) {
+    if (overlay.has_radial_effects() && !lights.program) {
         const auto program = lights.program = make_overlay_program(api, light_vertex, light_fragment, error);
         if (!program) return fail();
         lights.position = api.glGetAttribLocation(program, "a_position");
@@ -2398,7 +2647,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             const float y1 = std::min(static_cast<float>(clip.h), quad.y + ry + std::max(0.f, shake_y));
             if (x1 <= x0 || y1 <= y0) return;
             const float inv_x = 1.f / quad.radius_x, inv_y = 1.f / quad.radius_y;
-            const float depth = quad.kind == BlastQuad::Repair ? 255.f : quad.sprite_depth;
+            const bool surface = shock || quad.kind == BlastQuad::Repair || quad.kind == BlastQuad::HeatHaze;
+            const float depth = surface ? ground_depth : quad.sprite_depth;
             const auto corner = [&](float x, float y) -> BlastVertex {
                 return {{screen_x(clip.x + x), screen_y(clip.y + y)}, {x * inv_w, y * inv_h, depth},
                         {(x - quad.x) * inv_x, (y - quad.y) * inv_y, inv_x, inv_y},
@@ -2409,9 +2659,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         };
         const bool refraction = layer == BlastLayer::Refraction;
         for (const auto& quad : overlay.blasts.first(std::min(overlay.blasts.size(), blast_capacity)))
-            if (quad.intensity > 0.f && (quad.kind != BlastQuad::Dome) == refraction) append(quad);
+            if (quad.intensity > 0.f && quad.refracts() == refraction) append(quad);
         for (const auto& quad : overlay.abilities.first(std::min(overlay.abilities.size(), ability_capacity)))
-            if (quad.intensity > 0.f && (quad.kind == BlastQuad::VortexLens) == refraction) append(quad);
+            if (quad.intensity > 0.f && quad.refracts() == refraction) append(quad);
         if (!count) return;
         const auto& blast = overlay_->blast;
         blast.use(api, overlay, width_, height_, u_shift, v_shift, indexed);
@@ -2522,11 +2772,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
 #ifndef DARKREIGN_PORTMASTER
     draw_trails(overlay.headlights, true);
 #endif
-    bool has_lights = !overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty();
-#ifndef DARKREIGN_PORTMASTER
-    has_lights |= !overlay.shadows.empty();
-#endif
-    if (has_lights) {
+    if (overlay.has_radial_effects()) {
         // Smoke and lights share clipped radial geometry and fog/UI masking.
         const auto& lights = overlay_->lights;
         api.glUseProgram(lights.program);
@@ -2575,7 +2821,8 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glVertexAttribPointer(lights.radial, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].radial);
         api.glVertexAttribPointer(lights.color, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].color);
         api.glVertexAttribPointer(lights.style, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].style);
-        enum Material { Reflection = -1, Plain = 0, Smoke = 1, Ripple = 2 };
+        enum Material { Leaf = -7, Drift = -6, Shard = -5, Crest = -4, Fracture = -3, Scorch = -2, Reflection = -1,
+                        Plain = 0, Smoke = 1, Vapor = 2, Ripple = 3 };
         const auto append_quad = [&](float x, float y, float radius, float r, float g, float b, float intensity,
                                      bool strict, float ring_width, Material material = Plain, float phase = 0.f,
                                      float radius_y = 0.f, float sprite_depth = 0.f) {
@@ -2595,15 +2842,50 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             const auto corner = [&](float px, float py) -> RadialVertex {
                 return {{screen_x(clip.x + px), screen_y(clip.y + py)}, {px * inv_w, py * inv_h},
                         {(px - x) * inv, (py - y) * inv_y, inv, sprite_depth}, {r, g, b, intensity},
-                        {visibility, ring_width, style, material == Smoke ? phase : inv_y}};
+                        {visibility, material <= Scorch ? phase : ring_width, style,
+                         material == Smoke || material == Vapor ? phase : inv_y}};
             };
             const auto tl = corner(x0, y0), bl = corner(x0, y1), tr = corner(x1, y0), br = corner(x1, y1);
             for (const auto* vertex : {&tl, &bl, &tr, &tr, &bl, &br}) vertices[count++] = *vertex;
         };
+        // Bake heat into the ember tint once per mark. Smoke and flashes
+        // still blend above it in the regular particle passes.
+        for (const auto& mark : overlay.scorches) {
+            const float heat = mark.heat;
+            append_quad(mark.x, mark.y, mark.radius, heat, .38f * heat * heat, .065f * heat,
+                        mark.opacity, true, 0.f, Scorch, mark.seed, .72f * mark.radius, ground_depth);
+        }
+        for (const auto& detail : overlay.ambient) {
+            const auto material = detail.kind == AmbientDetail::Ripple ? Ripple :
+                                  detail.kind == AmbientDetail::Leaf ? Leaf : Drift;
+            append_quad(detail.x, detail.y, detail.radius_x, detail.r, detail.g, detail.b, detail.opacity,
+                        true, detail.phase, material, detail.phase, detail.radius_y, ground_depth);
+        }
+        // Fractures use the color channels for direction and texture phase.
+        for (const auto& f : overlay.fractures)
+            append_quad(f.x, f.y, FractureQuad::radius, f.dx, f.dy, f.seed, 1.f, true, 0.f,
+                        Fracture, f.age, 0.f, ground_depth);
+        // The airborne part of the strike crosses the ground scene, including
+        // units and foliage. Clip it only at aircraft, the HUD and fog.
+        for (const auto& crest : overlay.seismic_fronts) {
+            const float rx = std::abs(crest.dy) * crest.half_length + 15.f;
+            const float ry = std::abs(crest.dx) * crest.half_length + 15.f;
+            append_quad(crest.x, crest.y, rx, crest.dx, crest.dy, crest.offset, crest.half_length,
+                        true, 0.f, Crest, crest.phase, ry, overlay.airborne_depth);
+        }
+        for (const auto& p : overlay.earth_particles) {
+            if (p.dust) {
+                append_quad(p.x, p.y, p.radius, .85f, .66f, .44f, p.opacity, true, 0.f,
+                            Vapor, p.shade, 0.f, ground_depth);
+            } else {
+                append_quad(p.x, p.y, p.radius, std::cos(p.angle), std::sin(p.angle), p.shade,
+                            p.opacity, true, 0.f, Shard, 0.f, 0.f, overlay.airborne_depth);
+            }
+        }
 #ifndef DARKREIGN_PORTMASTER
         for (const auto& shadow : overlay.shadows)
             append_quad(shadow.x, shadow.y, shadow.radius, shadow.r, shadow.g, shadow.b,
-                        shadow.intensity, true, 0.f, Plain, 0.f, shadow.radius_y, 255.f);
+                        shadow.intensity, true, 0.f, Plain, 0.f, shadow.radius_y, ground_depth);
 #endif
         for (const auto& puff : overlay.smoke)
             append_quad(puff.x, puff.y, puff.radius, .22f, .19f, .17f, puff.opacity, puff.strict_fog, 0.f,
@@ -2612,8 +2894,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             if (!effect.additive)
                 append_quad(effect.x, effect.y, effect.radius, effect.r, effect.g, effect.b,
                             effect.intensity, effect.strict_fog, effect.ring_width,
-                            effect.water_only ? Ripple : Plain, 0.f, effect.water_only ? .68f * effect.radius : 0.f,
-                            effect.water_only ? 255.f : effect.sprite_depth);
+                            effect.water_only ? Ripple : effect.billow_phase >= 0.f ? Vapor : Plain,
+                            effect.billow_phase, effect.water_only ? .68f * effect.radius : effect.radius_y,
+                            effect.water_only ? ground_depth : effect.sprite_depth);
         flush();
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE);
         for (const auto& light : overlay.lights) {
@@ -2623,7 +2906,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             if (overlay.water_shimmer && light.radius >= 10.f && light.ring_width == 0.f)
                 append_quad(light.x, light.y + .56f * light.radius, .38f * light.radius,
                             light.r, light.g, light.b, light.intensity * .76f, true, 0.f,
-                            Reflection, 0.f, .76f * light.radius, 255.f);
+                            Reflection, 0.f, .76f * light.radius, ground_depth);
 #endif
         }
         for (const auto& effect : overlay.battlefield)
@@ -2632,6 +2915,13 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
                             effect.intensity, effect.strict_fog, effect.ring_width, Plain, 0.f, effect.radius_y,
                             effect.sprite_depth);
         flush();
+        if (!overlay.wreckage.empty()) {
+            api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            for (const auto& p : overlay.wreckage)
+                append_quad(p.x, p.y, p.radius, std::cos(p.angle), std::sin(p.angle), p.shade,
+                            p.opacity, true, 0.f, Shard, 1.f, 0.f, overlay.airborne_depth);
+            flush();
+        }
         api.glDisableVertexAttribArray(lights.position);
         api.glDisableVertexAttribArray(lights.uv);
         api.glDisableVertexAttribArray(lights.radial);
@@ -2641,9 +2931,6 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     }
     draw_blasts(BlastLayer::Emission);
     draw_trails(overlay.trails, true);
-#ifndef DARKREIGN_PORTMASTER
-    draw_trails(overlay.afterburners, true);
-#endif
     draw_trails(overlay.vortex_lightning, true);
     api.glDisable(GL_BLEND);
     if (shaking) api.glDisable(GL_SCISSOR_TEST);

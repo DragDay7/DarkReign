@@ -223,7 +223,8 @@ set(DARKREIGN_NATIVE_SOURCES
     world/tile.cpp world/seemap.cpp world/stratmap.cpp world/fog.cpp world/grassfire.cpp world/cre.cpp world/blobs.cpp render/effects.cpp
     audio/syncstr.cpp world/region.cpp render/pixmap.cpp render/pcx.cpp render/backbuf.cpp render/display.cpp render/bmp.cpp render/palstuff.cpp
     render/video.cpp platform/video_blit.cpp platform/video_gl.cpp platform/video_gl_filters.cpp render/graph.cpp render/graph_blit.cpp render/blend.cpp render/sprite.cpp render/anim.cpp render/cursor.cpp
-    render/font.cpp render/sortdisp.cpp render/ovl.cpp render/enhanced_visuals.cpp audio/sound.cpp platform/audio_backend.cpp audio/gamemsg.cpp audio/codemsg.cpp platform/mouse.cpp platform/input.cpp
+    render/font.cpp render/sortdisp.cpp render/ovl.cpp render/enhanced_visuals.cpp render/enhanced_hud.cpp
+    audio/sound.cpp platform/audio_backend.cpp audio/gamemsg.cpp audio/codemsg.cpp platform/mouse.cpp platform/input.cpp
     platform/dierrno.cpp platform/dderrno.cpp platform/key.cpp platform/sdl_input.cpp sim/event.cpp sim/schedule.cpp sim/team.cpp sim/mp_teams.cpp sim/squad.cpp
     sim/damage.cpp sim/weapon.cpp sim/target.cpp render/expl.cpp render/hlthexpl.cpp render/swave.cpp render/vortex.cpp render/blip.cpp
     render/trail.cpp render/phaseeff.cpp render/plasma.cpp sim/unitid.cpp sim/partid.cpp sim/buildid.cpp sim/unitlist.cpp

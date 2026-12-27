@@ -547,7 +547,9 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
             Graph_BmpRleSpriteRender(backbuffer, clip_rect(), dirty_grid(), x, y, pixels,
                 width, height, colors, caps, type);
             if constexpr (Enhanced) {
-                if (fog_team >= 0 && caps == 0 && type <= 1)
+                // Include cloaked, decoy and stippled units. Native shadows
+                // only shade the surface below them and never occlude it.
+                if (fog_team >= 0 && caps == 0 && type <= 8 && type != 2 && type != 7)
                     visuals::record_sprite(head, x, y, pixels, width, height);
             }
         }
