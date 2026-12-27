@@ -42,6 +42,12 @@ All user preferences are configured from **Game Settings** in the main menu and 
   - **Run in Background** keeps single-player matches running when the window loses focus (multiplayer always continues in the background to prevent disconnects).
 - **Audio:** Independent **Sound Effects** and **Music** volume sliders.
 
+### Enhanced Visuals
+
+| Enhanced Visuals OFF | Enhanced Visuals ON |
+| :---: | :---: |
+| ![First Freedom Guard mission with original lighting](images/freedom-01-night-enhanced-off.png) | ![The same scene at night with a radar searchlight and vehicle headlights](images/freedom-01-night-enhanced-on.png) |
+
 ---
 
 ## Building from Source
