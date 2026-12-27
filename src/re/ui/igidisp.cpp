@@ -1078,11 +1078,6 @@ void IGI_DisplayResourceBars() {
         ::dk::display_cycle_count % 40 < 10 ? 52 : 0;
     const auto& zone = igi_zones()[39];
     copy(&graphics()[5], zone.left, zone.top, source_x, 0, 52, 104);
-    if (::dk::enhanced_visuals) {
-        hud::draw_meters(*Backbuf_GetBackbuffer(), left, bottom,
-                         {displayed_head, displayed_tail, scale, segments, displayed_resource, capacity}, milliseconds());
-        return;
-    }
     fill(left, bottom - 81, 17, 81, 14);
     fill(left, level, 17, sub(bottom, level), color);
     const int unit = mul(scale / segments, 81);
@@ -1098,6 +1093,9 @@ void IGI_DisplayResourceBars() {
     line(left, mark, left + 16, mark, 15);
     if (mark < bottom - 1) line(left, add(mark, 1), left + 16, add(mark, 1), 0);
     IGI_VertBar(624 + layout.right_dx, 391 + layout.bottom_dy, 11, 83, displayed_resource, capacity, 26, nullptr);
+    if (::dk::enhanced_visuals)
+        hud::animate_meters(*Backbuf_GetBackbuffer(), left, bottom, displayed_tail > 0 ? bottom - level : 0,
+                            color, milliseconds());
 }
 
 void IGI_DisplayFlagMap(int label, int tile_x, int tile_y) {

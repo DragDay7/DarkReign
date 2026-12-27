@@ -138,28 +138,54 @@ void check_enhanced_hud() {
     CHECK(draw(x0, y0) == 0);
 
     constexpr int left = width - 44, bottom = height - 7;
-    const hud::Meters meters{50, 80, 100, 5, 65, 100};
-    hud::draw_meters(target, left, bottom, meters, 0);
-    const auto first = pixels;
-    hud::draw_meters(target, left, bottom, meters, 620);
-    int power_changes = 0, water_changes = 0;
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            const bool power = x >= left && x < left + 17 && y >= bottom - 81 && y < bottom;
-            const bool water = x >= left + 28 && x < left + 39 && y >= bottom - 82 && y <= bottom;
-            if (!power && !water) CHECK(pixel(x, y) == 0);
-            if (first[y * width + x] != pixel(x, y)) {
-                if (power) ++power_changes;
-                if (water) ++water_changes;
+    // The animation runs on top of the original indexed bars. Neither the
+    // empty gray background nor the demand line and scale may change.
+    const auto meter = [&](int x, int h) -> std::uint8_t& {
+        return pixels[(bottom - h) * width + left + x];
+    };
+    const auto classic = [&](int power, std::uint8_t color, int water) {
+        pixels.fill(7);
+        for (int h = 1; h <= 81; ++h) {
+            for (int x = 0; x < 17; ++x) meter(x, h) = h <= power ? color : 14;
+            for (int x = 29; x < 38; ++x) meter(x, h) = h <= water ? 26 : 14;
+        }
+        for (int x = 0; x < 17; ++x) {
+            meter(x, 40) = 15;
+            meter(x, 39) = 0;
+            if (x < 4) {
+                meter(x, 32) = 93;
+                meter(x, 31) = 0;
             }
         }
+        return pixels;
+    };
+    for (const auto color : std::array<std::uint8_t, 3>{138, 24, 22}) {
+        const auto base = classic(64, color, 52);
+        auto previous = base;
+        int power_changes = 0, water_changes = 0;
+        for (const unsigned now : {0U, 620U, 720U, 864U, 1280U, 2400U}) {
+            pixels = base;
+            hud::animate_meters(target, left, bottom, 64, color, now);
+            for (std::size_t i = 0; i < pixels.size(); ++i) {
+                if (pixels[i] != base[i]) CHECK(base[i] == color || base[i] == 26);
+                if (!now || previous[i] == pixels[i]) continue;
+                if (base[i] == color) ++power_changes;
+                else ++water_changes;
+            }
+            previous = pixels;
+        }
+        CHECK(power_changes && water_changes);
     }
-    CHECK(power_changes && water_changes);
-    CHECK(pixel(left + 8, bottom - 40) == 252 && pixel(left + 8, bottom - 39) == 4);
-    CHECK(pixel(left + 32, bottom - 52) > pixel(left + 32, bottom - 53));
-    hud::draw_meters(target, left, bottom, {90, 15, 100, 5, 0, 0}, 620);
-    CHECK(pixel(left + 8, bottom - 72) == 252 && pixel(left + 8, bottom - 12) > pixel(left + 8, bottom - 13));
-    CHECK(pixel(left + 32, bottom - 1) == pixel(left + 32, bottom - 80));
+    const auto empty = classic(0, 22, 0);
+    hud::animate_meters(target, left, bottom, 0, 22, 0);
+    CHECK(pixels == empty);
+    const auto full = classic(81, 138, 81);
+    hud::animate_meters(target, left, bottom, 81, 138, 1600);
+    CHECK(pixels != full && meter(29, 82) == 7 && meter(37, 0) == 7);
+    pixels = full;
+    hud::animate_meters(target, width - 37, bottom, 81, 138, 620);
+    hud::animate_meters(target, left, 80, 81, 138, 620);
+    CHECK(pixels == full);
     teams()[0].relations[1] = ab;
     teams()[1].relations[0] = ba;
     g_viewing_team = old_viewer;
