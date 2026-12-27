@@ -161,6 +161,7 @@ struct SmokePuff {
     float initial_radius = 14.f, final_radius = 34.f;
     Point emitter{};
     int viewer = -1;
+    const DISPLAY_ELEMENT* source{}; // Identity only, never dereference after dispatch.
 };
 struct SmokePose { Point center; float radius{}, opacity{}; };
 std::optional<SmokePose> smoke_pose(const SmokePuff& puff, double now);
@@ -196,6 +197,7 @@ struct LightPulse {
     Light light;
     double start{}, duration{};
     int viewer = -1; // Battlefield effects use hard visibility as well as soft shroud.
+    const DISPLAY_ELEMENT* source{};
     float intensity_at(double now) const;
 };
 std::optional<LightPulse> explosion_light(int size, Point origin, double now);
@@ -226,7 +228,7 @@ public:
     std::span<const Particle> particles() const { return {particles_.data(), count_}; }
 
 private:
-    std::array<Particle, 40> particles_{};
+    std::array<Particle, 240> particles_{};
     Biome biome_ = Biome::None;
     std::size_t count_{};
     double last_{};
@@ -236,12 +238,16 @@ void notify_explosion_light(int size, int x, int y);
 // Capture the sprite footprint before its display elements are removed.
 void notify_building_destroyed(const BUILDING& building);
 void notify_unit_destroyed(const UNIT& unit);
-void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon);
+void notify_muzzle(float x, float y, const WEAPON_TYPE& weapon, const DISPLAY_ELEMENT* source = nullptr);
 void notify_impact(const PROJECTILE& projectile, bool actor_hit = false);
+void notify_support(const UNIT& unit, bool boosted);
+void notify_transfer(const UNIT& unit, const BUILDING& building, int resource, bool unloading);
 void notify_vortex(float x, float y, std::optional<int> projectile_id = std::nullopt);
 void notify_phase(const UNIT& unit);
 void notify_emp(const UNIT& unit);
 void notify_power_spike(const BUILDING& building);
+void draw_treads(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
+                 int world_origin_x, int world_origin_y, int team, double now);
 void draw_weather(TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip, GRAPH_DIRTY_GRID* dirty,
                   int world_origin_x, int world_origin_y, int team, double now);
 void reset();
@@ -288,6 +294,10 @@ void capture(const TILE_BITMAP& dest, const GRAPH_CLIP_RECT& clip,
 namespace visuals {
 
 void clear_cache();
+// Track opaque runs in the same order and at the same interpolated position
+// as the display list. Connected parts share their parent's draw order.
+void begin_sprites(const TILE_BITMAP& target, const GRAPH_CLIP_RECT& clip, int team);
+void record_sprite(const DISPLAY_ELEMENT* head, int x, int y, const std::uint8_t* pixels, int width, int height);
 // World coordinates at backbuffer pixel (0, 0); map dimensions are in pixels.
 void record_sky(const GRAPH_CLIP_RECT& clip, int origin_x, int origin_y,
                  int map_width, int map_height, double seconds);

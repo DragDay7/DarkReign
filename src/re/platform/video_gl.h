@@ -40,26 +40,32 @@ struct LightQuad {
     bool strict_fog{};
     float ring_width{}; // Fraction of radius. Zero uses the ordinary radial falloff.
     bool additive{}; // Used for battlefield quads; point lights are always additive.
-#ifndef DARKREIGN_PORTMASTER
     float radius_y{}; // Zero uses a circular quad.
-#endif
+    bool water_only{}; // Surface waves stay on visible water.
+    float sprite_depth{}; // Minimum visible sprite mask value, in bytes. Zero ignores sprite depth.
 };
 
 struct SmokeQuad {
     float x{}, y{}, radius{}, opacity{}, phase{}; // Overlay-local pixels; phase in noise UVs.
     bool strict_fog{};
+    float sprite_depth{};
 };
 
 inline constexpr std::size_t blast_capacity = 32;
 struct BlastQuad {
-    enum Kind { Dome, Shockwave, HeatHaze, VortexShockwave, VortexLens, ElectricArc };
+    enum Kind { Dome, Shockwave, HeatHaze, VortexShockwave, VortexLens, ElectricArc,
+                Heal, Repair, Boost, Construction, Upgrade };
     float x{}, y{}, radius_x{}, radius_y{}; // Clip-local logical pixels.
     float age{}, seed{}; // Normalized age and tileable noise phase.
     Kind kind{};
     float intensity{};
+    float sprite_depth{};
 };
 
 inline constexpr std::size_t vortex_lens_capacity = 8, electric_arc_capacity = 16;
+inline constexpr std::size_t support_capacity = 16, completion_capacity = 8;
+inline constexpr std::size_t ability_capacity = vortex_lens_capacity + electric_arc_capacity +
+                                                support_capacity + completion_capacity;
 #ifndef DARKREIGN_PORTMASTER
 struct AmbientTint {
     float r{1.f}, g{1.f}, b{1.f}, darkness{};
@@ -73,6 +79,7 @@ struct ScreenPulse {
 struct TrailVertex {
     float x{}, y{}, offset_x{}, offset_y{}; // Clip-local logical pixels, before camera shake.
     float r{}, g{}, b{}, alpha{}, side{};
+    float sprite_depth{};
 };
 
 struct TrailRibbon {
@@ -83,7 +90,7 @@ struct TrailRibbon {
 
 struct EnhancedOverlay {
     Viewport clip;
-    const std::uint8_t* mask{};
+    const std::uint8_t* mask{}; // 0 = UI, 128..254 = opaque sprites front to back, 255 = clear ground.
     const std::uint8_t* fog{};
     int fog_width{}, fog_height{};
     Point fog_origin;       // First fog corner relative to clip
@@ -97,6 +104,7 @@ struct EnhancedOverlay {
     AmbientTint ambient_tint;
     ScreenPulse screen_pulse;
     std::span<const LightQuad> shadows;
+    std::span<const TrailRibbon> headlights;
     std::span<const TrailRibbon> afterburners;
 #endif
     std::span<const LightQuad> lights; // Backed by the presentation thread's fixed light buffer.

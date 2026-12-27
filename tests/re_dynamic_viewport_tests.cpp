@@ -780,16 +780,18 @@ bool CheckTallFoliageOrder(TILE_BITMAP* bitmap) {
         Sortdisp_DisplayLists();
     };
     const auto pixel = [&](int x) { return bitmap->pixels[100 * bitmap->width + x]; };
-    SetEnhancedVisuals(false);
-    draw();
-    REQUIRE(pixel(40) == 96 && pixel(96) == 84 && pixel(144) == 84);
-    SetEnhancedVisuals(true);
-    draw();
-    REQUIRE(pixel(40) == 42 && pixel(96) == 84 && pixel(144) == 84);
-    REQUIRE(Sortdisp_GetLayer(tall) == 2 && Sortdisp_GetLayer(hull) == 3 && hull->connected_next == gun);
-    Sortdisp_UpdateXY(tall, 24, 53);
-    draw();
-    REQUIRE(pixel(40) == 96);
+    // Both renderers Y-sort tall foliage. Wind must preserve the same ordering
+    // across bucket boundaries without splitting the hull and turret.
+    for (const bool enhanced : {false, true}) {
+        SetEnhancedVisuals(enhanced);
+        Sortdisp_UpdateXY(tall, 24, 63);
+        draw();
+        REQUIRE(pixel(40) == 42 && pixel(96) == 84 && pixel(144) == 84);
+        REQUIRE(Sortdisp_GetLayer(tall) == 2 && Sortdisp_GetLayer(hull) == 3 && hull->connected_next == gun);
+        Sortdisp_UpdateXY(tall, 24, 53);
+        draw();
+        REQUIRE(pixel(40) == 96 && pixel(96) == 84 && pixel(144) == 84);
+    }
     return true;
 }
 

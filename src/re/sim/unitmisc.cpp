@@ -378,15 +378,17 @@ int transfer_amount(int first, int second, int third) {
     return limited > 0 ? limited : 0;
 }
 
-void change_stored_resource(BUILDING* building, int resource, int amount, int unload) {
+void transfer_resource(UNIT* unit, BUILDING* building, int resource, int amount, int unload) {
     ::dk::Build_ChangeStoredResource(building, resource, amount, unload);
+    if (::dk::enhanced_visuals && amount)
+        atmosphere::notify_transfer(*unit, *building, resource, unload != 0);
 }
 
 void load_resource(UNIT* unit, BUILDING* building, int resource) {
     const auto capacity = transport_capacity(unit, resource);
     const auto amount = transfer_amount(difference(capacity.target, cargo_resource(unit, resource)),
         stored_resource(building, resource), capacity.load_rate);
-    change_stored_resource(building, resource, difference(0, amount), 0);
+    transfer_resource(unit, building, resource, difference(0, amount), 0);
     unit->detection_state[resource] += static_cast<unsigned>(amount);
 }
 
@@ -1016,7 +1018,7 @@ int Units_UnitTransportActions(UNIT* unit, BUILDING* building) {
             const int room = difference(limit, stored_resource(building, resource));
             amount = transfer_amount(room, cargo_resource(unit, resource), transport_capacity(unit, resource).unload_rate);
         }
-        change_stored_resource(building, resource, amount, 1);
+        transfer_resource(unit, building, resource, amount, 1);
         const int left = difference(cargo_resource(unit, resource), amount);
         unit->detection_state[resource] = static_cast<unsigned>(left);
         if (limit != stored_resource(building, resource))

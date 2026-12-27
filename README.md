@@ -34,6 +34,8 @@ All user preferences are configured from **Game Settings** in the main menu and 
 
 - **Display:** Choose **Resolution**, **Display Mode** (Windowed / Borderless / Fullscreen), **Screen**, **Scale** (`1x`–`4x`), and **Scaling Filter** (**OFF**, **2xSaI**, **2xBRZ**, **HQ4x**).
   - Gameplay resolution adapts to the drawable size at the chosen pixel scale; menus and movies render at 640×480 and scale to fit.
+  - **Enhanced Visuals** defaults to **OFF**. Turn it on for smoother motion, weather, vehicle tracks, water spray and combat lighting. Welding sparks and a rising sweep mark construction and upgrades. Medics, mechanics, boost units and freighters each have distinct effects.
+  - The desktop version adds shoreline foam, reflections and layered snowfall. At dusk, headlights, aircraft navigation lights and searchlights on your powered radar buildings come on. Both Imperium HQ searchlights follow their antennas through each upgrade. Amber docking lights turn cyan and pulse toward the exit while a factory builds a unit.
   - Pixel-art filters run on the GPU and apply only when upscaling (`2xBRZ` is omitted on PortMaster for performance).
   - Press `Alt+Enter` at any time to toggle borderless fullscreen.
   - CLI flags `--linear` and `--nearest` choose texture sampling when **Scaling Filter** is **OFF** (default: `--nearest`).

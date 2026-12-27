@@ -546,6 +546,10 @@ void display_list(DISPLAY_ELEMENT** const* layer, TILE_BITMAP* backbuffer, folia
             const auto* pixels = Sprite_Pixmap(sprite, frame_id, rotation);
             Graph_BmpRleSpriteRender(backbuffer, clip_rect(), dirty_grid(), x, y, pixels,
                 width, height, colors, caps, type);
+            if constexpr (Enhanced) {
+                if (fog_team >= 0 && caps == 0 && type <= 1)
+                    visuals::record_sprite(head, x, y, pixels, width, height);
+            }
         }
     };
     if constexpr (Pass == LayerPass::MergeTall) {
@@ -621,11 +625,15 @@ void Sortdisp_DisplayLists(int fog_team) {
         const int camera_x = tile_origin(view_tile_x()) + view_offset_x();
         const int camera_y = tile_origin(view_tile_y()) + view_offset_y();
         auto* backbuffer = Backbuf_GetBackbuffer();
+        visuals::begin_sprites(*backbuffer, *clip_rect(), fog_team);
+        if (fog_team >= 0)
+            atmosphere::draw_treads(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y - 32,
+                                    fog_team, wind.seconds);
         if (wind.padding) {
             display_all_layers<true>(wind, fog_team);
             wildlife::draw_birds(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y, wind.seconds);
         } else {
-            display_all_layers<true, false>();
+            display_all_layers<true, false>(wind, fog_team);
         }
         if (fog_team >= 0) {
             atmosphere::draw_weather(*backbuffer, *clip_rect(), dirty_grid(), camera_x, camera_y - 32,

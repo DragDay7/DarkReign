@@ -162,6 +162,70 @@ bool verify(dk::video_gl::Presenter& presenter, dk::video_gl::FrameFormat format
     arc.age = .22f;
     if (!draw(pressure) || !check(lightning > 24 && pressure != changed && at(changed, 1, 1) == base,
                                    "electric arc was dim, stationary, or not localized")) return false;
+    for (const auto kind : {BlastQuad::Heal, BlastQuad::Repair, BlastQuad::Boost,
+                            BlastQuad::Construction, BlastQuad::Upgrade}) {
+        BlastQuad pulse{24.5f, 20.5f, 18.f, 16.f, .28f, .34f, kind, 1.f};
+        overlay.abilities = {&pulse, 1};
+        if (!draw(early)) return false;
+        pulse.age = .59f;
+        if (!draw(changed) || !check(early != changed && at(early, 2, 2) == base, "stationary support effect"))
+            return false;
+        int tint[3]{}, lit = 0;
+        for (const auto& pixel : early) {
+            for (int c = 0; c < 3; ++c) tint[c] += pixel[c] - base[c];
+            lit += pixel[0] > base[0] + 20 || pixel[1] > base[1] + 20 || pixel[2] > base[2] + 20;
+        }
+        const int dominant = kind == BlastQuad::Heal ? 1 :
+            (kind == BlastQuad::Repair || kind == BlastQuad::Construction) ? 0 : 2;
+        if (!check(lit > 8 && tint[dominant] > tint[(dominant + 1) % 3] &&
+                   tint[dominant] > tint[(dominant + 2) % 3], "missing or incorrectly tinted support effect"))
+            return false;
+        pulse.age = .28f;
+        if (kind == BlastQuad::Heal || kind == BlastQuad::Boost) {
+            pulse.sprite_depth = 180.f;
+            mask.fill(179);
+            if (!draw(clipped)) return false;
+            for (const auto& pixel : clipped)
+                if (!check(pixel == base, "support light crossed foreground sprite")) return false;
+            mask.fill(180);
+            if (!draw(clipped) || !check(clipped == early, "support light hidden by its own actor")) return false;
+            mask.fill(255);
+        }
+        if (kind == BlastQuad::Repair) {
+            // A hull or any other opaque sprite hides the ring. Even the
+            // backmost sprite (254) must cover it, including during shake.
+            int hidden = 0, exposed = 0;
+            for (int y = 0; y < clip.h; ++y)
+                for (int x = 0; x < clip.w / 2; ++x) mask[y * clip.w + x] = y < 24 ? 128 : 254;
+            if (!draw(clipped) || !draw(pressure, {view, drawable_height, 3.f, -1.f})) return false;
+            for (int y = 2; y < clip.h - 2; ++y) {
+                for (int x = 2; x < clip.w - 4; ++x) {
+                    if (at(early, x, y)[0] < base[0] + 20) continue;
+                    if (x < clip.w / 2) {
+                        if (!check(at(clipped, x, y) == base && at(pressure, x + 3, y - 1) == base,
+                                   "repair ring painted over a sprite")) return false;
+                        ++hidden;
+                    } else {
+                        if (!check(at(clipped, x, y) == at(early, x, y), "open repair arc missing")) return false;
+                        ++exposed;
+                    }
+                }
+            }
+            if (!check(hidden > 5 && exposed > 5, "repair occlusion test missed the ring")) return false;
+            mask.fill(255);
+        }
+        terrain[3] = 0;
+        for (int y = 0; y < clip.h; ++y) mask[y * clip.w + 23] = 0;
+        if (!draw(clipped)) return false;
+        for (int y = 0; y < clip.h; ++y) {
+            if (!check(at(clipped, 23, y) == base, "support effect crossed UI")) return false;
+            if (y < 24)
+                for (int x = 24; x < clip.w; ++x)
+                    if (!check(at(clipped, x, y) == base, "support effect crossed fog")) return false;
+        }
+        mask.fill(255);
+        terrain[3] = 255;
+    }
     const std::array<BlastQuad, 2> abilities{lens, arc};
     overlay.abilities = {};
     overlay.fog = shroud;

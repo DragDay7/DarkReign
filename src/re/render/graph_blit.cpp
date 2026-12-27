@@ -247,6 +247,12 @@ void graph_bmprlesprite(std::uint8_t* dest, int pitch, const std::uint8_t* sourc
         [table](auto color, bool remap, auto& out, int) { out = remap ? table[color] : color; });
 }
 
+void graph_stamp_sprite(std::uint8_t* dest, int pitch, const std::uint8_t* source, int source_width,
+                        int x, int y, int width, int height, std::uint8_t value) {
+    sprite_runs<SpriteEncoding::pixels>(dest, pitch, source, source_width, x, y, width, height,
+        [value](auto, bool, auto& out, int) { out = value; });
+}
+
 void graph_bmprlespritefullremap(std::uint8_t* dest, int pitch, const std::uint8_t* source,
                                        int source_width, int x, int y, int width, int height,
                                        const std::uint8_t* colors) {

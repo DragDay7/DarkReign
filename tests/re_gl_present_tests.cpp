@@ -155,9 +155,9 @@ bool OverlayReadback(Context& context, int drawable_height) {
     bool darkened = false, clearing = false;
     Point shadow_origin{};
     std::array<GLubyte, 4> shadow_color{};
-    const auto read_cloud = [&] {
+    const auto read_color = [&](int x, int y) {
         std::array<GLubyte, 4> color{};
-        glReadPixels(viewport.x + 30, drawable_height - 1 - (viewport.y + 30), 1, 1, GL_RGBA,
+        glReadPixels(viewport.x + x, drawable_height - 1 - (viewport.y + y), 1, 1, GL_RGBA,
                      GL_UNSIGNED_BYTE, color.data());
         return color;
     };
@@ -166,7 +166,7 @@ bool OverlayReadback(Context& context, int drawable_height) {
             overlay.world_origin = {x, y};
             REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
             context.DrawOverlay(overlay);
-            const auto color = read_cloud();
+            const auto color = read_color(30, 30);
             REQUIRE(glGetError() == GL_NO_ERROR && color[0] <= 0xDC);
             if (color[0] < 0xCC) {
                 darkened = true;
@@ -185,7 +185,7 @@ bool OverlayReadback(Context& context, int drawable_height) {
     overlay.cloud_seconds = 1.;
     REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
     context.DrawOverlay(overlay);
-    REQUIRE(read_cloud() == shadow_color && glGetError() == GL_NO_ERROR);
+    REQUIRE(read_color(30, 30) == shadow_color && glGetError() == GL_NO_ERROR);
 
     // Clip a light at the top-left world edge; mask out the UI there and
     // check both the falloff and the unlit corner outside the circle.
@@ -281,7 +281,9 @@ bool OverlayReadback(Context& context, int drawable_height) {
     REQUIRE(context.PrepareOverlay(overlay, error));
     REQUIRE(context.Draw(pixels.data(), viewport, drawable_height));
     context.DrawOverlay(overlay);
-    REQUIRE(!pixel(5, 4, smoke_terrain, 5) && pixel(6, 4, fire, 1));
+    const auto smoked = read_color(5 * 3 + 1, 4 * 3 + 1);
+    REQUIRE(glGetError() == GL_NO_ERROR && smoked[0] + 5 < 0xA4 && smoked[1] < 0x80 && smoked[2] < 0x55);
+    REQUIRE(pixel(6, 4, fire, 1));
     REQUIRE(pixel(3, 2, smoke_terrain) && pixel(14, 11, smoke_terrain));
     overlay.fog = opaque_fog;
     overlay.fog_width = overlay.fog_height = 2;
@@ -349,6 +351,101 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     fill(0, 30, clip.w, 14, 0xFFFFDC86);
     REQUIRE(draw(b));
     REQUIRE(at(b, 47, 63) == at(a, 47, 63) && at(b, 47, 55) == at(a, 47, 55));
+    // A warm light above the bank casts broken streaks over the water.
+    // Compare against the same animated surface with the light switched off.
+    pixels.fill(0xFF1F3957);
+    constexpr LightQuad flare{47.5f, 27.5f, 39.f, 1.f, .5f, .15f, .9f, true};
+    hide(45, 50, 5, 24);
+    REQUIRE(draw(a));
+    overlay.lights = {&flare, 1};
+    REQUIRE(draw(b));
+    overlay.weather_seconds = overlay.cloud_seconds = 1.7;
+    REQUIRE(draw(c));
+    overlay.lights = {};
+    REQUIRE(draw(d));
+    int warm = 0, moving = 0;
+    for (int y = 49; y < 74; ++y) {
+        for (int x = 33; x < 62; ++x) {
+            const int early = at(b, x, y)[0] - at(a, x, y)[0];
+            const int late = at(c, x, y)[0] - at(d, x, y)[0];
+            if (x >= 45 && x < 50 && y >= 50) REQUIRE(early == 0 && late == 0);
+            if (early > 10 && early > at(b, x, y)[2] - at(a, x, y)[2]) ++warm;
+            if (std::abs(early - late) > 5) ++moving;
+        }
+    }
+    REQUIRE(warm > 30 && moving > 20);
+    mask.fill(255);
+    // Both the foam and the moving light pattern must stay fixed to world
+    // coordinates during a pan, including a non-tile-aligned camera offset.
+    overlay.lights = {&flare, 1};
+    REQUIRE(draw(a));
+    auto shifted = flare;
+    shifted.x -= 7.f;
+    shifted.y -= 4.f;
+    overlay.lights = {&shifted, 1};
+    overlay.world_origin = {7, 4};
+    overlay.water_origin = {-7, -4};
+    REQUIRE(draw(b));
+    for (int y = 40; y < 72; ++y)
+        for (int x = 10; x < 74; ++x)
+            for (int ch = 0; ch < 3; ++ch)
+                REQUIRE(std::abs(at(a, x + 7, y + 4)[ch] - at(b, x, y)[ch]) <= 2);
+    overlay.lights = {};
+    overlay.world_origin = overlay.water_origin = {};
+    overlay.weather_seconds = overlay.cloud_seconds = 0.;
+    REQUIRE(draw(a));
+    LightQuad ripple{47.5f, 48.5f, 20.f, .7f, .9f, 1.f, .9f, true, .25f};
+    ripple.water_only = true;
+    overlay.battlefield = {&ripple, 1};
+    REQUIRE(draw(b));
+    REQUIRE(at(b, 47, 36) == at(a, 47, 36)); // Dry half of the ellipse.
+    REQUIRE(at(b, 47, 60)[2] > at(a, 47, 60)[2] + 60);
+    mask[60 * clip.w + 47] = 254;
+    REQUIRE(draw(c) && at(c, 47, 60) == at(a, 47, 60)); // A wake passes under a hull.
+    mask[60 * clip.w + 47] = 255;
+    terrain[2 * (2 * 5 + 1) + 1] = 0;
+    REQUIRE(draw(c) && at(c, 47, 60) == at(a, 47, 60));
+    overlay.battlefield = {};
+    // Headlights share the world trail shader. Keep the beam off a masked panel and hidden tiles.
+    constexpr TrailVertex cone[]{
+        {17.f, 58.f, 0.f,  0.f, 1.f, .85f, .6f, .75f,  0.f, 213.f},
+        {17.f, 58.f, 0.f,  2.f, 1.f, .85f, .6f, .75f,  1.f, 213.f},
+        {55.f, 58.f, 0.f,  0.f, 1.f, .85f, .6f, .12f,  0.f, 213.f},
+        {55.f, 58.f, 0.f,  9.f, 1.f, .85f, .6f, .12f,  1.f, 213.f}
+    };
+    const TrailRibbon lamp{cone, true, true};
+    hide(18, 57, 2, 2);
+    REQUIRE(draw(a));
+    overlay.headlights = {&lamp, 1};
+    REQUIRE(draw(b));
+    REQUIRE(at(b, 18, 58) == at(a, 18, 58) && at(b, 32, 58) == at(a, 32, 58));
+    REQUIRE(at(b, 21, 58)[0] > at(a, 21, 58)[0] + 70);
+    mask[58 * clip.w + 20] = 212; // Foreground roof
+    mask[58 * clip.w + 21] = 213; // Light's own hull
+    mask[58 * clip.w + 22] = 214; // Background sprite
+    REQUIRE(draw(c));
+    REQUIRE(at(c, 20, 58) == at(a, 20, 58) && at(c, 21, 58) == at(b, 21, 58) &&
+            at(c, 22, 58) == at(b, 22, 58));
+    overlay.headlights = {};
+    LightQuad brake{21.5f, 58.5f, 4.f, 1.f, .1f, 0.f, .95f, true, 0.f, true};
+    brake.sprite_depth = 213.f;
+    overlay.battlefield = {&brake, 1};
+    REQUIRE(draw(c));
+    REQUIRE(at(c, 20, 58) == at(a, 20, 58) && at(c, 21, 58)[0] > at(a, 21, 58)[0] + 70);
+    overlay.battlefield = {};
+    overlay.lights = {&brake, 1}; // Muzzle flash uses the regular lights pass.
+    REQUIRE(draw(b) && at(b, 20, 58) == at(a, 20, 58) && at(b, 21, 58) == at(c, 21, 58));
+    overlay.lights = {};
+    const SmokeQuad puff{21.5f, 58.5f, 12.f, 1.f, .25f, true, 213.f};
+    overlay.smoke = {&puff, 1};
+    REQUIRE(draw(c) && at(c, 20, 58) == at(a, 20, 58) && at(c, 21, 58) != at(a, 21, 58));
+    overlay.smoke = {};
+    brake.additive = false;
+    brake.sprite_depth = 255.f;
+    overlay.battlefield = {&brake, 1}; // Tire dust belongs below all three sprites.
+    REQUIRE(draw(c) && at(c, 21, 58) == at(a, 21, 58) && at(c, 23, 58) != at(a, 23, 58));
+    overlay.battlefield = {};
+    mask.fill(255);
     terrain.fill(255);
     pixels.fill(0xFF1F3957);
     REQUIRE(draw(a));
@@ -515,19 +612,27 @@ bool WeatherVeilReadback(Presenter& context, int drawable_height) {
                          static_cast<int>(biome), visible, animated);
         REQUIRE(visible > min_visible && animated > min_animated);
 
-        if (rain) {
+        if (rain || biome == Biome::Snow) {
             Image before{}, translated{};
             int down = 0, up = 0, still = 0;
-            // Use several frame pairs so sparse streaks in one frame don't dominate the measurement.
-            for (const double time : {0.75, 0.985, 1.31, 2.08}) {
+            // Look for sparse streaks or individual bright flakes above the
+            // softer snow banks. Flakes travel more slowly and sway sideways.
+            for (const double time : {0.75, 0.985, 1.31, 2.08, 3.2, 4.7, 5.9, 7.1}) {
                 overlay.weather_seconds = time;
                 REQUIRE(draw(before));
-                overlay.weather_seconds = time + 0.025; // Roughly 5–14 px of downward motion.
+                overlay.weather_seconds = time + (rain ? 0.025 : 0.10);
                 REQUIRE(draw(translated));
-                for (int y = 21; y < 51; ++y) {
+                for (int y = rain ? 21 : 11; y < (rain ? 51 : 60); ++y) {
                     for (int x = 33; x < 77; ++x) {
-                        if (difference(at(before, x, y), base) < 9) continue;
+                        if (difference(at(before, x, y), base) < (rain ? 9 : 33)) continue;
                         const auto matches = [&](int direction) {
+                            if (!rain) {
+                                for (int dy = 2; dy <= 4; ++dy)
+                                    for (int dx = 0; dx <= 4; ++dx)
+                                        if (difference(at(translated, x + direction * dx, y + direction * dy), base) >= 30)
+                                            return true;
+                                return false;
+                            }
                             for (int dy = 5; dy <= 14; ++dy) {
                                 const int dx = static_cast<int>(std::lround(0.24 * dy));
                                 if (difference(at(translated, x + direction * dx, y + direction * dy), base) >= 9)
@@ -537,13 +642,15 @@ bool WeatherVeilReadback(Presenter& context, int drawable_height) {
                         };
                         down += matches(1);
                         up += matches(-1);
-                        still += difference(at(translated, x, y), base) >= 9;
+                        still += difference(at(translated, x, y), base) >= (rain ? 9 : 30);
                     }
                 }
             }
-            if (down < 20 || down <= 2 * up || 2 * down <= 3 * still)
-                std::fprintf(stderr, "Rain translation: %d down, %d up, %d stationary\n", down, up, still);
-            REQUIRE(down >= 20 && down > 2 * up && 2 * down > 3 * still);
+            const int min_down = rain ? 20 : 5;
+            if (down < min_down || down <= 2 * up || 2 * down <= 3 * still)
+                std::fprintf(stderr, "%s translation: %d down, %d up, %d stationary\n",
+                             rain ? "Rain" : "Snow", down, up, still);
+            REQUIRE(down >= min_down && down > 2 * up && 2 * down > 3 * still);
             overlay.weather_seconds = 4.4;
         }
 

@@ -22,11 +22,15 @@
 #include "render/vortex.h"
 #include "sim/build.h"
 #include "sim/buildid.h"
+#include "sim/damage.h"
+#include "sim/target.h"
 #include "sim/unitmisc.h"
+#include "sim/weapon.h"
 #include "world/fog.h"
 #include "world/map.h"
 #include "world/mapgrid.h"
 #include "world/pathsrch.h"
+#include "world/region.h"
 #include "world/seemap.h"
 
 #include <algorithm>
@@ -474,6 +478,36 @@ void check_rendering() {
     CHECK(draw(&target, nullptr, nullptr, x, y, pixels.data(), width, height,
                palette_remaps, 0, 1, Kind::Tall, 0.f));
     CHECK(actual[edge] == 9);
+#ifndef DARKREIGN_PORTMASTER
+    // Both the pose cache and the live shock-wave rasterizer should mask
+    // lights at the bent canopy, leave gaps open and ignore tree shadows.
+    enhanced_visuals = true;
+    mist::FadeGrid fog;
+    constexpr std::uint8_t clear[]{0};
+    fog.update(1, 1, {0, 0, 1, 1}, clear, 0.f);
+    const GRAPH_CLIP_RECT full{0, 0, side, side};
+    const auto canopy = [&](float wind, wildlife::Point shock, bool shadow) {
+        actual.fill(ground);
+        visuals::begin_sprites(target, full, 0);
+        CHECK(draw(&target, &full, nullptr, x, y, shadow ? shadow_rle.data() : pixels.data(), width, height,
+                   palette_remaps, shadow ? 1 : 0, shadow ? 2 : 0, Kind::Tall, wind, shock));
+        visuals::record_gameplay(0);
+        visuals::capture_world(target, full, {}, &fog);
+        const auto overlay = visuals::prepare_overlay(actual.data(), side, side, side);
+        CHECK(overlay.mask);
+        CHECK(overlay.mask[(y + base_row) * side + x + width / 2] == (shadow ? 255 : 254));
+        const auto* first = overlay.mask + (y + 3) * side;
+        const auto start = std::find(first, first + side, 254);
+        return static_cast<int>(start - first);
+    };
+    const int still = canopy(0.f, {}, false);
+    CHECK(still == x + 2 && canopy(0.f, {}, true) == side);
+    const int right = canopy(1.f, {}, false);
+    CHECK(right > still && canopy(1.f, {}, false) == right);
+    CHECK(canopy(0.f, {-3.f, 1.f}, false) < still);
+    visuals::discard_frame();
+    enhanced_visuals = false;
+#endif
     map_clip_rectangle = nullptr;
     Ovl_DeleteAllOverlayTypes();
 }
@@ -1281,7 +1315,12 @@ void check_battlefield_effects() {
     unit.category = 3;
     unit.tile_x = unit.tile_y = 2;
     auto* damaged_building = make_building();
+    // Units_AddToMap takes a unit out of unit_head. Only category lists are on the map.
     teams()[0].unit_head = &unit;
+    unit.hp = 10;
+    CHECK(capture().battlefield.empty());
+    teams()[0].unit_head = nullptr;
+    teams()[0].unit_heads_by_category[3] = &unit;
     unit.hp = damaged_building->hp = 51;
     CHECK(capture().smoke.empty());
     unit.hp = damaged_building->hp = 50;
@@ -1331,19 +1370,127 @@ void check_battlefield_effects() {
     const float cx = (l + r) * .5f, cy = (t + b) * .5f;
     unit.map_level = 1;
     overlay = capture();
-    CHECK(overlay.shadows.size() == 1 && overlay.afterburners.empty());
-    CHECK(std::abs(overlay.shadows.front().y - (cy + (b - t) * .44f)) < .01f);
+    CHECK(overlay.shadows.empty() && overlay.afterburners.empty() && overlay.headlights.empty());
+    heavy.mass = 10;
+    part.angle = 0;
+    overlay = capture(130.);
+    CHECK(overlay.shadows.empty() && overlay.headlights.size() == 1 && overlay.afterburners.empty());
+    const auto& lamps = overlay.headlights.front();
+    CHECK(lamps.additive && lamps.strict_fog && lamps.vertices.size() == 38);
+    const auto idle = lamps.vertices.front();
+    CHECK(idle.x > cx && idle.y < cy && lamps.vertices[20].y > cy && idle.r > idle.b);
+    CHECK(lamps.vertices[6].alpha == 0.f && lamps.vertices[6].x > idle.x);
+    // Cover one lamp with a foreground sprite. Transparent runs must leave
+    // the other lamp intact. Drawing the same roof behind the hull restores both.
+    const int lamp_x = static_cast<int>(idle.x), lamp_y = static_cast<int>(idle.y);
+    const int second_y = static_cast<int>(lamps.vertices[20].y);
+    constexpr std::uint8_t solid[]{0, 1, 7};
+    constexpr std::uint8_t gap[]{1, 0x81, 7, 1};
+    const auto paint_hull = [&] {
+        visuals::record_sprite(&body.element, lamp_x, lamp_y, solid, 1, 1);
+        visuals::record_sprite(&body.element, lamp_x, second_y, solid, 1, 1);
+    };
+    const auto paint_roof = [&] {
+        visuals::record_sprite(&base_element, lamp_x - 1, lamp_y, gap, 3, 1);
+        visuals::record_sprite(&base_element, lamp_x, second_y, gap, 3, 1);
+    };
+    visuals::begin_sprites(bitmap, clip, 0);
+    paint_hull();
+    paint_roof();
+    overlay = capture(130.);
+    CHECK(overlay.headlights.size() == 1 && overlay.headlights.front().vertices.size() == 18);
+    const auto open_lamp = overlay.headlights.front().vertices.front();
+    CHECK(open_lamp.y > cy && open_lamp.sprite_depth == 254.f);
+    CHECK(overlay.mask[lamp_y * side + lamp_x] == 253 && overlay.mask[lamp_y * side + lamp_x - 1] == 255);
+    CHECK(overlay.mask[second_y * side + lamp_x] == 254 && overlay.mask[second_y * side + lamp_x + 1] == 253);
+    // The final viewport can be smaller than the display-list clip. Keep
+    // the lamp lookup aligned with the cropped depth texture.
+    constexpr GRAPH_CLIP_RECT crop{7, 11, side - 7, side - 11};
+    visuals::begin_sprites(bitmap, clip, 0);
+    paint_hull();
+    paint_roof();
+    visuals::record_sky(clip, 0, 0, side, side, 130.);
+    visuals::record_gameplay(0);
+    visuals::capture_world(bitmap, crop);
+    overlay = visuals::prepare_overlay(pixels.data(), side, side, side);
+    CHECK(overlay.headlights.size() == 1 && overlay.headlights.front().vertices.size() == 18);
+    CHECK(overlay.headlights.front().vertices.front().y == open_lamp.y - crop.y);
+    CHECK(overlay.mask[(lamp_y - crop.y) * crop.width + lamp_x - crop.x] == 253);
+    // A reallocated viewport can reuse its base pointer and pitch.
+    auto shorter = bitmap;
+    shorter.height -= 1;
+    visuals::begin_sprites(shorter, clip, 0);
+    paint_hull();
+    paint_roof();
+    overlay = capture(130.);
+    CHECK(overlay.headlights.front().vertices.size() == 38 && overlay.mask[lamp_y * side + lamp_x] == 255);
+    visuals::begin_sprites(bitmap, clip, 0);
+    paint_roof();
+    paint_hull();
+    overlay = capture(130.);
+    CHECK(overlay.headlights.front().vertices.size() == 38 && overlay.mask[lamp_y * side + lamp_x] == 254);
+    visuals::begin_sprites(bitmap, clip, 0);
+    paint_hull();
+    paint_roof();
+    visuals::record_sprite(&base_element, lamp_x, second_y, solid, 1, 1);
+    CHECK(capture(130.).headlights.empty());
+    CHECK(capture(130.).headlights.front().vertices.size() == 38); // No stale roof in the next frame.
+    part.angle = 0x400000;
+    motion::begin_sim_tick(15);
+    motion::record_update(&body.element, body.element.x, body.element.y - 2);
+    motion::end_sim_tick();
+    overlay = capture(130.);
+    CHECK(overlay.shadows.empty() && overlay.headlights.size() == 1);
+    const auto beam = overlay.headlights.front().vertices;
+    CHECK(beam.front().alpha > idle.alpha && beam[6].y < beam.front().y && beam.front().y < cy);
+    CHECK(overlay.battlefield.size() == 2 && overlay.battlefield[0].y > cy &&
+          overlay.battlefield[0].r > overlay.battlefield[0].b);
+    const auto tail = overlay.battlefield[0];
+    const float driving = beam.front().alpha;
+    motion::begin_sim_tick(15);
+    motion::end_sim_tick();
+    overlay = capture(130.10);
+    CHECK(overlay.battlefield.size() == 2 && overlay.battlefield.front().intensity > tail.intensity);
+    CHECK(overlay.headlights.front().vertices.front().alpha < driving &&
+          overlay.headlights.front().vertices.front().alpha > idle.alpha);
+    overlay = capture(130.5);
+    CHECK(overlay.battlefield.empty() && overlay.headlights.front().vertices.front().alpha == idle.alpha);
+    motion::erase(&body.element);
+    for (unsigned mode : {3U, 5U, 6U, 7U}) {
+        Sortdisp_UpdateRenderType(&body.element, mode);
+        overlay = capture(130.);
+        CHECK(overlay.headlights.empty() && overlay.shadows.empty());
+    }
+    Sortdisp_UpdateRenderType(&body.element, 0);
+    unit.team = 1;
+    CHECK(capture(130.).headlights.empty());
+    unit.visibility[0] = 1;
+    CHECK(!capture(130.).headlights.empty());
+    unit.team = 0;
+    unit.visibility[0] = 0;
+    low_fog_grids[0][2][3] = 0x8000;
+    CHECK(capture(130.).headlights.empty());
+    low_fog_grids[0][2][3] = 0x8001;
+    heavy.mass = 1;
+    CHECK(capture(130.).headlights.empty());
+    heavy.mass = 15;
     unit.map_level = 2;
     part.angle = 0;
     overlay = capture();
-    CHECK(overlay.shadows.size() == 1 && overlay.afterburners.size() == 1);
+    CHECK(overlay.shadows.size() == 1 && overlay.afterburners.size() == 1 && overlay.headlights.empty());
     CHECK(overlay.shadows.front().x == cx + 14.f && overlay.shadows.front().y == cy + 28.f);
     CHECK(std::abs(overlay.shadows.front().radius_y - (b - t) * .34f) < .01f);
     auto plume = overlay.afterburners.front().vertices;
     const float idle_alpha = plume.front().alpha;
     CHECK(overlay.afterburners.front().additive && overlay.afterburners.front().strict_fog);
     CHECK(plume[0].x < cx && plume[4].x < plume[0].x && plume[4].y == cy);
+    CHECK(overlay.battlefield.empty());
+    const auto wings = capture(130.).battlefield;
+    CHECK(wings.size() == 2 && wings[0].r > wings[0].g && wings[1].g > wings[1].r);
+    CHECK(wings[0].strict_fog && wings[0].additive && wings[0].y < cy && wings[1].y > cy);
     part.angle = 0xAB400000U; // The high byte is not part of the quarter turn.
+    const auto turned = capture(130.).battlefield;
+    CHECK(turned.size() == 2 && turned[0].x < cx && turned[1].x > cx);
     motion::begin_sim_tick(15);
     motion::record_update(&body.element, body.element.x, body.element.y + 2);
     motion::end_sim_tick();
@@ -1352,11 +1499,174 @@ void check_battlefield_effects() {
     CHECK(plume[0].alpha > idle_alpha);
     motion::erase(&body.element);
     low_fog_grids[0][2][3] = 0x8000;
-    overlay = capture();
-    CHECK(overlay.shadows.empty() && overlay.afterburners.empty());
+    overlay = capture(130.);
+    CHECK(overlay.shadows.empty() && overlay.afterburners.empty() && overlay.battlefield.empty());
     low_fog_grids[0][2][3] = 0x8001;
     unit.map_level = 0;
     heavy.mass = 10;
+
+    BUILDING radar{};
+    radar.type = &type;
+    radar.hp = type.max_hp;
+    radar.overlays[1] = &body.overlay;
+    building_head() = &radar;
+    type.flags |= 0x800U;
+    overlay = capture();
+    CHECK(overlay.headlights.empty() && overlay.shadows.size() == 1);
+    CHECK(std::abs(overlay.shadows.front().y - (cy + (b - t) * .44f)) < .01f);
+    overlay = capture(130.);
+    CHECK(overlay.headlights.size() == 1 && overlay.headlights[0].vertices.size() == 18);
+    const auto mast = overlay.headlights[0].vertices.front(), pool = overlay.headlights[0].vertices[6];
+    CHECK(mast.b > mast.r && mast.y < cy && pool.y > cy && pool.alpha == 0.f);
+    CHECK(overlay.battlefield.size() == 4 && overlay.battlefield[1].radius_y < overlay.battlefield[1].radius);
+    CHECK(std::abs(overlay.battlefield[1].x - pool.x) < .001f);
+    overlay = capture(132.);
+    CHECK(overlay.headlights.size() == 1 && overlay.headlights[0].vertices[0].x == mast.x &&
+          std::abs(overlay.headlights[0].vertices[6].x - pool.x) > .1f);
+    // A separate antenna layer has its own hotspot and transparent border.
+    BuildingSprite antenna{65, 34, 8, 6, 2, 1};
+    std::array<std::uint8_t, 9> mast_pixels{8, 8, 6, 1, 7, 1, 8, 8, 8};
+    antenna.sprite.pixels = mast_pixels.data();
+    radar.overlays[0] = &antenna.overlay;
+    Sortdisp_TurnOn(&antenna.element);
+    overlay = capture(132.);
+    CHECK(overlay.headlights.front().vertices[0].x == 69.5f && overlay.headlights.front().vertices[0].y == 35.5f);
+    overlay = capture(132., 8);
+    CHECK(overlay.headlights.front().vertices[0].x == 61.5f);
+    Sortdisp_TurnOff(&antenna.element);
+    CHECK(capture(132.).headlights.front().vertices[0].x == mast.x);
+    radar.overlays[0] = nullptr;
+    // The Imperium foreground sprite changes on upgrade. Both high points
+    // move, and a damaged frame can lose one of the masts entirely.
+    BuildingSprite tower{76, 43, 40, 50, 20, 10};
+    Sortdisp_TurnOn(&tower.element);
+    radar.overlays[1] = &tower.overlay;
+    const auto mast_frame = [](int lx, int ly, int rx, int ry) {
+        std::vector<std::uint8_t> rows;
+        for (int y = 0; y < 50; ++y) {
+            if (y != ly && y != ry) {
+                rows.push_back(40);
+                continue;
+            }
+            const auto x = static_cast<std::uint8_t>(y == ly ? lx : rx);
+            rows.insert(rows.end(), {x, 1, 7, static_cast<std::uint8_t>(39 - x)});
+        }
+        return rows;
+    };
+    auto twins = mast_frame(8, 3, 30, 2), upgraded = mast_frame(11, 0, 34, 8), damaged_mast = mast_frame(11, 0, 34, 20);
+    std::snprintf(tower.sprite.name, sizeof(tower.sprite.name), "jungle/TIHQT1L0.SPR");
+    tower.sprite.pixels = twins.data();
+    auto beams = capture(130.).headlights.front().vertices;
+    CHECK(beams.size() == 38 && beams[0].x == 64.5f && beams[0].y == 36.5f &&
+          beams[20].x == 86.5f && beams[20].y == 35.5f);
+    const float left_focus = beams[6].x, right_focus = beams[26].x;
+    beams = capture(131.).headlights.front().vertices;
+    CHECK(std::abs(beams[6].x - left_focus) > .1f && std::abs(beams[26].x - right_focus) > .1f);
+    std::snprintf(tower.sprite.name, sizeof(tower.sprite.name), "TIHQT2L0.SPR");
+    tower.sprite.pixels = upgraded.data();
+    beams = capture(131.).headlights.front().vertices;
+    CHECK(beams.size() == 38 && beams[0].x == 67.5f && beams[0].y == 33.5f &&
+          beams[20].x == 90.5f && beams[20].y == 41.5f);
+    const auto left_target = beams[6], right_target = beams[26];
+    tower.sprite.pixels = damaged_mast.data();
+    beams = capture(131.).headlights.front().vertices;
+    CHECK(beams.size() == 18 && beams[6].x == left_target.x && beams[6].y == left_target.y);
+    auto right_only = mast_frame(11, 20, 34, 8);
+    tower.sprite.pixels = right_only.data();
+    beams = capture(131.).headlights.front().vertices;
+    CHECK(beams.size() == 18 && beams[6].x == right_target.x && beams[6].y == right_target.y);
+    auto final_tier = mast_frame(6, 10, 31, 0);
+    std::snprintf(tower.sprite.name, sizeof(tower.sprite.name), "TIHQT3L0.SPR");
+    tower.sprite.pixels = final_tier.data();
+    beams = capture(132.).headlights.front().vertices;
+    CHECK(beams.size() == 38 && beams[0].x == 62.5f && beams[0].y == 43.5f &&
+          beams[20].x == 87.5f && beams[20].y == 33.5f);
+    radar.category = 7; // Both antenna towers are down during the upgrade.
+    CHECK(capture(132.).headlights.empty());
+    radar.category = 0;
+    CHECK(capture(132.).headlights.front().vertices.size() == 38);
+    radar.overlays[1] = &body.overlay;
+    // Production keeps the radar online. The bay advances a pair of cyan
+    // lights toward the exit, switching to steady amber when paused.
+    radar.tile_x = 3;
+    radar.tile_y = 1;
+    radar.category = 6;
+    type.flags |= 0x40U;
+    type.bay = 0x111;
+    overlay = capture(130.);
+    CHECK(overlay.headlights.size() == 1 && overlay.battlefield.size() == 9);
+    const auto pad = overlay.battlefield[4], guide = overlay.battlefield[5];
+    CHECK(pad.x == 96.f && pad.y == 52.f && pad.radius_y == 9.f && pad.b > pad.r);
+    CHECK(guide.x == 86.f && guide.y == 48.f && guide.additive && guide.strict_fog);
+    const float outer_intensity = overlay.battlefield[6].intensity;
+    overlay = capture(130.6); // Half a cycle later, the outer pair is brighter.
+    CHECK(overlay.battlefield[5].intensity < guide.intensity - .05f &&
+          overlay.battlefield[6].intensity > outer_intensity + .05f);
+    radar.production_paused = 1;
+    overlay = capture(130.);
+    CHECK(overlay.battlefield[4].r > overlay.battlefield[4].b);
+    const float paused = overlay.battlefield[5].intensity;
+    CHECK(capture(131.).battlefield[5].intensity == paused);
+    radar.production_paused = 0;
+    low_fog_grids[0][2][4] = 0x8000;
+    CHECK(std::ranges::none_of(capture(130.).battlefield, [](const auto& light) { return light.radius == 17.f; }));
+    low_fog_grids[0][2][4] = 0x8001;
+    // The last opaque row over the bay is at y=59. The guide lights
+    // should clear that overhang even if the spawn tile is under it.
+    std::array<std::uint8_t, 47> overhang{};
+    overhang.fill(60);
+    overhang[14] = 47;
+    overhang[15] = 1;
+    overhang[16] = 7;
+    overhang[17] = 12;
+    body.sprite.pixels = overhang.data();
+    overlay = capture(130.);
+    CHECK(overlay.battlefield.size() == 9 && overlay.battlefield[5].y == 61.f);
+    body.sprite.pixels = nullptr;
+    type.bay = 0x1FF;
+    CHECK(capture(130.).battlefield.size() == 4);
+    type.bay = 0x111;
+    radar.operational_flags = 2U;
+    overlay = capture(130.);
+    CHECK(overlay.headlights.empty() && overlay.battlefield.empty());
+    radar.operational_flags = 0;
+    radar.team = 1;
+    overlay = capture(130.);
+    CHECK(overlay.headlights.empty() && overlay.battlefield.empty());
+    radar.team = 0;
+    radar.category = 0;
+    type.flags &= ~0x40U;
+    low_fog_grids[0][2][3] = 0x8000;
+    CHECK(capture(130.).headlights.empty());
+    low_fog_grids[0][2][3] = 0x8001;
+    type.flags &= ~0x800U;
+    CHECK(capture(130.).headlights.empty());
+    building_head() = nullptr;
+    reset();
+    // The gun and the damaged hull share one display-list head. Recompute
+    // their depth for each frame, even when a different unit draws first.
+    DISPLAY_ELEMENT turret{};
+    turret.connected_previous = &body.element;
+    unit.map_level = 1;
+    unit.hp = 10;
+    notify_muzzle(87.f, 65.f, gun, &turret);
+    visuals::begin_sprites(bitmap, clip, 0);
+    paint_hull();
+    paint_roof();
+    overlay = capture();
+    CHECK(overlay.lights.size() == 2 && overlay.battlefield.size() == 2 && overlay.smoke.size() == 1);
+    const auto at_hull = [](const auto& effect) { return effect.sprite_depth == 254.f; };
+    CHECK(std::ranges::all_of(overlay.lights, at_hull) && std::ranges::all_of(overlay.battlefield, at_hull) &&
+          at_hull(overlay.smoke.front()));
+    notify_muzzle(87.f, 65.f, gun, &base_element);
+    visuals::begin_sprites(bitmap, clip, 0);
+    paint_roof();
+    paint_hull();
+    overlay = capture();
+    CHECK(overlay.smoke.front().sprite_depth == 253.f && overlay.battlefield.front().sprite_depth == 253.f);
+    CHECK(std::ranges::count_if(overlay.lights, at_hull) == 1);
+    unit.hp = 100;
+    unit.map_level = 0;
     reset();
 #endif
     notify_muzzle(87.f, 65.f, gun);
@@ -1377,6 +1687,28 @@ void check_battlefield_effects() {
     CHECK(overlay.lights.size() == 4 && overlay.battlefield.size() == 64);
     CHECK(overlay.battlefield.front().r < .9f); // Ground impact dust, not a bright spark.
     CHECK(std::ranges::none_of(overlay.battlefield, &video_gl::LightQuad::additive));
+    CHECK(std::ranges::none_of(overlay.battlefield, &video_gl::LightQuad::water_only));
+    reset();
+    projectile.impact_x = 152.f;
+    notify_impact(projectile);
+    overlay = capture(0., 12);
+    CHECK(rings(overlay) == 1 && overlay.battlefield.size() == 7);
+    for (const auto& drop : overlay.battlefield) {
+        CHECK(drop.strict_fog && !drop.additive && drop.b > drop.r);
+        CHECK(drop.water_only == (drop.ring_width > 0.f));
+        if (drop.water_only) CHECK(drop.x == 140.f && drop.y == 55.f);
+    }
+    low_fog_grids[0][2][6] = 0x8000;
+    CHECK(capture().battlefield.empty());
+    reset();
+    notify_impact(projectile);
+    low_fog_grids[0][2][6] = 0x8001;
+    CHECK(capture().battlefield.empty());
+    notify_impact(projectile, true);
+    overlay = capture();
+    CHECK(overlay.battlefield.size() == 6 && rings(overlay) == 0);
+    CHECK(std::ranges::all_of(overlay.battlefield, &video_gl::LightQuad::additive));
+    projectile.impact_x = 92.f;
     reset();
     low_fog_grids[0][2][3] = 0x8000;
     notify_muzzle(87.f, 65.f, gun);
@@ -1402,19 +1734,61 @@ void check_battlefield_effects() {
     body.element.x += 3;
     overlay = capture();
     CHECK(overlay.battlefield.size() == 1 && rings(overlay) == 0);
-    CHECK(overlay.battlefield.front().x < 82.f);
+    CHECK(overlay.battlefield.front().x < 82.f && overlay.battlefield.front().sprite_depth == 255.f);
     CHECK(!overlay.battlefield.front().additive && overlay.battlefield.front().radius >= 2.5f &&
           overlay.battlefield.front().radius <= 4.5f && overlay.battlefield.front().intensity <= .14f);
+
+    // Two rows of tread impressions on the terrain, even during the dust cooldown.
+    use_gray_palette();
+    constexpr std::uint8_t ground = 180;
+    std::array<std::uint8_t, 12 * 12> marks{};
+    GRAPH_DIRTY_GRID dirty{marks.data(), 1, 12, 12};
+    const auto tracks = [&](int camera_x = 0, int viewer = 0, double age = 0.) {
+        pixels.fill(ground);
+        marks.fill(0);
+        draw_treads(bitmap, clip, &dirty, camera_x, 0, viewer, foliage::begin_frame().seconds + age);
+        return std::ranges::count_if(pixels, [&](auto pixel) { return pixel < ground; });
+    };
+    CHECK(tracks() == 0);
+    body.element.x += 8;
+    capture();
+    CHECK(tracks() == 18);
+    const auto printed = pixels;
+    CHECK(tracks(5) == 18);
+    for (int i = 0; i < side * side; ++i) {
+        if (pixels[i] == ground) continue;
+        CHECK(pixels[i] == printed[i + 5]);
+        CHECK(marks[(i / side / 16) * 12 + i % side / 16] == 2);
+    }
+    CHECK(tracks(0, 1) == 0 && tracks(0, 0, 6.) == 0);
+    low_fog_grids[0][2][3] = 0x8000;
+    low_fog_grids[0][3][3] = 0x8000;
+    CHECK(tracks() == 0);
+    low_fog_grids[0][2][3] = low_fog_grids[0][3][3] = 0x8001;
     reset();
+    capture();
+    body.element.x -= 38;
+    capture();
+    CHECK(tracks() == 0); // No trail across a teleport.
+    heavy.mass = 1;
+    body.element.x += 12;
+    capture();
+    CHECK(tracks() == 0);
+    heavy.mass = 10;
+    reset();
+    teams()[0].unit_heads_by_category[3] = nullptr;
     unit.category = 1;
+    teams()[0].unit_heads_by_category[1] = &unit;
     unit.tile_x = 6;
     body.element.x = 143;
     CHECK(capture().battlefield.empty());
     body.element.x += 3;
     overlay = capture();
     CHECK(overlay.battlefield.size() == 1 && rings(overlay) == 1);
+    CHECK(overlay.battlefield.front().water_only);
     CHECK(!overlay.battlefield.front().additive);
     CHECK(overlay.battlefield.front().b > overlay.battlefield.front().r);
+    CHECK(tracks() == 0);
 
     reset();
     std::array<DISPLAY_ELEMENT, 18> vehicle_sprites{};
@@ -1428,14 +1802,158 @@ void check_battlefield_effects() {
         vehicles[i].primary_part = &vehicle_parts[i];
         vehicles[i].next = i + 1 < vehicles.size() ? &vehicles[i + 1] : nullptr;
     }
-    teams()[0].unit_head = vehicles.data();
+    teams()[0].unit_heads_by_category[1] = vehicles.data();
     CHECK(capture().battlefield.empty());
     for (auto& element : vehicle_sprites) element.x += 3;
     CHECK(rings(capture()) == 16);
     low_fog_grids[0][2][6] = 0x8000;
     CHECK(capture().battlefield.empty());
     low_fog_grids[0][2][6] = 0x8001;
-    teams()[0].unit_head = &unit;
+    teams()[0].unit_heads_by_category[1] = &unit;
+
+    // Exercise the real transport path, including a stopped transfer and a
+    // hostile vehicle. The only rendered change is a successful local transfer.
+    BuildingSprite dock_sprite{98, 67, 42, 42, 21, 21};
+    Sortdisp_TurnOn(&dock_sprite.element);
+    BUILDING_TYPE depot_type{};
+    BUILDING depot{};
+    depot.type = &depot_type;
+    depot.overlays[1] = &dock_sprite.overlay;
+    depot.hp = 100;
+    heavy.load_angle = heavy.unload_angle = -1;
+    for (int resource : {0, 1}) {
+        reset();
+        auto& store = depot_type.resources[resource];
+        store.generation = 1;
+        store.supplied = -1;
+        store.capacity = 100;
+        auto& rates = heavy.resource_transport[resource];
+        rates[0] = rates[1] = rates[2] = 10;
+        CHECK(Units_UnitTransportActions(&unit, &depot));
+        CHECK(capture().battlefield.empty());
+        depot.resources[resource].stored = 10;
+        CHECK(Units_UnitTransportActions(&unit, &depot));
+        CHECK(unit.detection_state[resource] == 10 && depot.resources[resource].stored == 0);
+        const auto loading = capture().battlefield;
+        CHECK(loading.size() >= 2 && loading[0].additive && loading[0].strict_fog && loading[0].x < 140.f);
+        CHECK(resource == 0 ? loading[0].b > loading[0].g : loading[0].g > loading[0].b);
+        low_fog_grids[0][2][5] = 0x8000;
+        CHECK(capture().battlefield.empty());
+        low_fog_grids[0][2][5] = 0x8001;
+        reset();
+        store.generation = 0;
+        depot.operational_flags = 0;
+        CHECK(!Units_UnitTransportActions(&unit, &depot));
+        CHECK(capture().battlefield.empty() && unit.detection_state[resource] == 10);
+        depot.operational_flags = 1;
+        auto& collected = teams()[0].resources_collected[resource];
+        const int before = collected;
+        CHECK(Units_UnitTransportActions(&unit, &depot));
+        CHECK(unit.detection_state[resource] == 0 && depot.resources[resource].stored == 10 && collected == before + 10);
+        const auto unloading = capture().battlefield;
+        CHECK(unloading.size() >= 2 && unloading[0].x > 145.f);
+        collected = before;
+        reset();
+        unit.team = 1;
+        notify_transfer(unit, depot, resource, false);
+        CHECK(capture().battlefield.empty());
+        unit.team = 0;
+        rates[0] = rates[1] = rates[2] = 0;
+    }
+
+    reset();
+    using Effect = video_gl::BlastQuad;
+    {
+        const auto classes = damage_classes;
+        const auto old_hp = g_unit_initialization_state;
+        Region_Init();
+        Damage_Init();
+        char armor[] = "Hull";
+        const int offense = Damage_AddOffensiveClass(0);
+        const int defense = Damage_AddDefensiveClass(armor, 100, 0, 0);
+        Damage_AddDefenseToOffenseCat(defense, 0, 100, 0, 0);
+        UNIT patient = unit;
+        UNIT_TYPE patient_type = heavy;
+        PART hull_part = part;
+        PART_TYPE patient_hull{};
+        hull_part.type = &patient_hull;
+        patient.primary_part = &hull_part;
+        patient.type = &patient_type;
+        patient_type.defense = static_cast<std::int8_t>(defense);
+        patient_type.damage_scale = 100;
+        patient.flags = 2U;
+        patient.pixel_x = 144;
+        patient.pixel_y = 48;
+        patient.hp = 80;
+        teams()[0].unit_heads_by_category[1] = &patient;
+        WEAPON_TYPE tool{};
+        tool.ground = 1;
+        tool.alternate_damage = -10;
+        std::snprintf(tool.name, sizeof(tool.name), "MechanicRepair");
+        PROJECTILE treatment{};
+        treatment.type = &tool;
+        treatment.offense.category = offense;
+        treatment.impact_x = 144.f;
+        treatment.impact_y = 48.f;
+        Target_Setup(&treatment.target, 2, &patient, nullptr, 0, 0);
+        Weapon_ProcessHit(&treatment);
+        overlay = capture();
+        CHECK(patient.hp == 90 && overlay.abilities.size() == 1 && overlay.abilities[0].kind == Effect::Repair);
+        patient_type.flags |= 0x400U;
+        std::snprintf(tool.name, sizeof(tool.name), "MedicHeal");
+        Weapon_ProcessHit(&treatment);
+        overlay = capture();
+        CHECK(patient.hp == 100 && overlay.abilities.size() == 1 && overlay.abilities[0].kind == Effect::Heal);
+        reset();
+        Weapon_ProcessHit(&treatment);
+        CHECK(capture().abilities.empty()); // No flash when the patient is already healthy.
+        tool.alternate_damage = 0;
+        tool.reject_field_10C = 1;
+        tool.knockback_duration = 100;
+        std::snprintf(tool.name, sizeof(tool.name), "AmperAmp");
+        Weapon_ProcessHit(&treatment);
+        overlay = capture();
+        CHECK(patient.action_state[3] && overlay.abilities.size() == 1 && overlay.abilities[0].kind == Effect::Boost);
+        reset();
+        Weapon_ProcessHit(&treatment);
+        CHECK(capture().abilities.empty());
+        teams()[0].unit_heads_by_category[1] = &unit;
+        Damage_Close();
+        Region_Shutdown();
+        damage_classes = classes;
+        g_unit_initialization_state = old_hp;
+    }
+    heavy.flags |= 0x400U;
+    notify_support(unit, false);
+    notify_support(unit, false);
+    overlay = capture();
+    CHECK(overlay.abilities.size() == 1 && overlay.abilities.front().kind == Effect::Heal);
+    const float heal_x = overlay.abilities.front().x;
+    body.element.x += 4;
+    overlay = capture(0., 11);
+    CHECK(overlay.abilities.size() == 1 && overlay.abilities.front().x == heal_x - 7.f);
+    body.element.x -= 4;
+    notify_support(unit, true);
+    overlay = capture();
+    CHECK(overlay.abilities.size() == 1 && overlay.abilities.front().kind == Effect::Boost);
+    heavy.flags &= ~0x400U;
+    notify_support(unit, false);
+    overlay = capture();
+    CHECK(overlay.abilities.size() == 1 && overlay.abilities.front().kind == Effect::Repair);
+    low_fog_grids[0][2][6] = 0x8000;
+    CHECK(capture().abilities.empty());
+    notify_support(unit, false);
+    low_fog_grids[0][2][6] = 0x8001;
+    CHECK(capture().abilities.empty());
+    notify_support(unit, false);
+    ++unit.id;
+    CHECK(capture().abilities.empty());
+    --unit.id;
+    notify_support(unit, false);
+    Sortdisp_UpdateRenderType(&body.element, 7);
+    CHECK(capture().abilities.empty());
+    Sortdisp_UpdateRenderType(&body.element, 0);
+    CHECK(capture().abilities.empty());
 
     reset();
     PhaseEff_Add(&unit);
@@ -1693,7 +2211,7 @@ void check_battlefield_effects() {
     Swaves_ClearArchiveState();
     projectile_head_storage = previous_projectiles;
 
-    teams()[0].unit_head = nullptr;
+    teams()[0].unit_heads_by_category[1] = nullptr;
     SetEnhancedVisuals(false);
     Build_DeAllocUnused();
     Effects_FreeOvlEffects();
@@ -1740,13 +2258,18 @@ void check_building_assembly() {
     building.category = 2;
     building.hp = 80;
     building_head() = &building;
+    std::span<const video_gl::BlastQuad> sweeps;
+    std::span<const video_gl::LightQuad> torches;
     const auto frame = [&](double now) {
         pixels.fill(0);
         atmosphere::draw_assembly(bitmap, clip, nullptr, 0, 0, 0, now);
         visuals::record_sky(clip, 0, 0, side, side, now);
         visuals::record_gameplay(0);
         visuals::capture_world(bitmap, clip);
-        return visuals::prepare_overlay(pixels.data(), side, side, side).lights;
+        const auto overlay = visuals::prepare_overlay(pixels.data(), side, side, side);
+        sweeps = overlay.abilities;
+        torches = overlay.battlefield;
+        return overlay.lights;
     };
     const auto check_spark_bounds = [&](const atmosphere::WeldingSpark& spark) {
         CHECK(spark.origin.x >= left && spark.origin.x < right && spark.origin.y >= top && spark.origin.y < bottom);
@@ -1755,9 +2278,13 @@ void check_building_assembly() {
     CHECK(frame(10.).empty());
     const auto burst = atmosphere::welding_sparks();
     CHECK(burst.size() >= 2 && burst.size() <= 4);
+    CHECK(torches.size() == 2 && torches[0].b > torches[0].r && torches[0].radius > torches[1].radius);
+    CHECK(torches[0].additive && torches[0].strict_fog);
+    const float flash_strength = torches[1].intensity;
     CHECK(std::ranges::any_of(pixels, [](auto index) { return index > 100; }));
     for (const auto& spark : burst) {
         check_spark_bounds(spark);
+        CHECK(spark.origin.x == torches[0].x && spark.origin.y == torches[0].y);
         CHECK(spark.duration >= .25 && spark.duration <= .45);
         const auto start = atmosphere::welding_spark_pose(spark, 10.);
         const auto up = atmosphere::welding_spark_pose(spark, 10.1);
@@ -1767,9 +2294,16 @@ void check_building_assembly() {
               (falling->center.y - up->center.y) / .14f > (up->center.y - start->center.y) / .1f);
         CHECK(start->g > up->g && up->opacity > falling->opacity && start->size == 2 && falling->size == 1);
     }
+    frame(10.08);
+    CHECK(torches.size() == 2 && torches[1].intensity < flash_strength * .3f);
+    frame(10.17);
+    CHECK(torches.empty() && !atmosphere::welding_sparks().empty());
 
     building.category = 0;
     auto lights = frame(10.5);
+    CHECK(sweeps.size() == 1 && sweeps.front().kind == video_gl::BlastQuad::Construction);
+    CHECK(sweeps.front().x == center_x && sweeps.front().y == center_y &&
+          sweeps.front().radius_x == 25.f && sweeps.front().radius_y == 31.f);
     CHECK(atmosphere::welding_sparks().empty());
     CHECK(lights.size() == 1 && lights[0].x == center_x && lights[0].y == center_y &&
           lights[0].radius == bottom - top);
@@ -1777,17 +2311,31 @@ void check_building_assembly() {
     lights = frame(10.6);
     CHECK(lights.size() == 1 && lights[0].intensity < .55f);
     CHECK(frame(10.86).empty()); // Still idle; no second flash.
+    CHECK(sweeps.size() == 1 && std::abs(sweeps.front().age - .5f) < .001f);
 
     building.repairing = 1;
     CHECK(frame(11.).empty() && atmosphere::welding_sparks().size() >= 2);
+    CHECK(torches.size() == 2 && torches[0].r > torches[0].b);
     for (const auto& spark : atmosphere::welding_sparks()) check_spark_bounds(spark);
     building.repairing = 0;
     CHECK(frame(11.5).empty() && atmosphere::welding_sparks().empty());
+    CHECK(sweeps.empty());
 
+    // One painted pixel in otherwise transparent padding. Welds must land on it.
+    std::array<std::uint8_t, 65> rle{};
+    rle.fill(50);
+    rle[16] = 9;
+    rle[17] = 1;
+    rle[18] = 7;
+    rle[19] = 40;
+    body.sprite.pixels = rle.data();
     building.category = 7;
     CHECK(frame(12.).empty() && frame(12.32).empty());
+    CHECK(torches.size() == 2 && torches[0].x == left + 9.5f && torches[0].y == top + 16.5f);
+    body.sprite.pixels = nullptr;
     building.category = 0;
     lights = frame(13.4);
+    CHECK(sweeps.size() == 1 && sweeps.front().kind == video_gl::BlastQuad::Upgrade);
     CHECK(lights.size() == 1 && lights[0].r == .55f && lights[0].b == 1.f &&
           lights[0].intensity == .55f && lights[0].x == center_x && lights[0].y == center_y &&
           lights[0].radius == bottom - top);
@@ -1796,8 +2344,8 @@ void check_building_assembly() {
     CHECK(frame(13.76).empty());
 
     auto& visibility = low_fog_grids[0][static_cast<int>(center_y) / 24][static_cast<int>(center_x) / 24];
-    for (const auto& [category, fog] : {std::pair{3, 0x8000}, std::pair{13, 0}}) {
-        const double now = category == 3 ? 15. : 17.;
+    for (const auto& [category, fog] : {std::pair{5, 0x8000}, std::pair{7, 0}}) {
+        const double now = category == 5 ? 15. : 17.;
         visibility = static_cast<std::uint16_t>(fog);
         building.category = category;
         CHECK(frame(now).empty() && atmosphere::welding_sparks().empty());
@@ -1805,7 +2353,7 @@ void check_building_assembly() {
         building.category = 0;
         CHECK(frame(now + .6).empty());
         visibility = 0x8001;
-        CHECK(frame(now + .7).empty()); // Revealing the building doesn't replay a hidden completion.
+        CHECK(frame(now + .7).empty() && sweeps.empty()); // No replay of a hidden completion.
     }
 
     building.category = 2;
@@ -1813,12 +2361,36 @@ void check_building_assembly() {
     CHECK(!atmosphere::welding_sparks().empty());
     visibility = 0x8000;
     CHECK(frame(18.05).empty() && std::ranges::all_of(pixels, [](auto index) { return index == 0; }));
+    CHECK(torches.empty());
     visibility = 0x8001;
     building_head() = nullptr;
     frame(18.5);
     building.category = 0;
     building_head() = &building;
     CHECK(frame(18.6).empty()); // Removed actors leave no transition history.
+    building.category = 13;
+    frame(18.7);
+    building.category = 0;
+    CHECK(frame(18.8).empty() && sweeps.empty()); // Cancelled upgrade.
+    building.category = 5;
+    frame(18.9);
+    // The sweep should just clear the roof, even with generous padding.
+    std::vector<std::uint8_t> padded;
+    for (int y = 0; y < 62; ++y) {
+        if (y < 18 || y >= 50) {
+            padded.push_back(50);
+            continue;
+        }
+        padded.insert(padded.end(), {8, 30});
+        padded.insert(padded.end(), 30, 7);
+        padded.push_back(12);
+    }
+    body.sprite.pixels = padded.data();
+    building.category = 0;
+    CHECK(frame(19.).size() == 1 && sweeps.size() == 1 && sweeps.front().kind == video_gl::BlastQuad::Construction);
+    CHECK(sweeps.front().x == 64.f && sweeps.front().y == 77.f &&
+          sweeps.front().radius_x == 15.f && sweeps.front().radius_y == 16.f);
+    body.sprite.pixels = nullptr;
 
     std::array<BUILDING, 26> construction{};
     for (std::size_t i = 0; i < construction.size(); ++i) {
@@ -1829,6 +2401,7 @@ void check_building_assembly() {
     building_head() = construction.data();
     frame(20.);
     CHECK(atmosphere::welding_sparks().size() == atmosphere::welding_spark_capacity);
+    CHECK(!torches.empty() && torches.size() <= atmosphere::welding_spark_capacity);
     foliage::clear_cache();
     CHECK(atmosphere::welding_sparks().empty());
     building.category = 0;
@@ -2466,6 +3039,15 @@ void check_atmosphere() {
             CHECK(particle.position.y >= moved.y && particle.position.y < moved.y + moved.height);
         }
     }
+    weather.advance(Biome::Snow, {0, 0, 640, 480}, start + .2);
+    const auto original = weather.particles().front().position;
+    weather.advance(Biome::Snow, {0, 0, 1280, 960}, start + .2);
+    CHECK(weather.particles().size() == 160);
+    CHECK(weather.particles().front().position.x == original.x && weather.particles().front().position.y == original.y);
+    weather.advance(Biome::Snow, {0, 0, 3840, 2160}, start + .2);
+    CHECK(weather.particles().size() == 240);
+    weather.advance(Biome::Snow, view, start + .2);
+    CHECK(weather.particles().size() == 40);
     weather.advance(Biome::None, view, start + .2);
     constexpr GRAPH_CLIP_RECT wrap_view{120, 80, 640, 12};
     Weather looping, replay;
@@ -2512,6 +3094,7 @@ void check_atmosphere() {
 }
 
 void check_weather_clip_and_fog() {
+    SetEnhancedVisuals(true);
     constexpr int tiles = 8, side = tiles * 24, hidden_x = 4 * 24;
     constexpr GRAPH_CLIP_RECT clip{23, 24, 126, 128};
     std::array<std::uint8_t, side * side> clear{}, masked{};
@@ -2531,9 +3114,28 @@ void check_weather_clip_and_fog() {
         masked.fill(0);
         bitmap.pixels = clear.data();
         atmosphere::draw_weather(bitmap, clip, nullptr, 0, 0, 0, 10.);
+        const auto capture = [&](double seconds) {
+            visuals::record_sky(clip, 0, 0, side, side, seconds);
+            visuals::record_gameplay(0);
+            visuals::capture_world(bitmap, clip);
+            return visuals::prepare_overlay(bitmap.pixels, side, side, side);
+        };
+        const auto day = capture(10.);
+        const bool luminous = terrain[0] == 'j' || terrain[0] == 'a';
+        CHECK(day.gameplay && (day.lights.size() > 0) == luminous);
+        if (luminous) {
+            const auto first = day.lights.front();
+            CHECK(first.strict_fog && first.radius < 10.f && first.g > first.r);
+#ifndef DARKREIGN_PORTMASTER
+            const auto night = capture(150.);
+            CHECK(night.lights.size() == day.lights.size() && night.lights.front().intensity > first.intensity * 2.f);
+#endif
+        }
         for (int y = 0; y < tiles; ++y) std::fill_n(low_fog_grids[0][y] + 4, tiles - 4, std::uint16_t{0});
         bitmap.pixels = masked.data();
         atmosphere::draw_weather(bitmap, clip, nullptr, 0, 0, 0, 10.);
+        for (const auto& glow : capture(150.).lights) CHECK(glow.x + clip.x < hidden_x);
+        visuals::discard_frame();
         int shown = 0, hidden = 0;
         for (int y = 0; y < side; ++y) {
             for (int x = 0; x < side; ++x) {
@@ -2552,7 +3154,7 @@ void check_weather_clip_and_fog() {
         }
         CHECK(shown > 0 && hidden > 0);
     }
-    atmosphere::reset();
+    SetEnhancedVisuals(false);
     scenario_paths = previous_paths;
     Fog_Done();
     Mapgrid_Done();

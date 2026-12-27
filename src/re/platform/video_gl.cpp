@@ -917,6 +917,11 @@ vec2 terrain_flags(COORD vec2 uv) {
 
 bool terrain_visible(COORD vec2 uv) { return terrain_flags(uv).y >= 0.5; }
 
+// Sample in shaken world coordinates, independently of the stationary HUD.
+bool sprite_in_front(COORD vec2 uv, float depth) {
+    return depth > 0.0 && texture2D(u_mask, uv).r * 255.0 + 0.5 < depth;
+}
+
 vec4 frame_texel(COORD vec2 uv) {
     // Read a texel center, including when the base frame uses linear filtering.
     COORD vec2 p = min(floor(uv * u_clip_size), u_clip_size - 1.0);
@@ -1023,6 +1028,19 @@ float rain_splash(COORD vec2 world, float water) {
     return ring * (1.0 - smoothstep(0.05, 1.0, age)) * (on_water ? 0.28 : 0.16);
 }
 
+// Drift the cells through world space. Keep each flake's flutter inside its
+// own cell so it never pops in or out when crossing a tile or panning.
+float snowfall(COORD vec2 world, vec2 size, vec2 velocity, float radius) {
+    COORD vec2 grid = (world - velocity * u_weather_time.x) / size;
+    vec2 seed = weather_hash(floor(grid) + velocity);
+    vec2 p = (fract(grid) - 0.5 - (seed - 0.5) * vec2(0.64, 0.76)) * size;
+    if (abs(p.y) > 2.8 || abs(p.x) > 0.18 * size.x) return 0.0;
+    COORD float phase = u_weather_time.x * (0.9 + 1.2 * seed.y) + 6.28 * seed.x;
+    p -= vec2(0.11 * size.x * sin(phase), 0.9 * cos(phase));
+    p.x -= 0.28 * p.y;
+    return (1.0 - smoothstep(0.08, radius, length(p))) * (0.50 + 0.50 * seed.y);
+}
+
 // RGB is the veil tint; alpha is coverage, converted to premultiplied color at the blend.
 vec4 weather_veil(COORD vec2 world, float water) {
     COORD float time = u_weather_time.x;
@@ -1038,12 +1056,16 @@ vec4 weather_veil(COORD vec2 world, float water) {
 
     COORD vec2 grid = world * u_inv_noise_period;
     if (u_biome == 1) {
-        COORD vec2 flow = vec2(grid.x, grid.y - 0.27 * grid.x);
-        float broad = texture2D(u_noise, (flow - vec2(10.2, 3.2) * time) / vec2(81.0, 23.0)).r;
-        float fine = texture2D(u_noise, (flow - vec2(19.0, 6.3) * time) / vec2(59.0, 9.0) + vec2(0.31, 0.57)).a;
-        float bank = smoothstep(0.27, 0.63, broad);
-        float spindrift = smoothstep(0.31, 0.65, 0.43 * broad + 0.57 * fine);
-        return vec4(0.84, 0.92, 1.0, 0.22 * gust * (0.32 * bank + 0.68 * spindrift));
+        // Slower crosswinds curl the banks and leave pockets of clear air.
+        vec2 bend = texture2D(u_noise, (grid - vec2(2.6, 0.47) * time) / vec2(97.0, 74.0)).ra - 0.5;
+        COORD vec2 flow = grid - vec2(4.5, 1.05) * time + bend * vec2(2.0, 4.2);
+        flow.y -= 0.19 * flow.x;
+        float bank = texture2D(u_noise, flow / vec2(107.0, 48.0)).r;
+        float fine = texture2D(u_noise, (flow - vec2(2.2, 0.25) * time) / vec2(49.0, 16.0)).a;
+        float drift = gust * smoothstep(0.25, 0.71, bank) * (0.054 + 0.10 * smoothstep(0.24, 0.75, fine));
+        float distant = 0.27 * snowfall(world, vec2(29.0, 24.0), vec2(7.5, 13.0), 1.07);
+        float near = 0.49 * snowfall(world, vec2(51.0, 43.0), vec2(19.5, 34.0), 1.63);
+        return vec4(0.84, 0.92, 1.0, 1.0 - (1.0 - drift) * (1.0 - distant) * (1.0 - near));
     }
     if (u_biome == 2) {
         COORD vec2 flow = vec2(grid.x + 0.34 * grid.y, grid.y - 0.12 * grid.x);
@@ -1110,6 +1132,20 @@ void main() {
             float ripple = smoothstep(0.45, 0.66, wave);
             float glint = smoothstep(0.58, 0.75, wave);
             float shimmer = smoothstep(0.05, 0.95, water) * sun * (0.045 * ripple + 0.14 * glint);
+#ifndef PORTABLE_OVERLAY
+            // The filtered water mask gives a narrow contour along the shore.
+            // Two moving noise scales break it into short, shifting crests.
+            if (water > 0.5 && water < 0.96) {
+                COORD vec2 foam_p = (world + vec2(2.2, -1.7) * u_weather_time.x) * u_inv_noise_period;
+                float flecks = texture2D(u_noise, foam_p / vec2(9.0, 5.0)).r;
+                float edge = 0.69 + 0.24 * (a - b) + 0.13 * (flecks - 0.5);
+                float crest = 1.0 - smoothstep(0.015, 0.10, abs(water - edge));
+                float foam = crest * smoothstep(0.31, 0.69, 0.6 * flecks + 0.4 * wave);
+                foam *= smoothstep(0.50, 0.57, water) * (1.0 - smoothstep(0.87, 0.96, water));
+                shimmer += sun * 0.27 * foam;
+                glint = max(glint, foam);
+            }
+#endif
             rgb = mix(rgb, mix(vec3(0.34, 0.62, 0.76), vec3(0.78, 0.91, 0.99), glint), shimmer);
             alpha += (1.0 - alpha) * shimmer;
         }
@@ -1167,10 +1203,10 @@ constexpr std::array overlay_uniform_names{
 constexpr char light_vertex[] = R"GLSL(
 attribute vec2 a_position;
 attribute COORD vec2 a_uv;
-attribute COORD vec3 a_radial;
+attribute COORD vec4 a_radial;
 attribute vec4 a_color, a_style;
 varying COORD vec2 v_uv;
-varying COORD vec3 v_radial;
+varying COORD vec4 v_radial;
 varying vec4 v_color, v_style;
 void main() {
     gl_Position = vec4(a_position, 0.0, 1.0);
@@ -1182,20 +1218,25 @@ void main() {
 )GLSL";
 
 constexpr char light_fragment[] = R"GLSL(
-varying COORD vec3 v_radial; // XY in radii, Z is inverse logical radius.
+varying COORD vec4 v_radial; // XY in radii, Z inverse logical radius, W sprite depth.
 varying vec4 v_color;
-varying vec4 v_style; // Hard visibility, ring width, smoke flag, phase or inverse Y radius.
+varying vec4 v_style; // Visibility mode, ring width, material, phase or inverse Y radius.
 uniform sampler2D u_noise;
+#ifndef PORTABLE_OVERLAY
+uniform COORD vec2 u_reflection_phase;
+#endif
 void main() {
     if (texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 uv = world_uv();
-    if (v_style.x > 0.5 && !terrain_visible(uv)) discard;
+    if (sprite_in_front(uv, v_radial.w)) discard;
+    if (v_style.x > 0.5) {
+        vec2 flags = terrain_flags(uv);
+        if (flags.y < 0.5 || (v_style.x > 1.5 && flags.x < 0.5)) discard;
+    }
     COORD vec2 radial = v_radial.xy;
     if (u_shake != vec2(0.0)) {
         COORD vec2 inverse_radii = vec2(v_radial.z);
-#ifndef PORTABLE_OVERLAY
         if (v_style.z < 0.5) inverse_radii.y = v_style.w;
-#endif
         radial += (uv - v_uv) * u_clip_size * inverse_radii;
     }
     float r2 = dot(radial, radial);
@@ -1210,6 +1251,14 @@ void main() {
     float shroud = scene_fog(uv).y;
     if (shroud >= 0.95) discard;
     float alpha = v_color.a * falloff * (1.0 - shroud);
+#ifndef PORTABLE_OVERLAY
+    if (v_style.z < -0.5) {
+        // Reflect the light's tint, never framebuffer colors from a bank or a hidden unit.
+        COORD vec2 p = uv * u_clip_size;
+        float streak = texture2D(u_noise, p / vec2(88.0, 15.0) + u_reflection_phase).a;
+        alpha *= smoothstep(0.46, 0.78, streak);
+    }
+#endif
     if (v_style.z > 0.5) {
         float billow = texture2D(u_noise, radial * 0.24 + vec2(v_style.w, -v_style.w * 0.6)).r;
         float density = mix(0.36, 1.0, smoothstep(0.22, 0.77, billow));
@@ -1228,15 +1277,17 @@ void main() {
 
 constexpr char blast_vertex[] = R"GLSL(
 attribute vec2 a_position;
-attribute COORD vec2 a_uv;
+attribute COORD vec3 a_uv; // Clip UV and sprite depth.
 attribute COORD vec4 a_radial; // XY in radii, ZW inverse logical radii.
 attribute vec4 a_blast; // Age, noise seed, kind, intensity.
 varying COORD vec2 v_uv;
 varying COORD vec4 v_radial;
 varying vec4 v_blast;
+varying float v_depth;
 void main() {
     gl_Position = vec4(a_position, 0.0, 1.0);
-    v_uv = a_uv;
+    v_uv = a_uv.xy;
+    v_depth = a_uv.z;
     v_radial = a_radial;
     v_blast = a_blast;
 }
@@ -1244,6 +1295,7 @@ void main() {
 
 constexpr char blast_fragment[] = R"GLSL(
 uniform sampler2D u_noise;
+varying float v_depth;
 )GLSL"
 #ifndef DARKREIGN_PORTMASTER
 R"GLSL(
@@ -1272,6 +1324,59 @@ void main() {
     float age = v_blast.x, seed = v_blast.y;
     float strength = v_blast.w * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
     vec2 phase = vec2(seed, seed * 0.73);
+    if (v_blast.z > 8.5) { // A commissioning sweep rises from the foundation to the roof.
+        float rise = age * (2.0 - age);
+        float dy = radial.y - mix(0.76, -0.84, rise);
+        float width = mix(0.94, 0.55, rise);
+        float rim = length(vec2(radial.x / width, dy * 5.2));
+        float edge = smoothstep(0.0, 0.09, age) * (1.0 - smoothstep(0.48, 1.0, age));
+        float band = abs(rim - 0.91);
+        float line = 1.0 - smoothstep(0.015, 0.145, band);
+        float halo = 1.0 - smoothstep(0.02, 0.44, band);
+        float bars = texture2D(u_noise, vec2(radial.x * 2.8, 0.17)).a;
+        float curtain = smoothstep(0.49, 0.82, bars) * (1.0 - smoothstep(0.1, 0.78, dy)) *
+                        smoothstep(-0.02, 0.12, dy) * (1.0 - smoothstep(0.6, 0.95, abs(radial.x) / width));
+        vec3 tint = v_blast.z > 9.5 ? vec3(0.28, 0.85, 1.0) : vec3(1.0, 0.71, 0.32);
+        float glow = (0.32 * line + 0.12 * halo + 0.18 * curtain) * edge * strength;
+        gl_FragColor = vec4(mix(tint, vec3(1.0), 0.36 * line) * glow, 0.0);
+        return;
+    }
+    if (v_blast.z > 5.5) {
+        if (sprite_in_front(uv, v_depth)) discard;
+        float fade = (1.0 - smoothstep(0.52, 1.0, age)) * (1.0 - smoothstep(0.86, 1.0, d));
+        float core = 0.0, halo = 0.0;
+        vec3 tint;
+        if (v_blast.z < 6.5) { // Medic: three rising mint crosses, staggered in time.
+            tint = vec3(0.22, 1.0, 0.57);
+            for (int i = 0; i < 3; ++i) {
+                float t = age * 1.35 - float(i) * 0.19;
+                float x = (float(i) - 1.0) * 0.44 + 0.09 * sin(seed * 6.28 + t * 5.0);
+                vec2 p = abs((radial - vec2(x, 0.48 - 1.24 * t)) / v_radial.zw);
+                float cross_d = max(max(p.x, p.y) - 2.1, min(p.x, p.y) - 0.51);
+                float pulse = smoothstep(0.0, 0.13, t) * (1.0 - smoothstep(0.54, 1.0, t));
+                core += pulse * (1.0 - smoothstep(-0.32, 0.46, cross_d));
+                halo += pulse * (1.0 - smoothstep(0.8, 5.8, length(p)));
+            }
+        } else if (v_blast.z < 7.5) { // Mechanic: a segmented ring on the ground, below all sprites.
+            tint = vec3(1.0, 0.59, 0.16);
+            vec2 p = vec2(radial.x, (radial.y - 0.31) * 1.72);
+            float angle = atan(p.y, p.x + 0.00001) + age * 2.8 + seed * 6.28;
+            float band = abs(length(p) - mix(0.88, 0.62, age));
+            float segment = smoothstep(-0.45, 0.0, cos(angle * 6.0));
+            core = segment * (1.0 - smoothstep(0.01, 0.094, band));
+            halo = (0.3 + 0.7 * segment) * (1.0 - smoothstep(0.0, 0.23, band));
+        } else { // Amper: paired violet coils climbing in opposite phases.
+            tint = vec3(0.73, 0.37, 1.0);
+            float turn = radial.y * 5.2 + age * 8.0 + seed * 6.28;
+            float strand = abs(abs(radial.x) - abs(0.52 * sin(turn)));
+            float sweep = 1.0 - smoothstep(0.13, 0.67, abs(radial.y - 0.56 + age * 1.36));
+            core = sweep * (1.0 - smoothstep(0.012, 0.108, strand));
+            halo = sweep * (1.0 - smoothstep(0.04, 0.32, strand));
+        }
+        vec3 glow = tint * (0.42 * core + 0.20 * halo) + vec3(0.22 * core);
+        gl_FragColor = vec4(glow * (fade * strength), 0.0);
+        return;
+    }
     if (v_blast.z > 4.5) { // ElectricArc: flicker at roughly 20 Hz.
         if (d >= 1.0) discard;
         float strike = floor(age * v_blast.w * 20.0);
@@ -1495,7 +1600,7 @@ void main() {
     COORD vec2 lo, hi;
     if (u_shake == vec2(0.0)) {
         // The quarter-res mask packs the four tap coverages in one texel.
-        coverage = texture2D(u_mask, v_uv);
+        coverage = step(0.5, texture2D(u_mask, v_uv));
         COORD vec2 cell = floor(v_uv * u_grid);
         COORD vec2 scale = u_clip_size / u_grid;
         // Address exact texel centers to match the CPU-side mask packing.
@@ -1537,11 +1642,11 @@ void main() {
 constexpr char trail_vertex[] = R"GLSL(
 attribute COORD vec4 a_position;
 attribute vec4 a_color;
-attribute float a_side;
+attribute vec2 a_side;
 uniform COORD vec2 u_clip_origin, u_clip_size, u_frame_size, u_shake;
 varying COORD vec2 v_uv;
 varying vec4 v_color;
-varying float v_side;
+varying vec2 v_side;
 void main() {
     COORD vec2 p = a_position.xy + a_position.zw + u_shake * u_clip_size;
     v_uv = p / u_clip_size;
@@ -1553,16 +1658,17 @@ void main() {
 
 constexpr char trail_fragment[] = R"GLSL(
 varying vec4 v_color;
-varying float v_side;
+varying vec2 v_side;
 uniform int u_additive, u_strict_fog;
 void main() {
     if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThanEqual(v_uv, vec2(1.0))) ||
         texture2D(u_mask, v_uv).r < 0.5) discard;
     COORD vec2 world = world_uv();
+    if (sprite_in_front(world, v_side.y)) discard;
     if (u_strict_fog != 0 && !terrain_visible(world)) discard;
     vec2 fog = scene_fog(world);
     if (fog.y >= 0.95) discard;
-    float alpha = v_color.a * max(0.0, 1.0 - abs(v_side)) * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
+    float alpha = v_color.a * max(0.0, 1.0 - abs(v_side.x)) * (1.0 - fog.y) * (1.0 - 0.6 * fog.x);
     if (u_additive == 0) alpha *= smoke_transmission(world);
     gl_FragColor = vec4(v_color.rgb, alpha);
 }
@@ -1897,7 +2003,7 @@ struct OverlayResources {
         GLuint program{};
         GLint position{}, uv{}, radial{}, color{}, style{}, clip_size{}, fog_origin{}, fog_size{};
         GLint shake_offset{}, terrain_origin{}, terrain_size{};
-        GLint clip_origin{}, frame_size{}, indexed{};
+        GLint clip_origin{}, frame_size{}, indexed{}, reflection_phase{};
     } lights;
     struct {
         GLuint program{};
@@ -2026,7 +2132,7 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
     bool has_trails = !overlay.trails.empty() || !overlay.vortex_lightning.empty();
 #ifndef DARKREIGN_PORTMASTER
     has_lights |= !overlay.shadows.empty();
-    has_trails |= !overlay.afterburners.empty();
+    has_trails |= !overlay.afterburners.empty() || !overlay.headlights.empty();
 #endif
     if (has_lights && !lights.program) {
         const auto program = lights.program = make_overlay_program(api, light_vertex, light_fragment, error);
@@ -2042,6 +2148,9 @@ bool Presenter::PrepareOverlay(const EnhancedOverlay& overlay, std::string& erro
         lights.shake_offset = api.glGetUniformLocation(program, "u_shake");
         lights.terrain_origin = api.glGetUniformLocation(program, "u_terrain_origin");
         lights.terrain_size = api.glGetUniformLocation(program, "u_terrain_size");
+#ifndef DARKREIGN_PORTMASTER
+        lights.reflection_phase = api.glGetUniformLocation(program, "u_reflection_phase");
+#endif
         lights.clip_origin = api.glGetUniformLocation(program, "u_clip_origin");
         lights.frame_size = api.glGetUniformLocation(program, "u_frame_size");
         api.glUseProgram(program);
@@ -2269,9 +2378,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
     enum class BlastLayer { Refraction, Emission };
     const auto draw_blasts = [&](BlastLayer layer) {
         struct BlastVertex {
-            GLfloat position[2], uv[2], radial[4], style[4];
+            GLfloat position[2], uv[3], radial[4], style[4];
         };
-        constexpr auto max_quads = blast_capacity + vortex_lens_capacity + electric_arc_capacity;
+        constexpr auto max_quads = blast_capacity + ability_capacity;
         std::array<BlastVertex, max_quads * 6> vertices;
         std::size_t count = 0;
         const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
@@ -2289,8 +2398,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             const float y1 = std::min(static_cast<float>(clip.h), quad.y + ry + std::max(0.f, shake_y));
             if (x1 <= x0 || y1 <= y0) return;
             const float inv_x = 1.f / quad.radius_x, inv_y = 1.f / quad.radius_y;
+            const float depth = quad.kind == BlastQuad::Repair ? 255.f : quad.sprite_depth;
             const auto corner = [&](float x, float y) -> BlastVertex {
-                return {{screen_x(clip.x + x), screen_y(clip.y + y)}, {x * inv_w, y * inv_h},
+                return {{screen_x(clip.x + x), screen_y(clip.y + y)}, {x * inv_w, y * inv_h, depth},
                         {(x - quad.x) * inv_x, (y - quad.y) * inv_y, inv_x, inv_y},
                         {quad.age, quad.seed, static_cast<float>(quad.kind), quad.intensity}};
             };
@@ -2300,7 +2410,6 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         const bool refraction = layer == BlastLayer::Refraction;
         for (const auto& quad : overlay.blasts.first(std::min(overlay.blasts.size(), blast_capacity)))
             if (quad.intensity > 0.f && (quad.kind != BlastQuad::Dome) == refraction) append(quad);
-        constexpr auto ability_capacity = vortex_lens_capacity + electric_arc_capacity;
         for (const auto& quad : overlay.abilities.first(std::min(overlay.abilities.size(), ability_capacity)))
             if (quad.intensity > 0.f && (quad.kind == BlastQuad::VortexLens) == refraction) append(quad);
         if (!count) return;
@@ -2317,7 +2426,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             api.glVertexAttribPointer(location, size, GL_FLOAT, GL_FALSE, stride, values);
         };
         attribute(blast.position, 2, first.position);
-        attribute(blast.uv, 2, first.uv);
+        attribute(blast.uv, 3, first.uv);
         attribute(overlay_->blast_radial, 4, first.radial);
         attribute(overlay_->blast_style, 4, first.style);
         api.glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(count));
@@ -2401,7 +2510,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             constexpr auto stride = static_cast<GLsizei>(sizeof(TrailVertex));
             api.glVertexAttribPointer(trail.position, 4, GL_FLOAT, GL_FALSE, stride, &first.x);
             api.glVertexAttribPointer(color, 4, GL_FLOAT, GL_FALSE, stride, &first.r);
-            api.glVertexAttribPointer(side, 1, GL_FLOAT, GL_FALSE, stride, &first.side);
+            api.glVertexAttribPointer(side, 2, GL_FLOAT, GL_FALSE, stride, &first.side);
             api.glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(ribbon.vertices.size()));
         }
         api.glDisableVertexAttribArray(trail.position);
@@ -2410,6 +2519,9 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     };
     draw_trails(overlay.trails, false);
+#ifndef DARKREIGN_PORTMASTER
+    draw_trails(overlay.headlights, true);
+#endif
     bool has_lights = !overlay.lights.empty() || !overlay.smoke.empty() || !overlay.battlefield.empty();
 #ifndef DARKREIGN_PORTMASTER
     has_lights |= !overlay.shadows.empty();
@@ -2425,6 +2537,14 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         set_vec2(lights.terrain_origin, overlay.water_origin.x, overlay.water_origin.y);
         set_vec2(lights.terrain_size, overlay.terrain ? overlay.water_width : 0,
                  overlay.terrain ? overlay.water_height : 0);
+#ifndef DARKREIGN_PORTMASTER
+        if (overlay.water_shimmer && !overlay.lights.empty()) {
+            const double seconds = overlay.cloud_seconds;
+            api.glUniform2f(lights.reflection_phase,
+                static_cast<float>(std::fmod((overlay.world_origin.x + 7. * seconds) / 88., 1.)),
+                static_cast<float>(std::fmod((overlay.world_origin.y - 3. * seconds) / 15., 1.)));
+        }
+#endif
         if (!overlay.smoke.empty()) {
             set_vec2(lights.clip_origin, clip.x, clip.y);
             set_vec2(lights.frame_size, width_, height_);
@@ -2439,7 +2559,7 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         api.glEnableVertexAttribArray(lights.style);
         const float inv_w = 1.f / clip.w, inv_h = 1.f / clip.h;
         struct RadialVertex {
-            GLfloat position[2], uv[2], radial[3], color[4], style[4];
+            GLfloat position[2], uv[2], radial[4], color[4], style[4];
         };
         // Flush in small batches instead of changing uniforms and drawing for every ember.
         std::array<RadialVertex, 48 * 6> vertices;
@@ -2452,12 +2572,13 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
         constexpr GLsizei stride = sizeof(RadialVertex);
         api.glVertexAttribPointer(lights.position, 2, GL_FLOAT, GL_FALSE, stride, vertices[0].position);
         api.glVertexAttribPointer(lights.uv, 2, GL_FLOAT, GL_FALSE, stride, vertices[0].uv);
-        api.glVertexAttribPointer(lights.radial, 3, GL_FLOAT, GL_FALSE, stride, vertices[0].radial);
+        api.glVertexAttribPointer(lights.radial, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].radial);
         api.glVertexAttribPointer(lights.color, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].color);
         api.glVertexAttribPointer(lights.style, 4, GL_FLOAT, GL_FALSE, stride, vertices[0].style);
+        enum Material { Reflection = -1, Plain = 0, Smoke = 1, Ripple = 2 };
         const auto append_quad = [&](float x, float y, float radius, float r, float g, float b, float intensity,
-                                     bool strict, float ring_width, bool smoke = false, float phase = 0.f,
-                                     float radius_y = 0.f) {
+                                     bool strict, float ring_width, Material material = Plain, float phase = 0.f,
+                                     float radius_y = 0.f, float sprite_depth = 0.f) {
             if (radius <= 0.f || intensity <= 0.f) return;
             const float ry = radius_y > 0.f ? radius_y : radius;
             // Cover both positions where UI masking may suppress the displacement.
@@ -2469,10 +2590,12 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
             if (count == vertices.size()) flush();
             const float inv = 1.f / radius;
             const float inv_y = 1.f / ry;
+            const float visibility = material == Reflection || material == Ripple ? 2.f : strict ? 1.f : 0.f;
+            const float style = material == Ripple ? 0.f : static_cast<float>(material);
             const auto corner = [&](float px, float py) -> RadialVertex {
                 return {{screen_x(clip.x + px), screen_y(clip.y + py)}, {px * inv_w, py * inv_h},
-                        {(px - x) * inv, (py - y) * inv_y, inv}, {r, g, b, intensity},
-                        {strict ? 1.f : 0.f, ring_width, smoke ? 1.f : 0.f, smoke ? phase : inv_y}};
+                        {(px - x) * inv, (py - y) * inv_y, inv, sprite_depth}, {r, g, b, intensity},
+                        {visibility, ring_width, style, material == Smoke ? phase : inv_y}};
             };
             const auto tl = corner(x0, y0), bl = corner(x0, y1), tr = corner(x1, y0), br = corner(x1, y1);
             for (const auto* vertex : {&tl, &bl, &tr, &tr, &bl, &br}) vertices[count++] = *vertex;
@@ -2480,24 +2603,34 @@ void Presenter::DrawOverlay(const EnhancedOverlay& overlay, const WorldShake& sh
 #ifndef DARKREIGN_PORTMASTER
         for (const auto& shadow : overlay.shadows)
             append_quad(shadow.x, shadow.y, shadow.radius, shadow.r, shadow.g, shadow.b,
-                        shadow.intensity, true, 0.f, false, 0.f, shadow.radius_y);
+                        shadow.intensity, true, 0.f, Plain, 0.f, shadow.radius_y, 255.f);
 #endif
         for (const auto& puff : overlay.smoke)
             append_quad(puff.x, puff.y, puff.radius, .22f, .19f, .17f, puff.opacity, puff.strict_fog, 0.f,
-                        true, puff.phase);
+                        Smoke, puff.phase, 0.f, puff.sprite_depth);
         for (const auto& effect : overlay.battlefield)
             if (!effect.additive)
                 append_quad(effect.x, effect.y, effect.radius, effect.r, effect.g, effect.b,
-                            effect.intensity, effect.strict_fog, effect.ring_width);
+                            effect.intensity, effect.strict_fog, effect.ring_width,
+                            effect.water_only ? Ripple : Plain, 0.f, effect.water_only ? .68f * effect.radius : 0.f,
+                            effect.water_only ? 255.f : effect.sprite_depth);
         flush();
         api.glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-        for (const auto& light : overlay.lights)
+        for (const auto& light : overlay.lights) {
             append_quad(light.x, light.y, light.radius, light.r, light.g, light.b, light.intensity,
-                        light.strict_fog, light.ring_width);
+                        light.strict_fog, light.ring_width, Plain, 0.f, 0.f, light.sprite_depth);
+#ifndef DARKREIGN_PORTMASTER
+            if (overlay.water_shimmer && light.radius >= 10.f && light.ring_width == 0.f)
+                append_quad(light.x, light.y + .56f * light.radius, .38f * light.radius,
+                            light.r, light.g, light.b, light.intensity * .76f, true, 0.f,
+                            Reflection, 0.f, .76f * light.radius, 255.f);
+#endif
+        }
         for (const auto& effect : overlay.battlefield)
             if (effect.additive)
                 append_quad(effect.x, effect.y, effect.radius, effect.r, effect.g, effect.b,
-                            effect.intensity, effect.strict_fog, effect.ring_width);
+                            effect.intensity, effect.strict_fog, effect.ring_width, Plain, 0.f, effect.radius_y,
+                            effect.sprite_depth);
         flush();
         api.glDisableVertexAttribArray(lights.position);
         api.glDisableVertexAttribArray(lights.uv);

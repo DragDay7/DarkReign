@@ -543,6 +543,8 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
             auto* type = p.type;
             damage = add(damage, view(type).alternate_damage);
             shield_cost = add(shield_cost, view(type).field_60);
+            const int previous_hp = u.hp;
+            const bool was_boosted = u.action_state[3] != 0;
             if (view(type).reject_field_10C) {
                 Units_Boost(unit, type);
             }
@@ -553,6 +555,10 @@ void Weapon_ProcessHit(PROJECTILE* projectile) {
             if (immune) damage = u.hp;
             kill_unit_if_needed(unit, sub(u.hp, damage), p.team);
             set_hp(unit, sub(u.hp, damage));
+            if (::dk::enhanced_visuals && u.hp > 0) {
+                const bool boosted = !was_boosted && u.action_state[3] != 0;
+                if (boosted || u.hp > previous_hp) atmosphere::notify_support(u, boosted);
+            }
             u.last_hit = timer_cycles();
             if (relation(p.team, u.team) == 1 || damage > 0) {
                 auto* attacker = unit_id(&p.owner);
@@ -749,7 +755,7 @@ int Weapon_MakeProjectile(PROJECTILE_ID* id, WEAPON_TYPE* type, const TARGET* ta
     p.impact_x = static_cast<float>(add(origin.x, muzzle.x - center.x));
     p.impact_y = static_cast<float>(add(origin.y, muzzle.y - center.y));
     if (::dk::enhanced_visuals && source.element && ::dk::Sortdisp_CheckOn(source.element))
-        atmosphere::notify_muzzle(p.impact_x, p.impact_y, t);
+        atmosphere::notify_muzzle(p.impact_x, p.impact_y, t, source.element);
     p.target = *target;
     if (::dk::Target_Valid(&p.target)) {
         TARGET_POSITION pos{};
