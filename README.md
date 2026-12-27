@@ -18,6 +18,14 @@ A C++ reconstruction of the *Dark Reign: The Future of War* and *Rise of the Sha
 
 ---
 
+### Enhanced Visuals
+
+| Enhanced Visuals OFF | Enhanced Visuals ON |
+| :---: | :---: |
+| ![First Freedom Guard mission with original lighting](images/freedom-01-night-enhanced-off.png) | ![The same scene at night with a radar searchlight and vehicle headlights](images/freedom-01-night-enhanced-on.png) |
+
+---
+
 ## Game Assets & Requirements
 
 No commercial game assets, maps, audio, or original binaries are included in this repository. You need a legitimately owned copy of the official English **GOG v1.4** release of *Dark Reign + Expansion*.
@@ -41,14 +49,6 @@ All user preferences are configured from **Game Settings** in the main menu and 
   - When **Mouse Capture** is enabled in windowed mode, middle-click temporarily releases the cursor; clicking inside the window recaptures it.
   - **Run in Background** keeps single-player matches running when the window loses focus (multiplayer always continues in the background to prevent disconnects).
 - **Audio:** Independent **Sound Effects** and **Music** volume sliders.
-
-### Enhanced Visuals
-
-| Enhanced Visuals OFF | Enhanced Visuals ON |
-| :---: | :---: |
-| ![First Freedom Guard mission with original lighting](images/freedom-01-night-enhanced-off.png) | ![The same scene at night with a radar searchlight and vehicle headlights](images/freedom-01-night-enhanced-on.png) |
-
----
 
 ## Building from Source
 
