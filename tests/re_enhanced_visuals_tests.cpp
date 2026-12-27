@@ -920,10 +920,10 @@ void check_fog_display(const char* descriptor) {
     missile.kind = 1;
     missile.field_64 = 5.f;
     missile.travel_limit = 132.f;
-    std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaCannon");
+    std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaRifle");
     std::snprintf(missile.name, sizeof(missile.name), "OutriderMissile");
     ANIM plasma_anim{}, missile_anim{};
-    std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr1_animation");
+    std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr0_animation");
     std::snprintf(missile_anim.name, sizeof(missile_anim.name), "eomispr1_animation");
     PROJECTILE projectile{}, hidden_light{}, physical{}, no_animation{}, no_type{};
     projectile.type = hidden_light.type = &plasma;
@@ -2717,6 +2717,7 @@ void check_projectile_glows() {
         {"LaserCannon", "eolaspr3_animation"}, {"GatLaser", "eolaspr3_animation"},
         {"FixedGroundToAirLaser", "eolaspr1_animation"}, {"GroundToAirLaser", "eoorbpr0_animation"},
         {"IMPFixedGroundToAirLaser", "eoorbpr0_animation"}, {"GatPlasma", "eoplspr1_animation"},
+        {"PlasmaCannon", "eoplspr1_animation"}, {"PLASMACANNON", "custom_animation"},
         {"ElectroBlast", "eothnpr0_animation"}, {"GeminiFull", "eolgtpr2_animation"},
         {"GeminiHalf", "eolgtpr1_animation"}, {"FuryGun2", "eolaspr2_animation"},
         {"Unknown", "eochfpr0_animation"}, {"Unknown", "eorfgpr0_animation"},
@@ -2739,7 +2740,6 @@ void check_projectile_glows() {
         CHECK(glow->radius >= 28.f && glow->radius <= 36.f);
         CHECK(glow->intensity >= .22f && glow->intensity <= .28f);
     };
-    check("PlasmaCannon", "eoplspr1_animation", 1.f, .68f, .25f);
     check("PlasmaRifle", "eoplspr0_animation", 1.f, .68f, .25f);
     check("FortressCannon", "eoskypr0_animation", 1.f, .68f, .25f);
     check("FuryGun1", "TWINT_ANIMATION", .30f, .78f, 1.f);
@@ -2758,7 +2758,7 @@ void check_projectile_trails() {
     CHECK(projectile_trail("ArtilleryShell", "eofarpr0_animation") == TrailKind::Smoke);
     CHECK(projectile_trail("OutriderMissile", "EOMISPR1_animation") == TrailKind::Smoke);
     CHECK(projectile_trail("IMPArtilleryShell", "eoiarpr0_animation") == TrailKind::FierySmoke);
-    CHECK(projectile_trail("PlasmaCannon", "eoplspr1_animation") == TrailKind::Energy);
+    CHECK(projectile_trail("PlasmaRifle", "eoplspr0_animation") == TrailKind::Energy);
     CHECK(projectile_trail("TachyonCannon", "eotacpr0_animation") == TrailKind::None);
     CHECK(projectile_trail("TACHYONCANNON", "generic_shell") == TrailKind::None);
     CHECK(projectile_trail("ModCannon", "EOTACPR1_animation") == TrailKind::None);
@@ -2829,8 +2829,8 @@ void check_projectile_trails() {
     SetEnhancedVisuals(true);
     CHECK(frame(13.4, 105).empty()); // No retained trail across a settings change.
     missile.kind = 0;
-    std::snprintf(missile.name, sizeof(missile.name), "PlasmaCannon");
-    std::snprintf(animation.name, sizeof(animation.name), "eoplspr1_animation");
+    std::snprintf(missile.name, sizeof(missile.name), "PlasmaRifle");
+    std::snprintf(animation.name, sizeof(animation.name), "eoplspr0_animation");
     CHECK(frame(14., 110).empty());
     const auto energy = frame(14.03, 127);
     CHECK(energy.size() == 1 && energy[0].additive);
@@ -2872,7 +2872,7 @@ void check_projectile_trails() {
     // trails, and special trails still get slots when the pool starts full.
     constexpr std::size_t capacity = 64, special_count = 3, total = capacity + special_count;
     ANIM trail_anims[4]{};
-    constexpr const char* names[]{"eomispr1_animation", "eoiarpr0_animation", "eoplspr1_animation", "shell"};
+    constexpr const char* names[]{"eomispr1_animation", "eoiarpr0_animation", "eoplspr0_animation", "shell"};
     for (int i = 0; i < 4; ++i) std::snprintf(trail_anims[i].name, sizeof(trail_anims[i].name), "%s", names[i]);
     std::array<DISPLAY_ELEMENT, total> elements{};
     std::array<PROJECTILE, total> projectiles{};
@@ -2914,11 +2914,10 @@ void check_projectile_trails() {
         }
         CHECK(std::ranges::all_of(found, [](bool present) { return present; }));
     }
-    // Both collectors use the structural filter even when the art is normally eligible.
     foliage::clear_cache();
     projectile_head_storage = &projectile;
-    std::snprintf(missile.name, sizeof(missile.name), "PlasmaCannon");
-    std::snprintf(animation.name, sizeof(animation.name), "eoplspr1_animation");
+    std::snprintf(missile.name, sizeof(missile.name), "PlasmaRifle");
+    std::snprintf(animation.name, sizeof(animation.name), "eoplspr0_animation");
     const auto no_fx = [&](double now) {
         for (int x : {90, 100}) {
             const auto overlay = capture(now, x);
@@ -2926,6 +2925,7 @@ void check_projectile_trails() {
             now += .02;
         }
     };
+    // Both collectors use the structural filter even when the art is normally eligible.
     missile.kind = 2;
     no_fx(30.);
     missile.kind = 0;
@@ -2949,6 +2949,11 @@ void check_projectile_trails() {
     projectile.distance = 10.f;
     const auto travelling = capture(34.02, 100);
     CHECK(travelling.lights.size() == 1 && travelling.trails.size() == 1);
+    atmosphere::reset();
+    std::snprintf(missile.name, sizeof(missile.name), "PlasmaCannon");
+    std::snprintf(animation.name, sizeof(animation.name), "eoplspr1_animation");
+    projectile.distance = 100.f;
+    no_fx(35.); // A travelling Plasma Tank shot gets neither a glow nor a trail.
     projectile_head_storage = nullptr;
     SetEnhancedVisuals(false);
     Fog_Done();
@@ -3130,9 +3135,9 @@ void check_water_smoke_and_building_lights(const std::filesystem::path& build_fi
     WEAPON_TYPE plasma{};
     plasma.field_64 = 20.f;
     plasma.travel_limit = 132.f;
-    std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaCannon");
+    std::snprintf(plasma.name, sizeof(plasma.name), "PlasmaRifle");
     ANIM plasma_anim{};
-    std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr1_animation");
+    std::snprintf(plasma_anim.name, sizeof(plasma_anim.name), "eoplspr0_animation");
     std::array<DISPLAY_ELEMENT, 12> bolts{};
     std::array<PROJECTILE, 12> projectiles{};
     for (std::size_t i = 0; i < projectiles.size(); ++i) {

@@ -1283,13 +1283,14 @@ bool suppress_in_flight(std::string_view weapon, std::string_view animation) {
                                          "eochfpr", "eorfgpr", "eotacpr"})
         if (starts_with_ascii(animation, prefix)) return true;
     // Match canonical names even if a mission or mod substitutes the animation.
-    // GatPlasma and ElectroBlast share art with travelling PlasmaCannon and TankHunterGun.
+    // Keep the Plasma Tank's stock shot without adding a trail or glow.
+    // ElectroBlast shares art with the travelling TankHunterGun.
     for (const std::string_view name : {"neutronass", "cyclonecannon", "huntergun", "railgun", "doublerailgun",
                                        "triplerailgun", "sniperrifle", "radec", "laserrifle", "laserpistol",
                                        "civilianpistol", "phasetankcannon", "lasercannon", "fixedgroundtoairlaser",
                                        "impfixedgroundtoairlaser", "fixedlaserplat", "groundtoairlaser",
-                                       "gatlaser", "gatplasma", "furygun2", "geminifull", "geminihalf", "electroblast",
-                                       "temporalrift", "seismicwave", "selfdestruct1", "tachyoncannon"})
+                                       "gatlaser", "gatplasma", "plasmacannon", "furygun2", "geminifull", "geminihalf",
+                                       "electroblast", "temporalrift", "seismicwave", "selfdestruct1", "tachyoncannon"})
         if (same_name(weapon, name)) return true;
     return false;
 }
