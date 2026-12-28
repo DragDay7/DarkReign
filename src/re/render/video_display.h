@@ -108,6 +108,25 @@ inline constexpr int CycleGameScale(int preferred, Resolution size, bool forward
     return preferred == auto_scale ? largest : std::min(preferred - 1, largest);
 }
 
+// Choose the nearest whole zoom along the dominant resize axis. Zero means
+// even one copy of the logical frame would not fit in the usable client area.
+inline constexpr int WindowZoomStep(Resolution frame, Resolution origin, Resolution proposed, Resolution limit,
+                                    bool horizontal = true, bool vertical = true) {
+    if (frame.width <= 0 || frame.height <= 0) return 0;
+    const int available = std::min({max_scale, limit.width / frame.width, limit.height / frame.height});
+    if (available < 1) return 0;
+    const auto distance = [](int from, int to) -> std::int64_t {
+        const auto delta = static_cast<std::int64_t>(to) - from;
+        return delta < 0 ? -delta : delta;
+    };
+    const bool use_width = horizontal && (!vertical ||
+        distance(origin.width, proposed.width) * frame.height >= distance(origin.height, proposed.height) * frame.width);
+    const int basis = use_width ? frame.width : frame.height;
+    const int size = use_width ? proposed.width : proposed.height;
+    return static_cast<int>(std::clamp<std::int64_t>((static_cast<std::int64_t>(size) + basis / 2) / basis,
+                                                      1, available));
+}
+
 // Video-thread APIs. Windowed/borderless resolutions are client sizes;
 // fullscreen resolutions are modes reported by the selected display.
 std::vector<Screen> GetScreens();

@@ -194,7 +194,7 @@ std::optional<SliderSetting> slider_for_row(int row) {
 }
 
 const char* row_hint(int row) {
-#ifdef _WIN32
+#ifndef DARKREIGN_PORTMASTER
     if (settings.tab == Tab::Display && row == resolution_row) return shell_settings::resolution_resize_hint;
 #endif
     if (settings.tab == Tab::Display && row == scale_row) return "Game view";

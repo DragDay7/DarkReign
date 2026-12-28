@@ -502,6 +502,13 @@ if(UNIX AND NOT DARKREIGN_PORTMASTER)
         "${CMAKE_CURRENT_BINARY_DIR}/gamedata/dkreign.exe")
     set_tests_properties(re-gles-indexed-tests PROPERTIES ENVIRONMENT
         "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=1;MESA_GLES_VERSION_OVERRIDE=2.0")
+
+    add_executable(re-linux-ctrl-resize-tests tests/re_linux_ctrl_resize_tests.cpp)
+    target_link_libraries(re-linux-ctrl-resize-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects)
+    add_test(NAME re-linux-ctrl-resize-tests COMMAND re-linux-ctrl-resize-tests "${campaign_test_exe}")
+    set_tests_properties(re-linux-ctrl-resize-tests PROPERTIES ENVIRONMENT
+        "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=1;MESA_GLES_VERSION_OVERRIDE=2.0")
 endif()
 
 if(NOT DARKREIGN_PORTMASTER)
