@@ -98,6 +98,14 @@ struct ScaleDrag {
     sdl_video::Resolution frame{};
     int preference{};
 };
+#elif !defined(DARKREIGN_PORTMASTER)
+struct ScaleDrag {
+    sdl_video::Resolution observed{};
+    sdl_video::Resolution origin{};
+    sdl_video::Resolution frame{};
+    Uint64 last_resize{};
+    int preference{};
+};
 #endif
 
 struct SdlState {
@@ -105,9 +113,11 @@ struct SdlState {
     SDL_Window* window = nullptr;
     video_gl::Presenter presenter;
     HWND hwnd = nullptr;
+#if defined(_WIN32) || !defined(DARKREIGN_PORTMASTER)
+    ScaleDrag scale_drag;
+#endif
 #ifdef _WIN32
     WNDPROC window_proc = nullptr;
-    ScaleDrag scale_drag;
     bool title_drag_active = false;
     POINT title_drag_offset{};
     POINT title_drag_origin{};
@@ -719,6 +729,62 @@ void queue_gameplay_resize() {
     g_sdl.gameplay_resize_pending = target_w != g_sdl.frame_width || target_h != g_sdl.frame_height;
 }
 
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+Resolution client_size() {
+    Resolution size;
+    SDL_GetWindowSize(g_sdl.window, &size.width, &size.height);
+    return size;
+}
+
+void reset_scale_drag() {
+    g_sdl.scale_drag = {.observed = client_size()};
+}
+
+// SDL2 notifies us after the compositor resizes the window. Keep the logical
+// frame frozen while the pointer is moving, then request one snapped size.
+bool settle_scale_drag(bool resized, bool resize_ctrl, bool ctrl_down, bool cancel) {
+    constexpr Uint64 quiet_ms = 80;
+    auto& drag = g_sdl.scale_drag;
+    const auto flags = SDL_GetWindowFlags(g_sdl.window);
+    if (cancel || !(flags & SDL_WINDOW_RESIZABLE) ||
+        (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
+        reset_scale_drag();
+        return false;
+    }
+
+    const auto now = SDL_GetTicks64();
+    const auto size = client_size();
+    if (resized && size != drag.observed) {
+        const auto previous = std::exchange(drag.observed, size);
+        if (!resize_ctrl || previous.width <= 0 || previous.height <= 0) {
+            reset_scale_drag();
+            return false;
+        }
+        if (!drag.frame.width) {
+            drag.origin = previous;
+            drag.frame = g_sdl.dynamic_gameplay_mode
+                ? Resolution{g_sdl.frame_width, g_sdl.frame_height} : Resolution{640, 480};
+            drag.preference = g_sdl.preferred_scale;
+        }
+        drag.last_resize = now;
+    }
+
+    if (!drag.frame.width) return false;
+    if (ctrl_down && now - drag.last_resize < quiet_ms) return true;
+
+    const auto area = client_area(window_display(), DisplayMode::Windowed);
+    const int zoom = sdl_video::WindowZoomStep(drag.frame, drag.origin, size, {area.w, area.h});
+    if (zoom) {
+        const Resolution snapped{drag.frame.width * zoom, drag.frame.height * zoom};
+        if (snapped != size) SDL_SetWindowSize(g_sdl.window, snapped.width, snapped.height);
+        if (client_size() == snapped)
+            g_sdl.preferred_scale = snapped == drag.origin ? drag.preference : zoom;
+    }
+    reset_scale_drag();
+    return false;
+}
+#endif
+
 #ifdef _WIN32
 void finish_title_drag(HWND window) {
     g_sdl.title_drag_active = false;
@@ -762,20 +828,16 @@ bool snap_scale_drag(HWND window, WPARAM edge, RECT& proposed) {
     const int border_w = start.right - start.left - drag.client.width;
     const int border_h = start.bottom - start.top - drag.client.height;
     const auto [fw, fh] = drag.frame;
-    const int max_zoom = std::min<int>({sdl_video::max_scale, (work.right - work.left - border_w) / fw,
-                                       (work.bottom - work.top - border_h) / fh});
-    if (max_zoom < 1) return false;
-
     const bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
     const bool right = edge == WMSZ_RIGHT || edge == WMSZ_TOPRIGHT || edge == WMSZ_BOTTOMRIGHT;
     const bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
     const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
     const int w = proposed.right - proposed.left - border_w;
     const int h = proposed.bottom - proposed.top - border_h;
-    // At a corner, use the axis dragged farthest relative to one zoom step.
-    const bool horizontal = (left || right) && (!(top || bottom) ||
-        std::abs(w - drag.client.width) * fh >= std::abs(h - drag.client.height) * fw);
-    const int zoom = std::clamp(horizontal ? (w + fw / 2) / fw : (h + fh / 2) / fh, 1, max_zoom);
+    const int zoom = sdl_video::WindowZoomStep(drag.frame, drag.client, {w, h},
+        {static_cast<int>(work.right - work.left - border_w), static_cast<int>(work.bottom - work.top - border_h)},
+        left || right, top || bottom);
+    if (!zoom) return false;
     const int width = fw * zoom + border_w;
     const int height = fh * zoom + border_h;
     // Anchor the opposite edge or corner, shifting only as needed to clear the taskbar.
@@ -1039,8 +1101,10 @@ void destroy_window_locked() {
     release_frame_locked();
     g_sdl.startup_present_failed = false;
     if (g_sdl.window) {
-#ifdef _WIN32
+#if defined(_WIN32) || !defined(DARKREIGN_PORTMASTER)
         g_sdl.scale_drag = {};
+#endif
+#ifdef _WIN32
         if (g_sdl.window_proc) {
             SetWindowLongPtrW(g_sdl.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_sdl.window_proc));
             g_sdl.window_proc = nullptr;
@@ -1261,6 +1325,9 @@ HWND__* Video_CreateWindow(HINSTANCE__* instance, const char* class_name, const 
 #endif
     update_cursor_visibility(Video_WindowHasFocus());
     fit_window_to_display(true);
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+    reset_scale_drag();
+#endif
     update_window_rect_locked();
     g_sdl.has_window.store(true, std::memory_order_release);
     return g_sdl.hwnd;
@@ -1591,6 +1658,9 @@ bool ApplyDisplaySettings(DisplaySettings settings) {
     }
     g_sdl.borderless_fullscreen = window_mode() == DisplayMode::Fullscreen;
     fit_window_to_display(true, applied && geometry_changed);
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+    reset_scale_drag();
+#endif
     if (g_sdl.borderless_fullscreen) recapture_mouse();
     queue_gameplay_resize();
     present_locked(false);
@@ -1640,6 +1710,10 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
     bool contain_window = false;
     bool toggle_fullscreen = false;
     int move_screen = 0;
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+    bool resized = false, resize_ctrl = false, cancel_scale_drag = false;
+    bool ctrl_down = (SDL_GetModState() & KMOD_CTRL) != 0;
+#endif
     const auto window_id = SDL_GetWindowID(g_sdl.window);
     const auto route_button = [&](const SDL_Event& event) {
         int x = event.button.x;
@@ -1688,6 +1762,9 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
             case SDL_WINDOWEVENT_MINIMIZED:
                 g_sdl.recapture_button = 0;
                 update_cursor_visibility(false);
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+                cancel_scale_drag = true;
+#endif
 #ifdef DARKREIGN_PORTMASTER
                 controller_mapping.reset();
                 camera_intent = {};
@@ -1699,6 +1776,11 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
                 break;
             case SDL_WINDOWEVENT_RESIZED:
             case SDL_WINDOWEVENT_SIZE_CHANGED:
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+                resized = true;
+                resize_ctrl = ctrl_down;
+#endif
+                [[fallthrough]];
             case SDL_WINDOWEVENT_DISPLAY_CHANGED:
                 contain_window = true;
                 geometry_changed = true;
@@ -1714,6 +1796,9 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
         case SDL_KEYDOWN:
         case SDL_KEYUP:
             if (event.key.windowID != window_id) break;
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+            ctrl_down = (event.key.keysym.mod & KMOD_CTRL) != 0;
+#endif
             if ((event.key.keysym.mod & KMOD_ALT) && (event.key.keysym.mod & KMOD_SHIFT) &&
                 (event.key.keysym.sym == SDLK_LEFT || event.key.keysym.sym == SDLK_RIGHT)) {
                 if (!event.key.repeat && event.type == SDL_KEYDOWN)
@@ -1830,15 +1915,32 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
             geometry_changed = true;
         }
     }
-    if (!quit_requested && (need_present || geometry_changed)) {
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+    const bool snap_pending = g_sdl.scale_drag.frame.width != 0;
+#else
+    constexpr bool snap_pending = false;
+#endif
+    if (!quit_requested && (need_present || geometry_changed || snap_pending)) {
         std::lock_guard<std::mutex> lock(g_sdl.mutex);
-        if (geometry_changed) {
+        bool freeze_frame = false;
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+        const LiveResizeGuard snap_guard;
+        freeze_frame = settle_scale_drag(resized, resize_ctrl, ctrl_down, cancel_scale_drag);
+#endif
+        const bool snap_finished = snap_pending && !freeze_frame;
+        if (geometry_changed || snap_finished) {
             const LiveResizeGuard guard;
-            fit_window_to_display(contain_window);
+            if (!freeze_frame) {
+                fit_window_to_display(contain_window);
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+                reset_scale_drag();
+#endif
+            }
             update_window_rect_locked();
-            queue_gameplay_resize();
+            if (freeze_frame) g_sdl.gameplay_resize_pending = false;
+            else queue_gameplay_resize();
         }
-        if (need_present || g_sdl.present_dirty) present_locked(false);
+        if (need_present || snap_finished || g_sdl.present_dirty) present_locked(false);
     } else if (!quit_requested) {
         Video_ServicePendingPresent();
     }
@@ -1887,6 +1989,9 @@ void Video_SetDynamicGameplayMode(bool enabled) {
         g_sdl.dynamic_gameplay_mode = enabled;
         g_sdl.gameplay_resize_pending = false;
         if (!g_sdl.window || !initialized()) return;
+#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
+        reset_scale_drag();
+#endif
         if (enabled) SDL_GL_GetDrawableSize(g_sdl.window, &dw, &dh);
     }
 

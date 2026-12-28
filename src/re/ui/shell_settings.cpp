@@ -69,7 +69,7 @@ constexpr const char* gameplay_hints[gameplay_rows]{
 };
 
 const char* row_hint(Tab tab, int row) {
-#ifdef _WIN32
+#ifndef DARKREIGN_PORTMASTER
     if (tab == Tab::Display && row == resolution_row) return "Hold Ctrl while resizing the window to zoom in whole steps.";
 #endif
     if (tab == Tab::Display && row == scale_row) return "Game view";
