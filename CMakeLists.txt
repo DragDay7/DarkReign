@@ -437,6 +437,12 @@ if(NOT DARKREIGN_PORTMASTER)
         darkreign-editor-objects)
     add_test(NAME re-campaign-progress-tests COMMAND re-campaign-progress-tests "${campaign_test_exe}"
         "${CMAKE_CURRENT_BINARY_DIR}/re-campaign-progress-scratch")
+
+    add_executable(re-shell-settings-tests tests/re_shell_settings_tests.cpp)
+    target_link_libraries(re-shell-settings-tests PRIVATE darkreign-engine darkreign-instant-objects
+        darkreign-editor-objects)
+    add_test(NAME re-shell-settings-tests COMMAND re-shell-settings-tests "${campaign_test_exe}"
+        "${CMAKE_CURRENT_BINARY_DIR}/re-shell-settings-scratch")
 endif()
 
 add_executable(re-mp-tests tests/re_mp_tests.cpp tests/mp/recovery_cases.cpp tests/mp/loading_cases.cpp)

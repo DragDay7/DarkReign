@@ -121,7 +121,6 @@ struct SdlState {
     bool borderless_fullscreen = false;
     int display_index = -1;
     int preferred_scale = 1;
-    int display_scale = 1;
     sdl_video::ScalingFilter scaling_filter = sdl_video::ScalingFilter::Off;
     sdl_video::DisplaySettings windowed_settings;
     std::atomic<bool> mouse_released{false};
@@ -413,12 +412,8 @@ void update_cursor_visibility(bool focused) {
     SDL_ShowCursor(show_system_cursor ? SDL_ENABLE : SDL_DISABLE);
 }
 
-std::pair<int, int> gameplay_frame_size_for_drawable(int drawable_w, int drawable_h) noexcept {
-    const int scale = g_sdl.display_scale;
-    return {
-        (std::max)(640, drawable_w / scale),
-        (std::max)(480, drawable_h / scale),
-    };
+sdl_video::Resolution gameplay_frame_size_for_drawable(int drawable_w, int drawable_h) noexcept {
+    return sdl_video::GameplayFrameSize({drawable_w, drawable_h}, g_sdl.preferred_scale);
 }
 
 bool update_window_rect_locked() {
@@ -637,7 +632,7 @@ DisplaySettings current_display_settings() {
     SDL_GetWindowSize(g_sdl.window, &result.resolution.width, &result.resolution.height);
     result.screen = window_display();
     result.mode = window_mode();
-    result.scale = g_sdl.display_scale;
+    result.scale = g_sdl.preferred_scale;
     result.filter = g_sdl.scaling_filter;
     return result;
 }
@@ -670,8 +665,6 @@ void fit_window_to_display(bool contain_position, bool center_position = false) 
             if (inside != position) SDL_SetWindowPosition(g_sdl.window, inside.x, inside.y);
         }
     }
-    const auto capacity = actual.mode == DisplayMode::Fullscreen ? fitted : limit;
-    g_sdl.display_scale = sdl_video::FitScale(g_sdl.preferred_scale, capacity);
 }
 
 void queue_gameplay_resize() {
@@ -1432,16 +1425,14 @@ bool ApplyDisplaySettings(DisplaySettings settings) {
     if (applied) {
         if (previous.mode != DisplayMode::Fullscreen && settings.mode == DisplayMode::Fullscreen)
             g_sdl.windowed_settings = previous;
-        const auto actual = current_display_settings();
-        g_sdl.preferred_scale = FitScale(settings.scale, actual.resolution);
+        g_sdl.preferred_scale = std::clamp(settings.scale, auto_scale, max_scale);
     } else {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Could not apply display settings: %s",
                     error.empty() ? SDL_GetError() : error.c_str());
         if (changed) set_display(previous, current_display_settings());
     }
     g_sdl.borderless_fullscreen = window_mode() == DisplayMode::Fullscreen;
-    const bool center = applied && (geometry_changed || previous.scale != g_sdl.preferred_scale);
-    fit_window_to_display(true, center);
+    fit_window_to_display(true, applied && geometry_changed);
     if (g_sdl.borderless_fullscreen) recapture_mouse();
     queue_gameplay_resize();
     present_locked(false);
@@ -1457,6 +1448,7 @@ void Video_ToggleFullscreen() {
     if (current.mode == DisplayMode::Fullscreen) {
         next = g_sdl.windowed_settings;
         next.screen = current.screen;
+        next.scale = current.scale;
         next.filter = current.filter;
     } else {
         SDL_DisplayMode desktop{};

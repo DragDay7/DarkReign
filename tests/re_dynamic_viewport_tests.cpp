@@ -1141,13 +1141,15 @@ bool CheckScaledFramebuffer() {
     Video_SetDynamicGameplayMode(true);
     Backbuf_SyncToVideo();
     REQUIRE(Video_DynamicGameplayMode());
-    REQUIRE(bitmap->width == (std::max)(640, dw / 2) && bitmap->height == (std::max)(480, dh / 2));
+    const auto initial_frame = sdl_video::GameplayFrameSize({dw, dh}, 2);
+    REQUIRE(bitmap->width == initial_frame.width && bitmap->height == initial_frame.height);
 
     const auto apply_queued_resize = [&](int window_w, int window_h, int frame_w, int frame_h) {
         SDL_SetWindowSize(window, window_w, window_h);
         REQUIRE(Video_PumpEvents(false, nullptr));
         SDL_GL_GetDrawableSize(window, &dw, &dh);
-        REQUIRE(frame_w == (std::max)(640, dw / 2) && frame_h == (std::max)(480, dh / 2));
+        REQUIRE(sdl_video::GetDisplaySettings().scale == 2);
+        REQUIRE(dw == window_w && dh == window_h);
         int width{}, height{};
         REQUIRE(Video_PollGameplayResize(&width, &height) && width == frame_w && height == frame_h);
         REQUIRE(Video_ResizeFrame(width, height));
@@ -1156,7 +1158,7 @@ bool CheckScaledFramebuffer() {
         return true;
     };
     REQUIRE(apply_queued_resize(1400, 1000, 700, 500));
-    REQUIRE(apply_queued_resize(900, 700, 640, 480));
+    REQUIRE(apply_queued_resize(900, 700, 900, 700));
 
     static int live_calls{};
     live_calls = 0;
@@ -1175,6 +1177,24 @@ bool CheckScaledFramebuffer() {
     REQUIRE(Video_PumpEvents(false, nullptr));
     REQUIRE(live_calls == 1 && !Video_PollGameplayResize(nullptr, nullptr));
 
+    // Applying a zoom should resize only the gameplay buffer, even during play.
+    REQUIRE(GetWindowRect(hwnd, &outer));
+    auto display = sdl_video::GetDisplaySettings();
+    for (const int zoom : {1, sdl_video::auto_scale}) {
+        display.scale = zoom;
+        REQUIRE(sdl_video::ApplyDisplaySettings(display) && Video_PumpEvents(false, nullptr));
+        RECT after{};
+        REQUIRE(GetWindowRect(hwnd, &after) && EqualRect(&outer, &after));
+        REQUIRE(live_calls == 1 && sdl_video::GetDisplaySettings() == display);
+        int w{}, h{};
+        REQUIRE(Video_PollGameplayResize(&w, &h));
+        const int expected = zoom == 1 ? 1 : 2;
+        REQUIRE(w == dw / expected && h == dh / expected);
+        REQUIRE(Video_ResizeFrame(w, h));
+        Backbuf_SyncToVideo();
+        REQUIRE(bitmap->width == w && bitmap->height == h);
+    }
+
     Video_SetDynamicGameplayMode(false);
     Backbuf_SyncToVideo();
     REQUIRE(!Video_DynamicGameplayMode() && !Video_PollGameplayResize(nullptr, nullptr));
@@ -1189,6 +1209,12 @@ bool CheckDisplayBounds() {
     constexpr auto small = FitResolution({2560, 1920}, {1280, 1000});
     static_assert(small == Resolution{1280, 960});
     static_assert(FitScale(4, small) == 2);
+    static_assert(GameplayFrameSize({1920, 1080}, 1) == Resolution{1920, 1080});
+    static_assert(GameplayFrameSize({1920, 1080}, auto_scale) == Resolution{960, 540});
+    static_assert(GameplayFrameSize({1920, 959}, 2) == Resolution{1920, 959});
+    static_assert(GameplayFrameSize({1279, 960}, 2) == Resolution{1279, 960});
+    static_assert(GameplayFrameSize({1280, 960}, 2) == Resolution{640, 480});
+    static_assert(GameplayFrameSize({3840, 2160}, auto_scale) == Resolution{960, 540});
     static_assert(FitPosition({-400, 900}, {-1280, 40}, {1280, 1000}, small) == Position{-1280, 80});
     static_assert(FitPosition({-800, 100}, {-1280, 40}, {1280, 1000}, {640, 480}) == Position{-800, 100});
     static_assert(CenterPosition({-1280, 40}, {1280, 1000}, {640, 480}) == Position{-960, 300});
@@ -1217,12 +1243,17 @@ bool CheckDisplayBounds() {
     };
     const auto check_scale_only = [&] {
         auto scale_only = GetDisplaySettings();
-        if (scale_only.scale == 1) return true;
         REQUIRE(move_to_corner());
-        REQUIRE(!centered_on(info.rcWork));
-        scale_only.scale = 1;
-        REQUIRE(ApplyDisplaySettings(scale_only) && Video_PumpEvents(false, nullptr));
-        REQUIRE(GetDisplaySettings() == scale_only && centered_on(info.rcWork));
+        RECT before{}, after{};
+        REQUIRE(GetWindowRect(hwnd, &before));
+        for (const int zoom : {1, 2, 3, 4, auto_scale, 1}) {
+            scale_only.scale = zoom;
+            REQUIRE(ApplyDisplaySettings(scale_only) && Video_PumpEvents(false, nullptr));
+            REQUIRE(GetDisplaySettings() == scale_only);
+            REQUIRE(GetWindowRect(hwnd, &after) && EqualRect(&before, &after));
+            REQUIRE(after.left >= info.rcWork.left && after.top >= info.rcWork.top &&
+                    after.right <= info.rcWork.right && after.bottom <= info.rcWork.bottom);
+        }
         return true;
     };
 
@@ -1242,7 +1273,7 @@ bool CheckDisplayBounds() {
     REQUIRE(centered_on(info.rcWork));
     const auto actual = GetDisplaySettings();
     REQUIRE(actual.screen == initial.screen);
-    REQUIRE(actual.scale == FitScale(requested.scale, actual.resolution));
+    REQUIRE(actual.scale == requested.scale);
     REQUIRE(check_scale_only());
 
     if (screens.size() > 1) {
@@ -1261,7 +1292,7 @@ bool CheckDisplayBounds() {
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
         REQUIRE(Video_PumpEvents(false, nullptr));
         REQUIRE(GetDisplaySettings().screen == next_screen && inside_target());
-        REQUIRE(GetDisplaySettings().scale <= FitScale(4, {target.w, target.h}));
+        REQUIRE(GetDisplaySettings().scale == 1);
 
         SDL_Event shortcut{};
         shortcut.type = SDL_KEYDOWN;
@@ -1301,6 +1332,9 @@ bool CheckDisplayBounds() {
     }
     Video_ToggleFullscreen();
     REQUIRE(GetDisplaySettings().mode == DisplayMode::Fullscreen);
+    auto zoomed = GetDisplaySettings();
+    zoomed.scale = auto_scale;
+    REQUIRE(ApplyDisplaySettings(zoomed) && GetDisplaySettings() == zoomed);
     if (screens.size() > 1) {
         auto fullscreen = GetDisplaySettings();
         fullscreen.screen = (initial.screen + 1) % static_cast<int>(screens.size());
@@ -1311,6 +1345,12 @@ bool CheckDisplayBounds() {
     }
     Video_ToggleFullscreen();
     REQUIRE(GetDisplaySettings().mode == DisplayMode::Borderless);
+    REQUIRE(GetDisplaySettings().scale == auto_scale);
+    SDL_Rect restored{};
+    REQUIRE(SDL_GetDisplayUsableBounds(GetDisplaySettings().screen, &restored) == 0);
+    REQUIRE(GetWindowRect(hwnd, &outer));
+    REQUIRE(outer.left >= restored.x && outer.top >= restored.y &&
+            outer.right <= restored.x + restored.w && outer.bottom <= restored.y + restored.h);
     return true;
 }
 
