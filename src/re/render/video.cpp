@@ -90,6 +90,16 @@ constexpr int kUnsupportedModeError = static_cast<int>(0x88760140U);
 constexpr int kSmackerPixelFormatRgb565 = 0x235;
 constexpr Uint64 kUnsyncedFrameIntervalMs = 16;
 
+#ifdef _WIN32
+struct ScaleDrag {
+    RECT origin{};
+    RECT work{};
+    sdl_video::Resolution client{};
+    sdl_video::Resolution frame{};
+    int preference{};
+};
+#endif
+
 struct SdlState {
     std::mutex mutex;
     SDL_Window* window = nullptr;
@@ -97,6 +107,7 @@ struct SdlState {
     HWND hwnd = nullptr;
 #ifdef _WIN32
     WNDPROC window_proc = nullptr;
+    ScaleDrag scale_drag;
     bool title_drag_active = false;
     POINT title_drag_offset{};
     POINT title_drag_origin{};
@@ -730,10 +741,80 @@ void move_title_bar_window(HWND window, LONG x, LONG y) {
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
 }
 
+bool snap_scale_drag(HWND window, WPARAM edge, RECT& proposed) {
+    auto& drag = g_sdl.scale_drag;
+    if (!drag.frame.width) {
+        MONITORINFO monitor{sizeof(MONITORINFO)};
+        RECT client{};
+        if (window_mode() != DisplayMode::Windowed || IsZoomed(window) ||
+            !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) ||
+            !GetWindowRect(window, &drag.origin) || !GetClientRect(window, &client)) return false;
+        drag.work = monitor.rcWork;
+        drag.client = {client.right, client.bottom};
+        drag.preference = g_sdl.preferred_scale;
+        // Freeze the logical view for the entire drag, including nonstandard gameplay sizes.
+        drag.frame = g_sdl.dynamic_gameplay_mode
+            ? gameplay_frame_size_for_drawable(client.right, client.bottom) : Resolution{640, 480};
+    }
+
+    const auto& start = drag.origin;
+    const auto& work = drag.work;
+    const int border_w = start.right - start.left - drag.client.width;
+    const int border_h = start.bottom - start.top - drag.client.height;
+    const auto [fw, fh] = drag.frame;
+    const int max_zoom = std::min<int>({sdl_video::max_scale, (work.right - work.left - border_w) / fw,
+                                       (work.bottom - work.top - border_h) / fh});
+    if (max_zoom < 1) return false;
+
+    const bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
+    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_TOPRIGHT || edge == WMSZ_BOTTOMRIGHT;
+    const bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+    const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
+    const int w = proposed.right - proposed.left - border_w;
+    const int h = proposed.bottom - proposed.top - border_h;
+    // At a corner, use the axis dragged farthest relative to one zoom step.
+    const bool horizontal = (left || right) && (!(top || bottom) ||
+        std::abs(w - drag.client.width) * fh >= std::abs(h - drag.client.height) * fw);
+    const int zoom = std::clamp(horizontal ? (w + fw / 2) / fw : (h + fh / 2) / fh, 1, max_zoom);
+    const int width = fw * zoom + border_w;
+    const int height = fh * zoom + border_h;
+    // Anchor the opposite edge or corner, shifting only as needed to clear the taskbar.
+    const LONG x = left ? start.right - width : right ? start.left : start.left + (start.right - start.left - width) / 2;
+    const LONG y = top ? start.bottom - height : bottom ? start.top : start.top + (start.bottom - start.top - height) / 2;
+    proposed.left = std::clamp(x, work.left, work.right - width);
+    proposed.top = std::clamp(y, work.top, work.bottom - height);
+    proposed.right = proposed.left + width;
+    proposed.bottom = proposed.top + height;
+    return true;
+}
+
 LRESULT CALLBACK video_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+    case WM_ENTERSIZEMOVE:
+    case WM_EXITSIZEMOVE:
+        g_sdl.scale_drag = {};
+        break;
+    case WM_SIZING:
+        if (GetKeyState(VK_CONTROL) < 0 && snap_scale_drag(window, wparam, *reinterpret_cast<RECT*>(lparam)))
+            return TRUE;
+        g_sdl.scale_drag = {};
+        break;
     case WM_SIZE: {
         const LRESULT result = CallWindowProcW(g_sdl.window_proc, window, message, wparam, lparam);
+        const auto& drag = g_sdl.scale_drag;
+        if (drag.frame.width && wparam == SIZE_RESTORED && !g_sdl.in_live_resize) {
+            // Commit only a size Windows actually applied. Escape restores the original preference.
+            const Resolution size{LOWORD(lparam), HIWORD(lparam)};
+            const int zoom = size.width / drag.frame.width;
+            if (size == drag.client) g_sdl.preferred_scale = drag.preference;
+            else if (zoom >= 1 && zoom <= sdl_video::max_scale &&
+                     size == Resolution{drag.frame.width * zoom, drag.frame.height * zoom})
+                g_sdl.preferred_scale = zoom;
+            // The logical frame is unchanged, so the usual resize callback won't redraw it.
+            const LiveResizeGuard guard;
+            std::lock_guard<std::mutex> lock(g_sdl.mutex);
+            present_locked(false);
+        }
         if (wparam != SIZE_MINIMIZED && g_sdl.dynamic_gameplay_mode &&
             g_sdl.live_resize_callback && !g_sdl.in_live_resize) {
             int dw{}, dh{};
@@ -959,6 +1040,7 @@ void destroy_window_locked() {
     g_sdl.startup_present_failed = false;
     if (g_sdl.window) {
 #ifdef _WIN32
+        g_sdl.scale_drag = {};
         if (g_sdl.window_proc) {
             SetWindowLongPtrW(g_sdl.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_sdl.window_proc));
             g_sdl.window_proc = nullptr;

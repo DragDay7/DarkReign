@@ -108,6 +108,9 @@ void test_layout(const std::string& archive) {
     for (const auto tab : {Tab::Gameplay, Tab::Audio, Tab::Display}) {
         const auto layout = layout_panel(tab);
         if (tab == Tab::Display) CHECK(layout.rows[scale_row].hint_height == hint_height);
+#ifdef _WIN32
+        if (tab == Tab::Display) CHECK(layout.rows[resolution_row].hint_height == hint_height);
+#endif
         CHECK(layout.rows.front().top > panel_top);
         CHECK(layout.status_center + status_height - status_height / 2 < panel_bottom);
         CHECK(layout.rows[row_count(tab) - 1].bottom() < layout.status_center - status_height / 2);

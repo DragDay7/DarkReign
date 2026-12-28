@@ -1203,6 +1203,72 @@ bool CheckFramebuffer() {
     return true;
 }
 
+bool CheckScaleDrag(HWND hwnd, int frame_w, int frame_h) {
+    using namespace sdl_video;
+    RECT start{}, client{};
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    REQUIRE(GetWindowRect(hwnd, &start) && GetClientRect(hwnd, &client));
+    REQUIRE(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor));
+    const auto& work = monitor.rcWork;
+    const int border_w = start.right - start.left - client.right;
+    const int border_h = start.bottom - start.top - client.bottom;
+    const int limit = std::min<int>({max_scale, (work.right - work.left - border_w) / frame_w,
+                                     (work.bottom - work.top - border_h) / frame_h});
+    const auto before = GetDisplaySettings();
+    // Set just this test thread's modifier state, without sending global keyboard input.
+    struct Keyboard {
+        BYTE saved[256]{};
+        ~Keyboard() { SetKeyboardState(saved); }
+    } keyboard;
+    REQUIRE(GetKeyboardState(keyboard.saved));
+    const auto sizing = [&](WPARAM edge, RECT& rect, bool ctrl) {
+        BYTE keys[256]{};
+        keys[VK_CONTROL] = ctrl ? 0x80 : 0;
+        REQUIRE(SetKeyboardState(keys));
+        SendMessageW(hwnd, WM_SIZING, edge, reinterpret_cast<LPARAM>(&rect));
+        return true;
+    };
+    const auto apply = [&](const RECT& rect) {
+        return SetWindowPos(hwnd, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+    };
+    SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+    for (WPARAM edge = WMSZ_LEFT; edge <= WMSZ_BOTTOMRIGHT; ++edge) {
+        RECT large{start.left - 3000, start.top - 3000, start.right + 3000, start.bottom + 3000};
+        REQUIRE(sizing(edge, large, true));
+        REQUIRE(large.right - large.left == frame_w * limit + border_w);
+        REQUIRE(large.bottom - large.top == frame_h * limit + border_h);
+        REQUIRE(large.left >= work.left && large.top >= work.top &&
+                large.right <= work.right && large.bottom <= work.bottom);
+    }
+    REQUIRE(GetDisplaySettings() == before); // Proposals alone do not commit zoom.
+    RECT small = start;
+    small.right = start.left + frame_w + border_w + 23;
+    small.bottom = start.top + frame_h + border_h + 17;
+    REQUIRE(sizing(WMSZ_BOTTOMRIGHT, small, true));
+    REQUIRE(small.left == start.left && small.top == start.top);
+    REQUIRE(small.right - small.left == frame_w + border_w && small.bottom - small.top == frame_h + border_h);
+    REQUIRE(apply(small) && GetDisplaySettings().scale == 1);
+    RECT grow = small;
+    grow.right += 4000;
+    REQUIRE(sizing(WMSZ_RIGHT, grow, true) && apply(grow));
+    REQUIRE(GetClientRect(hwnd, &client));
+    REQUIRE(client.right == frame_w * limit && client.bottom == frame_h * limit);
+    RECT actual{};
+    REQUIRE(GetWindowRect(hwnd, &actual) && EqualRect(&actual, &grow));
+    REQUIRE(apply(start) && GetDisplaySettings() == before); // Native cancellation.
+    REQUIRE(sizing(WMSZ_BOTTOMRIGHT, small, true) && apply(small));
+    RECT normal = small;
+    normal.right += 123;
+    const auto expected = normal;
+    REQUIRE(sizing(WMSZ_RIGHT, normal, false) && EqualRect(&normal, &expected));
+    SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+    REQUIRE(Video_PumpEvents(false, nullptr));
+    REQUIRE(GetDisplaySettings().scale == 1);
+    REQUIRE(!Video_PollGameplayResize(nullptr, nullptr));
+    return true;
+}
+
 bool CheckScaledFramebuffer() {
     const struct Teardown {
         ~Teardown() {
@@ -1287,6 +1353,8 @@ bool CheckScaledFramebuffer() {
         REQUIRE(bitmap->width == w && bitmap->height == h);
     }
 
+    REQUIRE(CheckScaleDrag(hwnd, dw / 2, dh / 2));
+    REQUIRE(live_calls == 1 && bitmap->width == dw / 2 && bitmap->height == dh / 2);
     Video_SetDynamicGameplayMode(false);
     Backbuf_SyncToVideo();
     REQUIRE(!Video_DynamicGameplayMode() && !Video_PollGameplayResize(nullptr, nullptr));
@@ -1399,6 +1467,10 @@ bool CheckDisplayBounds() {
         REQUIRE(GetDisplaySettings().screen == next_screen && inside_target());
         const RECT target_work{target.x, target.y, target.x + target.w, target.y + target.h};
         REQUIRE(centered_on(target_work));
+        if (target.w >= 1280 && target.h >= 960) {
+            REQUIRE(CheckScaleDrag(hwnd, 640, 480));
+            REQUIRE(GetDisplaySettings().screen == next_screen && inside_target());
+        }
     }
 
     auto borderless = initial;
