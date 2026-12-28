@@ -62,10 +62,13 @@ inline constexpr Position CenterPosition(Position origin, Resolution area, Resol
             origin.y + std::max(0, area.height - size.height) / 2};
 }
 
+inline constexpr int auto_scale = 0;
+inline constexpr int max_scale = 4;
+
 struct DisplaySettings {
     Resolution resolution{640, 480};
     DisplayMode mode = DisplayMode::Windowed;
-    int scale = 1;
+    int scale = 1; // Preferred gameplay zoom, including auto_scale. Retained across resizes.
     int screen = 0;
     ScalingFilter filter = ScalingFilter::Off;
     bool operator==(const DisplaySettings&) const = default;
@@ -89,7 +92,20 @@ inline constexpr Resolution FitResolution(Resolution size, Resolution limit) {
 }
 
 inline constexpr int FitScale(int scale, Resolution limit) {
-    return std::clamp(scale, 1, std::clamp(std::min(limit.width / 640, limit.height / 480), 1, 4));
+    const int available = std::clamp(std::min(limit.width / 640, limit.height / 480), 1, max_scale);
+    return scale == auto_scale ? available : std::clamp(scale, 1, available);
+}
+
+inline constexpr Resolution GameplayFrameSize(Resolution drawable, int preferred_scale) {
+    const int scale = FitScale(preferred_scale, drawable);
+    return {std::max(640, drawable.width / scale), std::max(480, drawable.height / scale)};
+}
+
+inline constexpr int CycleGameScale(int preferred, Resolution size, bool forward) {
+    const int largest = FitScale(auto_scale, size);
+    // A previous choice may no longer fit after a resize.
+    if (forward) return preferred >= largest ? auto_scale : preferred + 1;
+    return preferred == auto_scale ? largest : std::min(preferred - 1, largest);
 }
 
 // Video-thread APIs. Windowed/borderless resolutions are client sizes;

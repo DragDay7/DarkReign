@@ -2,6 +2,8 @@
 
 #include <array>
 
+namespace dk::sdl_video { struct DisplaySettings; }
+
 namespace dk::shell_settings {
 
 constexpr int panel_top = 100, panel_bottom = 379;
@@ -54,5 +56,11 @@ struct PanelLayout {
 
 // Fonts must be loaded before measuring the panel.
 PanelLayout layout_panel(Tab tab);
+
+struct ZoomPreview {
+    char value[32]{};
+    char hint[96]{};
+};
+ZoomPreview zoom_preview(const sdl_video::DisplaySettings& display);
 
 } // namespace dk::shell_settings

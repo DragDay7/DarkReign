@@ -542,7 +542,7 @@ bool Textfile_LoadDisplaySettings(sdl_video::DisplaySettings& settings) {
     if (!width || !height) return false;
     settings.resolution = {width, height};
     settings.mode = static_cast<DisplayMode>(read_int(display_section, "Mode", 0, 0, static_cast<int>(DisplayMode::Fullscreen)));
-    settings.scale = read_int(display_section, "Scale", 1, 1, 4);
+    settings.scale = read_int(display_section, "Scale", 1, sdl_video::auto_scale, sdl_video::max_scale);
     settings.screen = profile_int(display_section, "Screen", 0);
     char filter_name[16];
     profile_string(display_section, "ScalingFilter", "OFF", filter_name, sizeof filter_name);

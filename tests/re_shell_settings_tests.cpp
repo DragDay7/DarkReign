@@ -2,6 +2,7 @@
 
 #include "core/dk_globals.h"
 #include "io/tftact.h"
+#include "render/video_display.h"
 #ifndef _WIN32
 #include "platform/dk_platform_posix.h"
 #endif
@@ -46,6 +47,14 @@ void test_persistence(const fs::path& cfg, const std::string& cfg_name) {
     CHECK(!enhanced_visuals);
     seed(nullptr);
     reload(false);
+    sdl_video::DisplaySettings display;
+    CHECK(Textfile_LoadDisplaySettings(display) && display.scale == 1);
+    for (const int zoom : {sdl_video::auto_scale, 1, 2, 3, 4}) {
+        display.scale = zoom;
+        CHECK(Textfile_SaveDisplaySettings(display));
+        sdl_video::DisplaySettings restored;
+        CHECK(Textfile_LoadDisplaySettings(restored) && restored == display);
+    }
     for (const bool enabled : {true, false}) {
         enhanced_visuals = enabled;
         CHECK(Textfile_SaveUserSettings());
@@ -79,10 +88,26 @@ void test_layout(const std::string& archive) {
     redwinFontSize(hint_font, "Middle-click to release the mouse in windowed mode.", nullptr, &hint_height);
     redwinFontSize(status_font, "Settings saved", nullptr, &status_height);
     CHECK(row_height > 0 && hint_height > 0 && status_height > 0);
+    const auto check_zoom = [](sdl_video::Resolution size, int scale, const char* value, const char* view) {
+        const auto preview = zoom_preview({.resolution = size, .scale = scale});
+        CHECK(std::string(preview.value) == value);
+        CHECK(std::string(preview.hint).starts_with(view));
+        int width{};
+        redwinFontSize(hint_font, preview.hint, &width, nullptr);
+        CHECK(width > 0 && width <= 408);
+        redwinFontSize(row_font, preview.value, &width, nullptr);
+        CHECK(width > 0 && width <= 155);
+    };
+    check_zoom({1280, 720}, 1, "1x", "1280 x 720 view. 2x needs");
+    check_zoom({1920, 1080}, 2, "2x", "960 x 540 view.");
+    check_zoom({1920, 1080}, 4, "2x (4x set)", "960 x 540 view.");
+    check_zoom({3840, 2160}, sdl_video::auto_scale, "Auto (4x)", "960 x 540 view.");
+    check_zoom({32768, 32768}, 1, "1x", "32768 x 32768 view.");
 
     CHECK(row_count(Tab::Display) == 7);
     for (const auto tab : {Tab::Gameplay, Tab::Audio, Tab::Display}) {
         const auto layout = layout_panel(tab);
+        if (tab == Tab::Display) CHECK(layout.rows[scale_row].hint_height == hint_height);
         CHECK(layout.rows.front().top > panel_top);
         CHECK(layout.status_center + status_height - status_height / 2 < panel_bottom);
         CHECK(layout.rows[row_count(tab) - 1].bottom() < layout.status_center - status_height / 2);
@@ -117,6 +142,13 @@ void test_layout(const std::string& archive) {
 } // namespace
 
 int main(int argc, char** argv) {
+    using namespace dk::sdl_video;
+    static_assert(CycleGameScale(1, {1280, 720}, true) == auto_scale);
+    static_assert(CycleGameScale(auto_scale, {1280, 720}, false) == 1);
+    static_assert(CycleGameScale(auto_scale, {1920, 1080}, true) == 1);
+    static_assert(CycleGameScale(1, {1920, 1080}, true) == 2);
+    static_assert(CycleGameScale(2, {1920, 1080}, true) == auto_scale);
+    static_assert(CycleGameScale(4, {1920, 1080}, false) == 2);
     if (argc != 3 || !LoadTestOriginalData(argv[1])) return 1;
     const auto assets = fs::absolute(argv[1]).parent_path();
     const auto scratch = fs::absolute(argv[2]);

@@ -69,6 +69,7 @@ constexpr const char* gameplay_hints[gameplay_rows]{
 };
 
 const char* row_hint(Tab tab, int row) {
+    if (tab == Tab::Display && row == scale_row) return "Game view";
     return tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
 }
 
@@ -79,6 +80,26 @@ int font_height(int font, const char* text) {
 }
 
 } // namespace
+
+shell_settings::ZoomPreview shell_settings::zoom_preview(const DisplaySettings& display) {
+    ZoomPreview preview;
+    const int zoom = sdl_video::FitScale(display.scale, display.resolution);
+    const auto frame = sdl_video::GameplayFrameSize(display.resolution, display.scale);
+    const char* explanation = "Higher zoom enlarges units and HUD.";
+    if (display.scale == sdl_video::auto_scale) {
+        std::snprintf(preview.value, sizeof preview.value, "Auto (%dx)", zoom);
+        explanation = "Auto uses the largest zoom that fits.";
+    } else if (display.scale != zoom) {
+        std::snprintf(preview.value, sizeof preview.value, "%dx (%dx set)", zoom, display.scale);
+        explanation = "Saved zoom returns when it fits.";
+    } else {
+        std::snprintf(preview.value, sizeof preview.value, "%dx", zoom);
+        if (sdl_video::FitScale(2, display.resolution) == 1)
+            explanation = "2x needs at least 1280 x 960.";
+    }
+    std::snprintf(preview.hint, sizeof preview.hint, "%d x %d view. %s", frame.width, frame.height, explanation);
+    return preview;
+}
 
 shell_settings::PanelLayout shell_settings::layout_panel(Tab tab) {
     constexpr int row_gap = 12, status_gap = 10, panel_margin = 4;
@@ -126,6 +147,7 @@ struct Settings {
     bool enhanced_visuals = false;
     Tab tab = Tab::Gameplay;
     bool display_dirty = false;
+    bool geometry_dirty = false;
     bool keyboard_focus = false;
     int focus_row = 0;
     int drag_row = -1;
@@ -142,6 +164,17 @@ struct Settings {
     REDWIN_WINDOW* footer_buttons[3]{};
 
     int row_count() const { return shell_settings::row_count(tab); }
+
+    void refresh_display() {
+        if (geometry_dirty) return;
+        auto current = sdl_video::GetDisplaySettings();
+        // A resize, monitor move or Alt+Enter can happen between editing zoom and Apply.
+        if (display_dirty) {
+            current.scale = display.scale;
+            current.filter = display.filter;
+        }
+        display = current;
+    }
 
     int& volume(int row) { return row == 0 ? effects : music; }
 };
@@ -246,7 +279,7 @@ void open_resolution_dropdown() {
 void select_resolution(Resolution chosen) {
     const auto saved = settings.display;
     settings.display.resolution = chosen;
-    settings.display.scale = sdl_video::FitScale(settings.display.scale, chosen);
+    settings.geometry_dirty |= settings.display != saved;
     settings.display_dirty |= settings.display != saved;
     settings.status = nullptr;
     close_resolution_dropdown();
@@ -414,23 +447,15 @@ void step_row(int row, int direction) {
         }
         break;
     }
-    case scale_row: {
-        const int next_scale = std::clamp(display.scale + direction, 1, 4);
-        if (next_scale > sdl_video::FitScale(next_scale, display.resolution)) {
-            const auto choices = sdl_video::GetResolutions(display.screen, display.mode);
-            const auto fitting = std::find_if(choices.begin(), choices.end(), [&](Resolution candidate) {
-                return sdl_video::FitScale(next_scale, candidate) == next_scale;
-            });
-            if (fitting != choices.end()) display.resolution = *fitting;
-        }
-        display.scale = next_scale;
+    case scale_row:
+        display.scale = sdl_video::CycleGameScale(display.scale, display.resolution, direction > 0);
         break;
-    }
     case filter_row:
         display.filter = sdl_video::CycleScalingFilter(display.filter, direction > 0);
         break;
     }
-    display.scale = sdl_video::FitScale(display.scale, display.resolution);
+    settings.geometry_dirty |= display.resolution != saved.resolution || display.screen != saved.screen ||
+                               display.mode != saved.mode;
     settings.display_dirty |= display != saved;
 }
 
@@ -445,12 +470,14 @@ void set_slider(int x) {
 
 void apply_settings() {
     close_resolution_dropdown();
+    settings.refresh_display();
     if (settings.display_dirty && !sdl_video::ApplyDisplaySettings(settings.display)) {
         settings.status = "Could not apply display settings";
         return;
     }
     const bool adjusted = settings.display_dirty && settings.display != sdl_video::GetDisplaySettings();
     settings.display = sdl_video::GetDisplaySettings();
+    settings.geometry_dirty = false;
     Tactics_SetGameSpeed(settings.speed);
     tactics_settings.scroll_speed = static_cast<std::uint16_t>(settings.scroll);
     mouse_edge_scroll = settings.edge_scroll;
@@ -653,7 +680,8 @@ void draw_slider(int y, SliderSetting range, const ControlColors& colors) {
     }
 }
 
-void draw_row(int row, const char* label, const char* value, const ControlColors& colors) {
+void draw_row(int row, const char* label, const char* value, const ControlColors& colors,
+              const char* hint = nullptr) {
     constexpr int left = 103, right = 537;
     const auto& box = settings.layout.rows[row];
     const int top = box.control_top();
@@ -684,7 +712,8 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
     } else {
         centered(row_font, value_x, top + control_height / 2, value);
     }
-    if (const char* hint = row_hint(settings.tab, row))
+    if (!hint) hint = row_hint(settings.tab, row);
+    if (hint)
         redwinFontDraw(hint_font, row_label_x, box.top + box.height + hint_gap, hint);
 }
 
@@ -702,7 +731,7 @@ void draw_settings() {
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
     constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE", "RUN IN BACKGROUND"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
-    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER",
+    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "GAME ZOOM", "SCALING FILTER",
                                        "BRIGHTNESS", "ENHANCED VISUALS"};
     for (int row = 0; row < settings.row_count(); ++row) {
         char value[64]{};
@@ -743,7 +772,9 @@ void draw_settings() {
                 std::snprintf(value, sizeof value, "Screen unavailable");
             }
         } else if (row == scale_row) {
-            std::snprintf(value, sizeof value, "%dx", choice.scale);
+            const auto preview = zoom_preview(choice);
+            draw_row(row, display[row], preview.value, colors, preview.hint);
+            continue;
         } else if (row == brightness_row) {
             std::snprintf(value, sizeof value, "%d / %d", settings.brightness, max_brightness);
         } else if (row == enhanced_visuals_row) {
@@ -813,7 +844,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         close_resolution_dropdown();
         break;
     case 0x10:
-        if (!settings.display_dirty) settings.display = sdl_video::GetDisplaySettings();
+        settings.refresh_display();
         draw_settings();
         return redwinProcDefault(window, message, a, b, c, d);
     case 0x20:
@@ -905,6 +936,7 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
             settings.display = {};
             settings.display.screen = sdl_video::GetDisplaySettings().screen;
             settings.display_dirty = true;
+            settings.geometry_dirty = true;
             settings.status = "Defaults staged - select Apply";
             break;
         case apply: apply_settings(); break;

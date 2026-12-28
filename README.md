@@ -32,8 +32,9 @@ No commercial game assets, maps, audio, or original binaries are included in thi
 
 All user preferences are configured from **Game Settings** in the main menu and saved to `TACTICS.CFG`.
 
-- **Display:** Choose **Resolution**, **Display Mode** (Windowed / Borderless / Fullscreen), **Screen**, **Scale** (`1x`–`4x`), and **Scaling Filter** (**OFF**, **2xSaI**, **2xBRZ**, **HQ4x**).
-  - Gameplay resolution adapts to the drawable size at the chosen pixel scale; menus and movies render at 640×480 and scale to fit.
+- **Display:** Choose **Resolution**, **Display Mode** (Windowed / Borderless / Fullscreen), **Screen**, **Game Zoom**, and **Scaling Filter** (**OFF**, **2xSaI**, **2xBRZ**, **HQ4x**).
+  - **Resolution** sets the window or fullscreen size. **Game Zoom** enlarges units and the in-game interface within that size. At 1920×1080, `1x` shows a 1920×1080 game view and `2x` shows 960×540. Menus and movies still scale to fit from 640×480.
+  - Pick a whole-number zoom (`1x`–`4x`, as space allows) or **Auto** for the largest that fits a 640×480 view. If the window shrinks, the game temporarily reduces zoom and restores your choice when it fits again.
   - **Enhanced Visuals** defaults to **OFF**. Turn it on for smoother motion, weather, vehicle tracks, water spray and combat lighting. Welding sparks and a rising sweep mark construction and upgrades. Medics, mechanics, boost units and freighters each have distinct effects.
   - With **Enhanced Visuals** on, arrows at the edge of the map view point to your forces taking fire offscreen. Pan to the hit to clear an arrow. A glint travels up the power bar, and bubbles rise through stored water. The white line marks demand. Yellow and red warn of power shortages.
   - Wind lifts sand and snow, leaves tumble from jungle trees and small ripples spread across open water. Shock Waves split the ground and throw up debris. Temporal Rift lightning can strike units and buildings caught in the vortex. When an HQ falls, a ball of energy rises from the ruins, stretches into a beam and expands into a fireball.
