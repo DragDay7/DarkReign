@@ -742,11 +742,11 @@ void reset_scale_drag() {
 
 // SDL2 notifies us after the compositor resizes the window. Keep the logical
 // frame frozen while the pointer is moving, then request one snapped size.
-bool settle_scale_drag(bool resized, bool resize_ctrl, bool ctrl_down, bool cancel) {
+bool settle_scale_drag(bool resized, bool resize_ctrl, bool ctrl_down) {
     constexpr Uint64 quiet_ms = 80;
     auto& drag = g_sdl.scale_drag;
     const auto flags = SDL_GetWindowFlags(g_sdl.window);
-    if (cancel || !(flags & SDL_WINDOW_RESIZABLE) ||
+    if (!(flags & SDL_WINDOW_RESIZABLE) ||
         (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
         reset_scale_drag();
         return false;
@@ -1711,7 +1711,7 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
     bool toggle_fullscreen = false;
     int move_screen = 0;
 #if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
-    bool resized = false, resize_ctrl = false, cancel_scale_drag = false;
+    bool resized = false, resize_ctrl = false;
     bool ctrl_down = (SDL_GetModState() & KMOD_CTRL) != 0;
 #endif
     const auto window_id = SDL_GetWindowID(g_sdl.window);
@@ -1762,9 +1762,6 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
             case SDL_WINDOWEVENT_MINIMIZED:
                 g_sdl.recapture_button = 0;
                 update_cursor_visibility(false);
-#if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
-                cancel_scale_drag = true;
-#endif
 #ifdef DARKREIGN_PORTMASTER
                 controller_mapping.reset();
                 camera_intent = {};
@@ -1925,7 +1922,7 @@ bool Video_PumpEvents(bool wait_for_focus, void (*on_focus_change)(bool focused)
         bool freeze_frame = false;
 #if !defined(_WIN32) && !defined(DARKREIGN_PORTMASTER)
         const LiveResizeGuard snap_guard;
-        freeze_frame = settle_scale_drag(resized, resize_ctrl, ctrl_down, cancel_scale_drag);
+        freeze_frame = settle_scale_drag(resized, resize_ctrl, ctrl_down);
 #endif
         const bool snap_finished = snap_pending && !freeze_frame;
         if (geometry_changed || snap_finished) {
