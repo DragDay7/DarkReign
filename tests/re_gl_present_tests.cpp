@@ -487,6 +487,16 @@ bool CombatOverlayReadback(Presenter& context, int drawable_height) {
     REQUIRE(draw(c));
     REQUIRE(at(c, 20, 58) == at(a, 20, 58) && at(c, 21, 58) == at(b, 21, 58) &&
             at(c, 22, 58) == at(b, 22, 58));
+    // A tower beam clears the roof, with aircraft, HUD and fog still in front.
+    auto raised = std::to_array(cone);
+    for (auto& vertex : raised) vertex.sprite_depth = 211.f;
+    const TrailRibbon sweep{raised, true, true};
+    overlay.headlights = {&sweep, 1};
+    mask[58 * clip.w + 22] = 210;
+    REQUIRE(draw(c));
+    REQUIRE(at(c, 20, 58) == at(b, 20, 58) && at(c, 22, 58) == at(a, 22, 58));
+    REQUIRE(at(c, 18, 58) == at(a, 18, 58) && at(c, 32, 58) == at(a, 32, 58));
+    mask[58 * clip.w + 22] = 214;
     overlay.headlights = {};
     LightQuad brake{21.5f, 58.5f, 4.f, 1.f, .1f, 0.f, .95f, true, 0.f, true};
     brake.sprite_depth = 213.f;

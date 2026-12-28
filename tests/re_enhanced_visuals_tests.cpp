@@ -1544,6 +1544,7 @@ void check_battlefield_effects() {
     const auto idle = lamps.vertices.front();
     CHECK(idle.x > cx && idle.y < cy && lamps.vertices[20].y > cy && idle.r > idle.b);
     CHECK(lamps.vertices[6].alpha == 0.f && lamps.vertices[6].x > idle.x);
+    CHECK(lamps.vertices[6].sprite_depth == video_gl::foundation_depth);
     // Cover one lamp with a foreground sprite. Transparent runs must leave
     // the other lamp intact. Drawing the same roof behind the hull restores both.
     const int lamp_x = static_cast<int>(idle.x), lamp_y = static_cast<int>(idle.y);
@@ -1676,7 +1677,26 @@ void check_battlefield_effects() {
     CHECK(mast.b > mast.r && mast.y < cy && pool.y > cy && pool.alpha == 0.f);
     CHECK(overlay.battlefield.size() == 4 && overlay.battlefield[1].radius_y < overlay.battlefield[1].radius);
     CHECK(std::abs(overlay.battlefield[1].x - pool.x) < .001f);
-    CHECK(overlay.battlefield[1].sprite_depth == 255.f && overlay.battlefield[2].sprite_depth == 255.f);
+    CHECK(pool.sprite_depth == 0.f && overlay.battlefield[1].sprite_depth == 0.f &&
+          overlay.battlefield[2].sprite_depth == 0.f);
+    // A neighbouring roof crosses the projected beam. An aircraft crossing
+    // the mast hides just that pixel, without extinguishing the rest.
+    DISPLAY_ELEMENT roof{}, plane{};
+    roof.flags = 3U << 25;
+    plane.flags = 5U << 25;
+    const int roof_x = static_cast<int>((mast.x + pool.x) * .5f);
+    const int roof_y = static_cast<int>((mast.y + pool.y) * .5f);
+    visuals::begin_sprites(bitmap, clip, 0);
+    visuals::record_sprite(&roof, roof_x, roof_y, solid, 1, 1);
+    visuals::record_sprite(&plane, static_cast<int>(mast.x), static_cast<int>(mast.y), solid, 1, 1);
+    overlay = capture(130.);
+    CHECK(overlay.headlights.size() == 1 && overlay.headlights[0].vertices.size() == 18);
+    CHECK(overlay.mask[roof_y * side + roof_x] == first_actor_depth &&
+          first_actor_depth >= overlay.airborne_depth);
+    CHECK(overlay.mask[static_cast<int>(mast.y) * side + static_cast<int>(mast.x)] < overlay.airborne_depth);
+    const auto above_roofs = [&](const auto& effect) { return effect.sprite_depth == overlay.airborne_depth; };
+    CHECK(std::ranges::all_of(overlay.headlights[0].vertices, above_roofs));
+    CHECK(overlay.battlefield.size() == 4 && std::ranges::all_of(overlay.battlefield, above_roofs));
     overlay = capture(132.);
     CHECK(overlay.headlights.size() == 1 && overlay.headlights[0].vertices[0].x == mast.x &&
           std::abs(overlay.headlights[0].vertices[6].x - pool.x) > .1f);
@@ -1780,6 +1800,7 @@ void check_battlefield_effects() {
           overlay.mask[48 * side + 86] == video_gl::foundation_depth && overlay.mask[48 * side + 87] == first_actor_depth);
     CHECK(overlay.mask[48 * side + 87] >= overlay.airborne_depth &&
           overlay.mask[48 * side + 88] < overlay.airborne_depth);
+    CHECK(std::ranges::all_of(overlay.battlefield.first(4), above_roofs));
     CHECK(std::ranges::all_of(overlay.battlefield.subspan(4), [](const auto& light) {
         return light.sprite_depth == video_gl::foundation_depth;
     }));

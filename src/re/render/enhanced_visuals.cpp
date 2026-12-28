@@ -2243,17 +2243,16 @@ struct ActorLighting {
     video_gl::TrailRibbon headlights{};
 
     void cone(std::size_t& count, Point origin, Point forward, float reach, float intensity, bool searchlight,
-              float depth = 0.f) {
-        if (depth && sprite_coverage.covered(origin, depth)) return;
+              float depth) {
+        if (!searchlight && depth && sprite_coverage.covered(origin, depth)) return;
         const Point normal{-forward.y, forward.x};
         const Tint color = searchlight ? Tint{.62f, .84f, 1.f} : Tint{1.f, .87f, .61f};
         for (const float edge : {-1.f, 1.f}) {
             const auto section = [&](float distance, float width, float alpha) {
                 const float x = origin.x + forward.x * distance, y = origin.y + forward.y * distance;
-                // The lamp belongs to the emitter. The projected part of the
-                // beam belongs to the ground, including when another unit
-                // crosses it earlier in the display list.
-                const float layer = distance > 2.f ? video_gl::foundation_depth : depth;
+                // Only vehicle headlights fall to ground level. A mast's beam
+                // stays above roofs for its full length, even at the far end.
+                const float layer = !searchlight && distance > 2.f ? video_gl::foundation_depth : depth;
                 const video_gl::TrailVertex first{x, y, 0.f, 0.f, color[0], color[1], color[2], alpha * intensity, 0.f, layer};
                 if (distance == 0.f && count) {
                     beams[count] = beams[count - 1];
@@ -2295,7 +2294,7 @@ struct ActorLighting {
     }
 
     void searchlight(std::size_t& count, BattlefieldLights& lights, const BUILDING& base,
-                     const SpriteBounds& bounds, Point lamp, int side, float night, double seconds) {
+                     const SpriteBounds& bounds, Point lamp, int side, float night, double seconds, float depth) {
         const auto [center, w, h] = bounds;
         if (!visible(lamp.x, lamp.y, lights.viewer)) return;
         const double phase = weather_sample(static_cast<unsigned>(base.id)) * 6.28 + side * .84;
@@ -2307,15 +2306,16 @@ struct ActorLighting {
         const float length = std::sqrt(dx * dx + dy * dy);
         if (length < 1.f) return;
         const Point origin{lamp.x - lights.view.x, lamp.y - lights.view.y};
-        cone(count, origin, {dx / length, dy / length}, length, night, true);
-        lights.add(lamp, 6.f, {.60f, .83f, 1.f}, .55f * night);
+        // Let aircraft hide only the pixels they cross, never the entire sweep.
+        cone(count, origin, {dx / length, dy / length}, length, night, true, depth);
+        lights.add(lamp, 6.f, {.60f, .83f, 1.f}, .55f * night, 0.f, depth);
         if (visible_segment(lamp, target, lights.viewer)) {
-            lights.add(target, 23.f, {.48f, .77f, 1.f}, .23f * night, 13.f, video_gl::ground_depth);
-            lights.add(target, 14.f, {.78f, .92f, 1.f}, .16f * night, 8.f, video_gl::ground_depth);
+            lights.add(target, 23.f, {.48f, .77f, 1.f}, .23f * night, 13.f, depth);
+            lights.add(target, 14.f, {.78f, .92f, 1.f}, .16f * night, 8.f, depth);
         }
         const float blink = static_cast<float>(std::abs(std::remainder(seconds + phase, 2.4)));
         const float pulse = std::max(0.f, 1.f - blink * 4.f);
-        lights.add({lamp.x, lamp.y - 3.f}, 2.6f, {1.f, .12f, .04f}, (.14f + .86f * pulse) * night);
+        lights.add({lamp.x, lamp.y - 3.f}, 2.6f, {1.f, .12f, .04f}, (.14f + .86f * pulse) * night, 0.f, depth);
     }
 
     static bool light_bay(BattlefieldLights& lights, const BUILDING& building, const SpriteBounds& bounds,
@@ -2377,7 +2377,7 @@ struct ActorLighting {
                     if (!mount) continue;
                     if (beam_count + vertices_per_cone > searchlight_capacity * vertices_per_cone) break;
                     searchlight(beam_count, lights, *building, *bounds, mount->tip, mount->side, night,
-                                overlay.cloud_seconds);
+                                overlay.cloud_seconds, overlay.airborne_depth);
                 }
             }
             if (bay_count < BattlefieldLights::bay_capacity &&
