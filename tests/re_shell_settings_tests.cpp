@@ -67,6 +67,11 @@ void test_zoom_preview(const std::string& archive) {
     check_zoom({1920, 1080}, 4, "2x (4x set)", "960 x 540 view.");
     check_zoom({3840, 2160}, sdl_video::auto_scale, "Auto (4x)", "960 x 540 view.");
     check_zoom({32768, 32768}, 1, "1x", "32768 x 32768 view.");
+#ifdef _WIN32
+    int hint_width{}, hint_height{};
+    redwinFontSize(hint_font, shell_settings::resolution_resize_hint, &hint_width, &hint_height);
+    CHECK(hint_width > 0 && hint_width <= 408 && hint_height > 0);
+#endif
     redwinFontKill(row_font);
     redwinFontKill(hint_font);
     chunkShutdown();

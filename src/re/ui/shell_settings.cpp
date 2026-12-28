@@ -194,6 +194,9 @@ std::optional<SliderSetting> slider_for_row(int row) {
 }
 
 const char* row_hint(int row) {
+#ifdef _WIN32
+    if (settings.tab == Tab::Display && row == resolution_row) return shell_settings::resolution_resize_hint;
+#endif
     if (settings.tab == Tab::Display && row == scale_row) return "Game view";
     return settings.tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
 }
@@ -702,6 +705,9 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
 
     const int height = font_height(row_font, label);
     redwinFontDraw(row_font, row_label_x, y + (settings.layout.header_height - height) / 2, label);
+    if (!hint) hint = row_hint(row);
+    if (hint)
+        redwinFontDraw(hint_font, row_label_x, y + settings.layout.header_height + hint_gap, hint);
 
     if (settings.tab == Tab::Display && row == resolution_row) {
         draw_resolution_control(top, value, colors);
@@ -718,9 +724,6 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
     }
     centered(row_font, control_x + control_width / 2, top + control_height / 2, value);
     if (const auto slider = slider_for_row(row)) draw_slider(top + control_height - 6, *slider, colors);
-    if (!hint) hint = row_hint(row);
-    if (hint)
-        redwinFontDraw(hint_font, row_label_x, y + settings.layout.header_height + hint_gap, hint);
 }
 
 void draw_settings() {

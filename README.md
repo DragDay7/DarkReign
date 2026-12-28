@@ -39,6 +39,7 @@ All user preferences are configured from **Game Settings** in the main menu and 
 - **Display:** Choose **Resolution**, **Display Mode** (Windowed / Borderless / Fullscreen), **Screen**, **Game Zoom**, and **Scaling Filter** (**OFF**, **2xSaI**, **2xBRZ**, **HQ4x**).
   - **Resolution** sets the window or fullscreen size. **Game Zoom** enlarges units and the in-game interface within that size. At 1920×1080, `1x` shows a 1920×1080 game view and `2x` shows 960×540. Menus and movies still scale to fit from 640×480.
   - Pick a whole-number zoom (`1x`–`4x`, as space allows) or **Auto** for the largest that fits a 640×480 view. If the window shrinks, the game temporarily reduces zoom and restores your choice when it fits again.
+  - On Windows, hold **Ctrl** and drag any window edge or corner to scale the current view in whole steps (`1x`–`4x`). In a match this keeps the same terrain visible. Menus snap to multiples of 640×480. Only sizes that fit the monitor are available. Release **Ctrl** to resize freely again.
   - Pixel-art filters run on the GPU and apply only when upscaling (`2xBRZ` is omitted on PortMaster for performance).
   - Press `Alt+Enter` at any time to toggle borderless fullscreen.
   - CLI flags `--linear` and `--nearest` choose texture sampling when **Scaling Filter** is **OFF** (default: `--nearest`).
