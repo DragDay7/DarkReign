@@ -12,6 +12,7 @@
 
 #include "ui/briefing.h"
 #include "platform/dk_platform.h"
+#include "platform/mouse_wheel_capture.h"
 #include "core/error.h"
 #include "menus/mm_chat.h"
 #include "menus/mm_instant_button.h"
@@ -27,7 +28,9 @@
 #include "core/random.h"
 #include "core/tactics.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <span>
 #include <string>
@@ -122,6 +125,42 @@ namespace {
 void popup_poll(Mouse* mouse) {
     if (!instant_action())
         ::dk::mm_instant::ChatPopupPoll(mouse);
+}
+
+MouseWheelCapture map_wheel;
+
+void scroll_map_list(Mouse* mouse, std::int64_t delta) {
+    if (!delta) return;
+    const auto& pointer = desktop()->mouse;
+    if (pointer.buttons & 1U) return;
+
+    auto* list = map_list();
+    const auto& box = *reinterpret_cast<const ScrollBox*>(list);
+    const auto over = [&](const LayerRect& rect) {
+        return pointer.x >= rect.x && pointer.x < rect.x + rect.width &&
+               pointer.y >= rect.y && pointer.y < rect.y + rect.height;
+    };
+    const bool over_rows = over(box.rect.coordinates);
+    if (!over_rows && !(box.vertical && over(box.vertical->rect.coordinates))) return;
+
+    constexpr int rows_per_notch = 3;
+    const int maximum = std::max(0, box.extent.y - box.rect.coordinates.height);
+    const auto notches = std::clamp<std::int64_t>(delta, -box.items.count, box.items.count);
+    const auto offset = notches * rows_per_notch * box.cell.y;
+    const int y = static_cast<int>(std::clamp<std::int64_t>(box.position.y - offset, 0, maximum));
+    if (y == box.position.y) return;
+
+    const auto position = MakeNativePoint(box.position.x, y);
+    ScrollBoxSetPosition(list, nullptr, &position);
+    // Clicks use the cached hover index, even if the pointer hasn't moved.
+    if (over_rows)
+        mm_instant_ui::scrollbox_hover(reinterpret_cast<mm_instant_ui::Object*>(list), nullptr,
+                                     reinterpret_cast<mm_instant_ui::Mouse*>(mouse));
+}
+
+void map_selection_poll(Mouse* mouse) {
+    scroll_map_list(mouse, map_wheel.take_steps());
+    popup_poll(mouse);
 }
 
 void populate_map_picker_mode(Layer* popup, int x, int y) {
@@ -490,7 +529,11 @@ int SelectInstantMap(mm_instant_ui::Object*, int event, mm_instant_ui::Mouse*) {
     const auto previous_poll = poll;
     poll = popup_poll;
     method<void (*)(Desktop*, void*, Layer*)>(active, 0x48)(active, nullptr, popup);
+    poll = map_selection_poll;
+    map_wheel.start();
     const int result = method<int (*)(Desktop*, void*, Layer*, int)>(active, 0x3C)(active, nullptr, popup, 0);
+    map_wheel.stop();
+    poll = popup_poll;
     const auto& box = *reinterpret_cast<const ScrollBox*>(list);
     auto* row = result == select_map_confirm ? box.items.first : nullptr;
     for (int i = box.selected; row && i > 0; --i) row = row->next;

@@ -5,6 +5,8 @@
 #include "core/tactics.h"
 #include "io/tftact.h"
 #include "net/net_zlib.h"
+#include "platform/mouse.h"
+#include "platform/mouse_wheel_capture.h"
 #include "render/backbuf.h"
 #include "render/enhanced_visuals.h"
 #include "render/graph.h"
@@ -15,11 +17,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace dk {
 namespace {
@@ -42,10 +46,20 @@ constexpr int control_x = 320, control_width = 207;
 constexpr int stepper_width = 26;
 constexpr int slider_x = control_x + stepper_width + 7;
 constexpr int slider_width = control_width - 2 * stepper_width - 14;
+constexpr int dropdown_item_height = 22;
+constexpr int dropdown_max_visible = 7;
+constexpr int dropdown_scrollbar_width = 16;
+constexpr int dropdown_arrow_height = 16;
 constexpr int max_volume = 127;
 constexpr int min_brightness = 1, default_brightness = 8, max_brightness = 9;
 
-struct Bounds { int x, y, width, height; };
+struct Bounds {
+    int x, y, width, height;
+
+    bool contains(int px, int py) const {
+        return px >= x && px < x + width && py >= y && py < y + height;
+    }
+};
 constexpr Bounds footer[]{{67, 413, 123, 35}, {262, 413, 120, 35}, {452, 413, 123, 35}};
 
 constexpr const char* gameplay_hints[gameplay_rows]{
@@ -116,6 +130,12 @@ struct Settings {
     int focus_row = 0;
     int drag_row = -1;
     DisplaySettings display;
+    bool resolution_open = false;
+    std::vector<Resolution> resolution_choices;
+    int resolution_scroll = 0;
+    int resolution_hover = -1;
+    bool resolution_scroll_drag = false;
+    int resolution_drag_offset = 0;
     const char* status = nullptr;
     PanelLayout layout;
     REDWIN_WINDOW* steps[display_rows][2]{};
@@ -127,6 +147,7 @@ struct Settings {
 };
 
 Settings settings;
+MouseWheelCapture resolution_wheel;
 
 struct SliderSetting { int& value; int minimum, maximum; };
 
@@ -145,25 +166,177 @@ constexpr int stepper_x(int side) {
     return side == 0 ? control_x : control_x + control_width - stepper_width;
 }
 
+Bounds resolution_trigger() {
+    return {control_x, settings.layout.rows[resolution_row].control_top(), control_width, control_height};
+}
+
+int resolution_choice_count() {
+    return static_cast<int>(settings.resolution_choices.size());
+}
+
+struct ResolutionPopup {
+    Bounds box, list, scrollbar, track, thumb;
+    int visible_count, max_scroll;
+
+    int item_at(int x, int y) const {
+        return list.contains(x, y) ? settings.resolution_scroll + (y - list.y) / dropdown_item_height : -1;
+    }
+};
+
+ResolutionPopup resolution_popup() {
+    const int count = resolution_choice_count();
+    const int visible = std::min(count, dropdown_max_visible);
+    const int max_scroll = count - visible;
+    const int scrollbar_width = max_scroll > 0 ? dropdown_scrollbar_width : 0;
+    const auto trigger = resolution_trigger();
+    const Bounds box{trigger.x, trigger.y + trigger.height + 1, trigger.width, visible * dropdown_item_height + 2};
+    const Bounds list{box.x + 1, box.y + 1, box.width - 2 - scrollbar_width, box.height - 2};
+    ResolutionPopup popup{box, list, {}, {}, {}, visible, max_scroll};
+    if (max_scroll > 0) {
+        popup.scrollbar = {list.x + list.width, list.y, scrollbar_width, list.height};
+        const auto& bar = popup.scrollbar;
+        popup.track = {bar.x, bar.y + dropdown_arrow_height, bar.width, bar.height - 2 * dropdown_arrow_height};
+        const auto& track = popup.track;
+        const int thumb_height = std::max(16, track.height * visible / count);
+        const int thumb_y = track.y + settings.resolution_scroll * (track.height - thumb_height) / max_scroll;
+        popup.thumb = {track.x, thumb_y, track.width, thumb_height};
+    }
+    return popup;
+}
+
+void sync_step_visibility() {
+    const int count = settings.row_count();
+    for (int row = 0; row < display_rows; ++row) {
+        const bool hidden = settings.resolution_open || row >= count ||
+                            (settings.tab == Tab::Display && row == resolution_row);
+        for (auto* step : settings.steps[row]) {
+            if (!step) continue;
+            // Redwin broadcasts some releases even to hidden buttons.
+            if (hidden) step->flags = (step->flags | 1U) & ~8U;
+            else step->flags &= ~1U;
+        }
+    }
+}
+
+void close_resolution_dropdown() {
+    resolution_wheel.stop();
+    settings.resolution_open = false;
+    settings.resolution_hover = -1;
+    settings.resolution_scroll_drag = false;
+    sync_step_visibility();
+}
+
+void open_resolution_dropdown() {
+    auto& choices = settings.resolution_choices;
+    choices = sdl_video::GetResolutions(settings.display.screen, settings.display.mode);
+    if (choices.empty()) return;
+
+    const auto current = std::find(choices.begin(), choices.end(), settings.display.resolution);
+    settings.resolution_hover = current == choices.end() ? 0 : static_cast<int>(current - choices.begin());
+    settings.resolution_scroll = 0;
+    const auto popup = resolution_popup();
+    settings.resolution_scroll = std::clamp(settings.resolution_hover - popup.visible_count / 2, 0, popup.max_scroll);
+    settings.resolution_open = true;
+    settings.focus_row = resolution_row;
+    settings.drag_row = -1;
+    sync_step_visibility();
+    resolution_wheel.start();
+}
+
+void select_resolution(Resolution chosen) {
+    const auto saved = settings.display;
+    settings.display.resolution = chosen;
+    settings.display.scale = sdl_video::FitScale(settings.display.scale, chosen);
+    settings.display_dirty |= settings.display != saved;
+    settings.status = nullptr;
+    close_resolution_dropdown();
+}
+
+void move_resolution_pointer(int x, int y, bool held) {
+    const auto popup = resolution_popup();
+    if (settings.resolution_scroll_drag) {
+        if (!held) {
+            settings.resolution_scroll_drag = false;
+            return;
+        }
+        const int travel = popup.track.height - popup.thumb.height;
+        const int offset = std::clamp(y - settings.resolution_drag_offset - popup.track.y, 0, travel);
+        settings.resolution_scroll = (offset * popup.max_scroll + travel / 2) / travel;
+    } else if (const int index = popup.item_at(x, y); index >= 0) {
+        settings.resolution_hover = index;
+    }
+}
+
+void scroll_resolution_wheel(int x, int y) {
+    const auto delta = resolution_wheel.take_steps();
+    if (!delta || settings.resolution_scroll_drag) return;
+    const auto popup = resolution_popup();
+    if (!popup.max_scroll || !popup.box.contains(x, y)) return;
+
+    constexpr int rows_per_notch = 3;
+    const auto notches = std::clamp<std::int64_t>(delta, -popup.max_scroll, popup.max_scroll);
+    auto& scroll = settings.resolution_scroll;
+    scroll = static_cast<int>(std::clamp<std::int64_t>(scroll - notches * rows_per_notch, 0, popup.max_scroll));
+    settings.keyboard_focus = false;
+    if (const int index = popup.item_at(x, y); index >= 0) settings.resolution_hover = index;
+}
+
+void click_resolution_popup(int x, int y) {
+    const auto popup = resolution_popup();
+    if (popup.scrollbar.contains(x, y)) {
+        if (popup.thumb.contains(x, y)) {
+            settings.resolution_scroll_drag = true;
+            settings.resolution_drag_offset = y - popup.thumb.y;
+        } else {
+            const int page = popup.visible_count - 1;
+            const int delta = y < popup.track.y ? -1
+                : y >= popup.track.y + popup.track.height ? 1
+                : y < popup.thumb.y ? -page : page;
+            settings.resolution_scroll = std::clamp(settings.resolution_scroll + delta, 0, popup.max_scroll);
+        }
+    } else if (const int index = popup.item_at(x, y); index >= 0) {
+        select_resolution(settings.resolution_choices[index]);
+    } else {
+        close_resolution_dropdown();
+    }
+}
+
+void handle_resolution_key(RedwinWord key, RedwinWord scan) {
+    if (key == 27) {
+        close_resolution_dropdown();
+        return;
+    }
+    if (key == 13 || key == ' ') {
+        const int index = settings.resolution_hover;
+        if (index >= 0 && index < resolution_choice_count()) select_resolution(settings.resolution_choices[index]);
+        else close_resolution_dropdown();
+        return;
+    }
+    const auto popup = resolution_popup();
+    int delta;
+    switch (scan) {
+    case 0xC8: delta = -1; break; // Up
+    case 0xD0: delta = 1; break; // Down
+    case 0xC9: delta = 1 - popup.visible_count; break; // Page Up
+    case 0xD1: delta = popup.visible_count - 1; break; // Page Down
+    default: return;
+    }
+    settings.keyboard_focus = true;
+    auto& index = settings.resolution_hover;
+    index = std::clamp(index + delta, 0, resolution_choice_count() - 1);
+    settings.resolution_scroll = std::clamp(settings.resolution_scroll, index - popup.visible_count + 1, index);
+}
+
 void set_tab(Tab tab) {
     settings.tab = tab;
     settings.focus_row = 0;
     settings.drag_row = -1;
     settings.status = nullptr;
-    const int count = settings.row_count();
     settings.layout = layout_panel(tab);
-    for (int row = 0; row < display_rows; ++row) {
-        for (int side = 0; side < 2; ++side) {
-            if (auto* step = settings.steps[row][side]) {
-                if (row < count) {
-                    step->y = settings.layout.rows[row].control_top();
-                    step->flags &= ~1U;
-                } else {
-                    step->flags |= 1U;
-                }
-            }
-        }
-    }
+    for (int row = 0; row < settings.row_count(); ++row)
+        for (auto* step : settings.steps[row])
+            if (step) step->y = settings.layout.rows[row].control_top();
+    close_resolution_dropdown();
 }
 
 void normalize_resolution(bool prefer_desktop) {
@@ -271,6 +444,7 @@ void set_slider(int x) {
 }
 
 void apply_settings() {
+    close_resolution_dropdown();
     if (settings.display_dirty && !sdl_video::ApplyDisplaySettings(settings.display)) {
         settings.status = "Could not apply display settings";
         return;
@@ -361,33 +535,109 @@ void draw_backdrop(const TILE_BITMAP& art) {
     }
 }
 
-void arrow(int x, int y, bool right, int color) {
+enum class ArrowDirection { Left, Right, Up, Down };
+
+void draw_arrow(int x, int y, ArrowDirection direction, int color) {
+    const bool vertical = direction == ArrowDirection::Up || direction == ArrowDirection::Down;
+    const bool forward = direction == ArrowDirection::Right || direction == ArrowDirection::Down;
     for (int offset = -3; offset <= 3; ++offset) {
-        const int width = 4 - std::abs(offset);
-        fill(right ? x - 2 : x + 2 - width, y + offset, width, 1, color);
+        const int length = 4 - std::abs(offset);
+        const int start = forward ? -2 : 2 - length;
+        if (vertical) fill(x + offset, y + start, 1, length, color);
+        else fill(x + start, y + offset, length, 1, color);
     }
 }
 
 struct ControlColors { int well, unfilled, amber, highlight, shadow, metal, lip; };
 
+void draw_control_well(int x, int top, int width, const ControlColors& colors) {
+    fill(x, top + 5, width, control_height - 10, colors.well);
+    fill(x, top + 4, width, 1, colors.shadow);
+    fill(x, top + control_height - 5, width, 1, colors.unfilled);
+}
+
+void draw_control_mount(int x, int top, int width, const ControlColors& colors) {
+    fill(x, top + 4, width, control_height - 8, colors.shadow);
+    fill(x + 1, top + 3, width - 2, control_height - 7, colors.metal);
+    fill(x + 2, top + 3, width - 4, 1, colors.lip);
+    fill(x + 2, top + control_height - 6, width - 4, 1, colors.unfilled);
+    fill(x + 2, top + control_height - 5, width - 4, 1, colors.shadow);
+}
+
+constexpr int mount_width = stepper_width - 3;
+
+constexpr int stepper_mount_x(int side) {
+    return stepper_x(side) + (stepper_width - mount_width) / 2;
+}
+
 void draw_control_face(int top, const ControlColors& colors) {
     // A recessed readout between two short metal mounts. Only the mounts
     // have a visible rim, so the value isn't boxed in by a bright outline.
-    constexpr int mount_width = stepper_width - 3;
     constexpr int well_x = control_x + stepper_width;
     constexpr int well_width = control_width - 2 * stepper_width;
-    fill(well_x, top + 5, well_width, control_height - 10, colors.well);
-    fill(well_x, top + 4, well_width, 1, colors.shadow);
-    fill(well_x, top + control_height - 5, well_width, 1, colors.unfilled);
+    draw_control_well(well_x, top, well_width, colors);
 
-    for (int side = 0; side < 2; ++side) {
-        const int x = stepper_x(side) + (stepper_width - mount_width) / 2;
-        fill(x, top + 4, mount_width, control_height - 8, colors.shadow);
-        fill(x + 1, top + 3, mount_width - 2, control_height - 7, colors.metal);
-        fill(x + 2, top + 3, mount_width - 4, 1, colors.lip);
-        fill(x + 2, top + control_height - 6, mount_width - 4, 1, colors.unfilled);
-        fill(x + 2, top + control_height - 5, mount_width - 4, 1, colors.shadow);
+    for (int side = 0; side < 2; ++side)
+        draw_control_mount(stepper_mount_x(side), top, mount_width, colors);
+}
+
+void draw_resolution_control(int top, const char* value, const ControlColors& colors) {
+    constexpr int end_cap_width = 7;
+    constexpr int left = stepper_mount_x(0);
+    constexpr int right = stepper_mount_x(1);
+    constexpr int well_x = left + end_cap_width;
+    constexpr int well_width = right - well_x;
+    const int center_y = top + control_height / 2;
+    draw_control_mount(left, top, end_cap_width, colors);
+    draw_control_well(well_x, top, well_width, colors);
+    draw_control_mount(right, top, mount_width, colors);
+    centered(row_font, well_x + well_width / 2, center_y, value);
+
+    int x{}, y{};
+    unsigned buttons{};
+    Mouse_Current(&x, &y, &buttons);
+    const Bounds button_bounds{stepper_x(1), top, stepper_width, control_height};
+    const bool highlight = settings.resolution_open || button_bounds.contains(x, y);
+    draw_arrow(button_bounds.x + stepper_width / 2, center_y,
+               settings.resolution_open ? ArrowDirection::Up : ArrowDirection::Down,
+               highlight ? colors.highlight : colors.amber);
+}
+
+void draw_resolution_popup(const ControlColors& colors) {
+    const auto popup = resolution_popup();
+    const auto& box = popup.box;
+    fill(box.x, box.y, box.width, box.height, colors.well);
+    outline(box.x, box.y, box.width, box.height, colors.lip);
+
+    const auto& list = popup.list;
+    for (int slot = 0; slot < popup.visible_count; ++slot) {
+        const int index = settings.resolution_scroll + slot;
+        const int y = list.y + slot * dropdown_item_height;
+        if (index == settings.resolution_hover) {
+            fill(list.x, y, list.width, dropdown_item_height, colors.metal);
+            outline(list.x, y, list.width, dropdown_item_height, colors.amber);
+        }
+        const auto choice = settings.resolution_choices[index];
+        if (choice == settings.display.resolution)
+            fill(list.x + 2, y + 4, 3, dropdown_item_height - 8, colors.highlight);
+        char value[64]{};
+        std::snprintf(value, sizeof value, "%d x %d", choice.width, choice.height);
+        centered(row_font, list.x + list.width / 2, y + dropdown_item_height / 2, value);
     }
+
+    if (popup.max_scroll == 0) return;
+    const auto& bar = popup.scrollbar;
+    fill(bar.x, bar.y, bar.width, bar.height, colors.shadow);
+    const int bottom = bar.y + bar.height - dropdown_arrow_height;
+    for (const int y : {bar.y, bottom}) {
+        fill(bar.x, y, bar.width, dropdown_arrow_height, colors.metal);
+        outline(bar.x, y, bar.width, dropdown_arrow_height, colors.lip);
+        draw_arrow(bar.x + bar.width / 2, y + dropdown_arrow_height / 2,
+                   y == bar.y ? ArrowDirection::Up : ArrowDirection::Down, colors.amber);
+    }
+    const auto& thumb = popup.thumb;
+    fill(thumb.x + 1, thumb.y, thumb.width - 2, thumb.height,
+         settings.resolution_scroll_drag ? colors.amber : colors.lip);
 }
 
 void draw_slider(int y, SliderSetting range, const ControlColors& colors) {
@@ -413,13 +663,18 @@ void draw_row(int row, const char* label, const char* value, const ControlColors
     const int height = font_height(row_font, label);
     redwinFontDraw(row_font, row_label_x, box.top + (box.height - height) / 2, label);
 
+    if (settings.tab == Tab::Display && row == resolution_row) {
+        draw_resolution_control(top, value, colors);
+        return;
+    }
     draw_control_face(top, colors);
     for (int side = 0; side < 2; ++side) {
         const int x = stepper_x(side);
         const auto* control = settings.steps[row][side];
         const bool hovered = control && (control->flags & 4);
-        arrow(x + stepper_width / 2, top + control_height / 2, side == 1,
-              hovered ? colors.highlight : colors.amber);
+        draw_arrow(x + stepper_width / 2, top + control_height / 2,
+                   side == 1 ? ArrowDirection::Right : ArrowDirection::Left,
+                   hovered ? colors.highlight : colors.amber);
     }
     constexpr int value_x = control_x + control_width / 2;
     if (const auto slider = slider_for_row(row)) {
@@ -509,6 +764,7 @@ void draw_settings() {
         const int font = control && (control->flags & 8) ? 12 : i == 2 || (control && (control->flags & 4)) ? 11 : 10;
         centered(font, box.x + box.width / 2, box.y + box.height / 2, footer_labels[i]);
     }
+    if (settings.resolution_open) draw_resolution_popup(colors);
 }
 
 REDWIN_WINDOW* hit_button(REDWIN_WINDOW* parent, int x, int y, int width, int height, RedwinWord action) {
@@ -553,19 +809,39 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
             settings.footer_buttons[i] = hit_button(window, footer[i].x, footer[i].y,
                 footer[i].width, footer[i].height, back + i);
         return 0;
+    case 2:
+        close_resolution_dropdown();
+        break;
     case 0x10:
         if (!settings.display_dirty) settings.display = sdl_video::GetDisplaySettings();
         draw_settings();
         return redwinProcDefault(window, message, a, b, c, d);
     case 0x20:
         settings.keyboard_focus = false;
-        if (settings.drag_row >= 0 && (c & 1U)) set_slider(static_cast<int>(a));
+        if (settings.resolution_open)
+            move_resolution_pointer(static_cast<int>(a), static_cast<int>(b), (c & 1U) != 0);
+        else if (settings.drag_row >= 0 && (c & 1U)) set_slider(static_cast<int>(a));
         break;
     case 3:
-        if (!(c & 1U)) settings.drag_row = -1;
+        if (!(c & 1U)) {
+            settings.drag_row = -1;
+            settings.resolution_scroll_drag = false;
+        }
+        if (settings.resolution_open) scroll_resolution_wheel(static_cast<int>(a), static_cast<int>(b));
+        break;
+    case 0x29:
+        settings.resolution_scroll_drag = false;
         break;
     case 0x28:
         settings.keyboard_focus = false;
+        if (settings.resolution_open) {
+            click_resolution_popup(static_cast<int>(a), static_cast<int>(b));
+            return 0;
+        }
+        if (settings.tab == Tab::Display && resolution_trigger().contains(static_cast<int>(a), static_cast<int>(b))) {
+            open_resolution_dropdown();
+            return 0;
+        }
         if (a >= slider_x && a < slider_x + slider_width) {
             for (int row = 0; row < settings.row_count(); ++row) {
                 if (!slider_for_row(row)) continue;
@@ -579,6 +855,10 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         }
         return 0;
     case 0x2C:
+        if (settings.resolution_open) {
+            handle_resolution_key(a, b);
+            return 0;
+        }
         switch (b) {
         case 0x0F: // Tab
             settings.keyboard_focus = true;
@@ -589,20 +869,30 @@ std::intptr_t shellProcSettings(REDWIN_WINDOW* window, unsigned message, RedwinW
         case 0xCB: settings.keyboard_focus = true; step_row(settings.focus_row, -1); return 0;
         case 0xCD: settings.keyboard_focus = true; step_row(settings.focus_row, 1); return 0;
         }
-        if (a == 13) apply_settings();
+        if (settings.tab == Tab::Display && settings.focus_row == resolution_row &&
+            (a == ' ' || (a == 13 && settings.keyboard_focus))) {
+            open_resolution_dropdown();
+        } else if (a == 13) apply_settings();
         else if (a == 27) window->data = 3;
         return 0;
     case 0x2A:
     case 0x31:
         settings.keyboard_focus = false;
+        // Tabs and footer buttons receive the press instead of the dialog.
+        if ((message & 0xFFFFU) == 0x31 && settings.resolution_open && a < first_stepper)
+            close_resolution_dropdown();
         return 0;
     case 0x30:
         switch (a) {
-        case back: window->data = 3; break;
+        case back:
+            close_resolution_dropdown();
+            window->data = 3;
+            break;
         case gameplay_tab: set_tab(Tab::Gameplay); break;
         case audio_tab: set_tab(Tab::Audio); break;
         case display_tab: set_tab(Tab::Display); break;
         case defaults:
+            close_resolution_dropdown();
             settings.speed = default_game_speed;
             settings.scroll = 20;
             settings.edge_scroll = true;
