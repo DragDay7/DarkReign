@@ -53,6 +53,7 @@
 #include "world/map.h"
 #include "core/mlstring.h"
 #include "platform/mouse.h"
+#include "platform/mouse_wheel_capture.h"
 #include "sim/orders.h"
 #include "render/ovl.h"
 #include "sim/prereq.h"
@@ -89,6 +90,7 @@ char igi_save_path[0x104]{};
 int igi_screenshot_sequence{}, igi_text_window_input_length{}, igi_command_month{};
 std::uint32_t igi_first_quit_request_tick{}, igi_command_checksums[24]{};
 std::array<std::array<std::uint16_t, 4>, std::size(igi_zones_storage)> base_zone_bounds{};
+MouseWheelCapture build_list_wheel;
 
 inline auto& selected_units() noexcept { return ::dk::g_selected_units; }
 inline auto& unit_groups() noexcept { return ::dk::g_unit_groups; }
@@ -343,6 +345,37 @@ void page_build_list(int event, int zone, int delta) {
     }
 }
 
+int last_build_list_row(SList& list) {
+    const int count = SList_Size(&list);
+    const int total_rows = (count + list.columns - 1) / list.columns;
+    const int visible_rows = std::max(1, (list.bottom - list.top) / list.row_height);
+    return std::max(0, total_rows - visible_rows);
+}
+
+void scroll_build_list_with_wheel() {
+    const auto steps = build_list_wheel.take_steps();
+    const auto& input = igi_input;
+    constexpr int build_zone = 0x2C;
+    if (!steps || !idle() || input.mouse_buttons || igi_shared.mfd_mode != 1 ||
+        IGI_GetActiveZoneAt(input.mouse_x, input.mouse_y) != build_zone) return;
+
+    const auto& panel = igi_build_panel;
+    if (static_cast<unsigned>(panel.mode) >= std::size(panel.lists)) return;
+    auto* list = panel.lists[panel.mode];
+    if (!list) return;
+
+    const int last_row = last_build_list_row(*list);
+    const auto notches = std::clamp<std::int64_t>(steps, -last_row, last_row);
+    const int first_row = (list->scroll_y + list->row_height / 2) / list->row_height;
+    const auto row = std::clamp<std::int64_t>(first_row - notches, 0, last_row);
+    const int offset = static_cast<int>(row) * list->row_height;
+    if (offset != list->scroll_y) {
+        // The generic pixel-scroll clamp stops one pixel short of the last aligned row.
+        list->scroll_y = offset;
+        zone_update(build_zone);
+    }
+}
+
 void orders_button(int event, int zone, int mode) {
     if (button_event(zone, event, 0) != 1) return;
     if (!first_selected_unit()) std_message(20);
@@ -517,7 +550,7 @@ void update_unit_list(bool spy) {
         } else if (upgrade != (::dk::igi_build_panel.show_upgrades != 0)) continue;
         SList_Add(list, -4, type->name, type, i, 64);
     }
-    SList_Scroll(list, 0, scroll);
+    list->scroll_y = std::min(scroll, last_build_list_row(*list) * list->row_height);
 }
 
 void update_building_list(bool spy) {
@@ -540,7 +573,7 @@ void update_building_list(bool spy) {
         if (upgrade != (!spy && ::dk::igi_build_panel.show_upgrades != 0)) continue;
         SList_Add(list, -4, type->name, type, i, 64);
     }
-    SList_Scroll(list, 0, scroll);
+    list->scroll_y = std::min(scroll, last_build_list_row(*list) * list->row_height);
 }
 
 void copy_trail_for_editing() {
@@ -1575,6 +1608,7 @@ void IGI_InitEvent() {
     if (::dk::igi_shared.display_flags & 1) IGI_TurnDebugModeOn();
     IGI_CalcGroupsFromUnitData();
     IGI_ApplyLayout(ComputeGameplayLayout(Video_OffScreenXSize(), Video_OffScreenYSize()));
+    build_list_wheel.start();
 }
 
 void IGI_ScreenShot(int full_map) {
@@ -3872,6 +3906,7 @@ void IGI_ProcessEvents() {
     Mouse_Current(&::dk::igi_input.mouse_x, &::dk::igi_input.mouse_y, &::dk::igi_input.mouse_buttons);
     IGI_ClearEventSpecificInfo();
     IGI_ActiveZoneOperation(1);
+    scroll_build_list_with_wheel();
     auto** tail = &input_event_tail();
     auto** head = &input_event_head();
     Event_PushEvent(tail, head);
@@ -4981,6 +5016,7 @@ void IGI_FreeScrollLists() {
 }
 
 void IGI_CloseEvent() {
+    build_list_wheel.stop();
     IGI_CancelCameraDrag();
 #ifdef DARKREIGN_PORTMASTER
     Input_SetTextFocus(false);

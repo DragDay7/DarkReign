@@ -393,6 +393,7 @@ target_include_directories(darkreign-instant-objects PRIVATE src/re "${darkreign
 if(WIN32)
     target_compile_definitions(darkreign-instant-objects PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(darkreign-instant-objects PRIVATE SDL2::SDL2-static)
 else()
     if(DARKREIGN_PORTMASTER)
         target_compile_definitions(darkreign-instant-objects PRIVATE DARKREIGN_PORTMASTER=1)
@@ -532,7 +533,7 @@ add_executable(re-instant-desktop-tests
     src/re/menus/mm_instant_scrollbox.cpp src/re/menus/mm_instant_scrolltext.cpp src/re/menus/mm_instant_slider.cpp
     src/re/menus/mm_instant_ui.cpp ${darkreign_data_sources} src/re/platform/dk_platform.cpp src/re/core/str.cpp)
 target_include_directories(re-instant-desktop-tests PRIVATE src/re)
-target_link_libraries(re-instant-desktop-tests PRIVATE winmm)
+target_link_libraries(re-instant-desktop-tests PRIVATE winmm SDL2::SDL2-static)
 target_compile_definitions(re-instant-desktop-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 add_executable(re-layout-tests tests/re_layout_tests.cpp)
