@@ -30,17 +30,26 @@ bool test_resize(HWND handle) {
     auto* window = reinterpret_cast<SDL_Window*>(handle);
     REQUIRE(Video_Initialize(handle, 640, 480, 8, 1) == 0);
     REQUIRE(Video_PumpEvents(false, nullptr));
+    // Let a real compositor finish mapping and focusing the test window before
+    // simulating modifiers. A late keyboard-enter can replace SDL's mod state.
+    SDL_Delay(100);
+    REQUIRE(Video_PumpEvents(false, nullptr));
     const auto resize = [&](int width, int height) {
         SDL_SetWindowSize(window, width, height);
         return Video_PumpEvents(false, nullptr);
     };
-    const auto settle = [] {
-        SDL_Delay(100);
-        return Video_PumpEvents(false, nullptr);
+    const auto settle = [](Resolution expected) {
+        const auto deadline = SDL_GetTicks64() + 500;
+        do {
+            if (!Video_PumpEvents(false, nullptr)) return false;
+            if (GetDisplaySettings().resolution == expected) return true;
+            SDL_Delay(10);
+        } while (SDL_GetTicks64() < deadline);
+        return false;
     };
 
     SDL_SetModState(KMOD_LCTRL);
-    REQUIRE(resize(840, 620) && settle());
+    REQUIRE(resize(840, 620) && settle({640, 480}));
     REQUIRE((GetDisplaySettings().resolution == Resolution{640, 480}));
 
     SDL_SetModState(KMOD_NONE);
@@ -51,7 +60,13 @@ bool test_resize(HWND handle) {
     SDL_SetModState(KMOD_LCTRL);
     REQUIRE(resize(900, 660));
     REQUIRE(!Video_PollGameplayResize(nullptr, nullptr));
-    REQUIRE(settle());
+    // A compositor resize grab can temporarily take focus from the client.
+    SDL_Event focus{};
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.windowID = SDL_GetWindowID(window);
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    REQUIRE(SDL_PushEvent(&focus) == 1);
+    REQUIRE(settle({800, 600}));
     REQUIRE((GetDisplaySettings().resolution == Resolution{800, 600}));
     REQUIRE(!Video_PollGameplayResize(nullptr, nullptr));
 
