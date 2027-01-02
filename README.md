@@ -6,8 +6,6 @@ A C++ reconstruction of the *Dark Reign: The Future of War* and *Rise of the Sha
 | :---: | :---: | :---: |
 | ![Dark Reign main menu](images/mainmenu.png) | ![Dark Reign gameplay](images/gameplay.png) | ![Dark Reign display settings](images/displaysettings.png) |
 
----
-
 ## Highlights
 
 - **Faithful v1.4 Engine:** Preserves classic gameplay, campaigns, map editor, Smacker cutscenes, and music/SFX playback.
@@ -17,6 +15,12 @@ A C++ reconstruction of the *Dark Reign: The Future of War* and *Rise of the Sha
 - **Handheld Ready:** Native PortMaster build with GLES 2.0 GPU palette rendering and gamepad/touch support.
 
 ---
+
+### Enhanced Visuals
+
+| Enhanced Visuals OFF | Enhanced Visuals ON |
+| :---: | :---: |
+| ![First Freedom Guard mission with original lighting](images/freedom-01-night-enhanced-off.png) | ![The same scene at night with a radar searchlight and vehicle headlights](images/freedom-01-night-enhanced-on.png) |
 
 ## Game Assets & Requirements
 
@@ -32,8 +36,8 @@ No commercial game assets, maps, audio, or original binaries are included in thi
 
 All user preferences are configured from **Game Settings** in the main menu and saved to `TACTICS.CFG`.
 
-- **Display:** Choose **Resolution**, **Display Mode** (Windowed / Borderless / Fullscreen), **Screen**, **Game Zoom**, and **Scaling Filter** (**OFF**, **2xSaI**, **2xBRZ**, **HQ4x**).
-  - **Resolution** sets the window or fullscreen size. **Game Zoom** enlarges units and the in-game interface within that size. At 1920×1080, `1x` shows a 1920×1080 game view and `2x` shows 960×540. Menus and movies still scale to fit from 640×480.
+- **Display:** Choose **Resolution**, **Display Mode** (Windowed / Borderless / Fullscreen), **Screen**, **Scale**, and **Scaling Filter** (**OFF**, **2xSaI**, **2xBRZ**, **HQ4x**).
+  - **Resolution** sets the window or fullscreen size. **Scale** enlarges units and the in-game interface within that size. At 1920×1080, `1x` shows a 1920×1080 game view and `2x` shows 960×540. Menus and movies still scale to fit from 640×480.
   - Pick a whole-number zoom (`1x`–`4x`, as space allows) or **Auto** for the largest that fits a 640×480 view. If the window shrinks, the game temporarily reduces zoom and restores your choice when it fits again.
   - On Windows and desktop Linux, hold **Ctrl** and drag a window edge or corner to scale the current view in whole steps (`1x`–`4x`). Linux snaps when the resize settles. In a match this keeps the same terrain visible. Menus snap to multiples of 640×480. Only sizes that fit the monitor are available. Release **Ctrl** to resize freely again.
   - **Enhanced Visuals** defaults to **OFF**. Turn it on for smoother motion, weather, vehicle tracks, water spray and combat lighting. Welding sparks and a rising sweep mark construction and upgrades. Medics, mechanics, boost units and freighters each have distinct effects.
@@ -47,8 +51,6 @@ All user preferences are configured from **Game Settings** in the main menu and 
   - When **Mouse Capture** is enabled in windowed mode, middle-click temporarily releases the cursor; clicking inside the window recaptures it.
   - **Run in Background** keeps single-player matches running when the window loses focus (multiplayer always continues in the background to prevent disconnects).
 - **Audio:** Independent **Sound Effects** and **Music** volume sliders.
-
----
 
 ## Building from Source
 

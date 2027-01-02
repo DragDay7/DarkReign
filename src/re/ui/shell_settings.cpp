@@ -70,7 +70,7 @@ constexpr const char* gameplay_hints[gameplay_rows]{
 
 const char* row_hint(Tab tab, int row) {
 #ifndef DARKREIGN_PORTMASTER
-    if (tab == Tab::Display && row == resolution_row) return "Hold Ctrl while resizing the window to zoom in whole steps.";
+    if (tab == Tab::Display && row == resolution_row) return resolution_resize_hint;
 #endif
     if (tab == Tab::Display && row == scale_row) return "Game view";
     return tab == Tab::Gameplay ? gameplay_hints[row] : nullptr;
@@ -734,7 +734,7 @@ void draw_settings() {
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
     constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE", "RUN IN BACKGROUND"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
-    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "GAME ZOOM", "SCALING FILTER",
+    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER",
                                        "BRIGHTNESS", "ENHANCED VISUALS"};
     for (int row = 0; row < settings.row_count(); ++row) {
         char value[64]{};

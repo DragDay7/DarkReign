@@ -6,6 +6,10 @@ namespace dk::sdl_video { struct DisplaySettings; }
 
 namespace dk::shell_settings {
 
+#ifndef DARKREIGN_PORTMASTER
+inline constexpr char resolution_resize_hint[] = "Hold Ctrl while resizing the window to zoom in whole steps.";
+#endif
+
 constexpr int panel_top = 100, panel_bottom = 379;
 constexpr int row_font = 10, hint_font = 0, status_font = 13;
 constexpr int control_height = 23, hint_gap = 1;

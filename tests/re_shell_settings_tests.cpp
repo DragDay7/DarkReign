@@ -88,6 +88,9 @@ void test_layout(const std::string& archive) {
     redwinFontSize(hint_font, "Middle-click to release the mouse in windowed mode.", nullptr, &hint_height);
     redwinFontSize(status_font, "Settings saved", nullptr, &status_height);
     CHECK(row_height > 0 && hint_height > 0 && status_height > 0);
+    int hint_width{}, resize_hint_height{};
+    redwinFontSize(hint_font, resolution_resize_hint, &hint_width, &resize_hint_height);
+    CHECK(hint_width > 0 && hint_width <= 408 && resize_hint_height == hint_height);
     const auto check_zoom = [](sdl_video::Resolution size, int scale, const char* value, const char* view) {
         const auto preview = zoom_preview({.resolution = size, .scale = scale});
         CHECK(std::string(preview.value) == value);
