@@ -1815,12 +1815,13 @@ void IGI_DispMiscZone(int index) {
             selected = index == 54 ? ::dk::igi_selection_summary.preservation : ::dk::igi_selection_summary.autonomy;
         }
         for (int i = 0; i < 3; ++i) {
-            int source_x = 0;
-            if (selected == i) source_x = 180;
+            const int offset = i * 30;
+            int source_x = offset;
+            if (selected == i) source_x += 180;
             else if (index == hover_zone() && sub(mouse_x(), zone.left) / 30 == i) {
-                source_x = i * 30 + ((mouse_buttons() & 1U) ? 180 : 90);
+                source_x += (mouse_buttons() & 1U) ? 180 : 90;
             }
-            copy(&graphics()[25], zone.left + i * 30, zone.top, source_x, 0, 30, 22);
+            copy(&graphics()[25], zone.left + offset, zone.top, source_x, 0, 30, 22);
         }
         break;
     }

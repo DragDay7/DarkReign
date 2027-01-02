@@ -740,7 +740,7 @@ void draw_settings() {
     centered(settings.tab == Tab::Display ? 11 : 10, 466, 80, "DISPLAY");
     constexpr const char* gameplay[] = {"GAME SPEED", "SCROLL SPEED", "EDGE SCROLL", "MOUSE CAPTURE", "RUN IN BACKGROUND"};
     constexpr const char* audio[] = {"SOUND EFFECTS", "MUSIC"};
-    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "GAME ZOOM", "SCALING FILTER", "BRIGHTNESS"};
+    constexpr const char* display[] = {"RESOLUTION", "DISPLAY MODE", "SCREEN", "SCALE", "SCALING FILTER", "BRIGHTNESS"};
     for (int row = 0; row < settings.row_count(); ++row) {
         char value[64]{};
         if (settings.tab == Tab::Audio) {
